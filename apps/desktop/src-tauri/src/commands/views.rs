@@ -456,24 +456,31 @@ pub fn timetable_open(state: State<'_, AppState>, id: Uuid) -> SetupResult<Timet
 }
 
 /// What compiling a problem for one stored timetable produced.
-struct Compiled {
-    projection: TimetableProjection,
+pub(super) struct Compiled {
+    pub(super) projection: TimetableProjection,
     /// The labels the projection was built from.
     ///
     /// Returned rather than read again by a caller that needs them: `lay_out` takes the same
     /// set the projection was joined against, and reading a second one would be a second
     /// chance for the two to describe different scopes.
-    labels: evara_core::scheduling::display::LabelSet,
-    not_in_problem: Vec<Uuid>,
-    shared: Vec<SharedEntity>,
-    findings: Vec<FindingView>,
+    pub(super) labels: evara_core::scheduling::display::LabelSet,
+    /// The compiled problem the projection was built from.
+    ///
+    /// Carried rather than dropped because the report layer needs it for one thing — the
+    /// cross-campus disclosure reads `also_at` off the teachers and rooms — and compiling it a
+    /// second time there would be a second copy of the sequence below, which is the
+    /// duplication `CLAUDE.md` §2 names. Nothing reads it for a scheduling decision.
+    pub(super) assembly: evara_db::scheduling::Assembly,
+    pub(super) not_in_problem: Vec<Uuid>,
+    pub(super) shared: Vec<SharedEntity>,
+    pub(super) findings: Vec<FindingView>,
 }
 
 /// Compiles the problem, reads the arrangement back, projects it and explains its findings.
 ///
 /// Returns the reason as a sentence rather than an error, because a timetable whose problem
 /// cannot be compiled is still worth opening.
-fn compile(
+pub(super) fn compile(
     ws: &mut std::sync::MutexGuard<'_, evara_db::Workspace>,
     id: Uuid,
     selection: &SchedulingSelection,
@@ -532,6 +539,7 @@ fn compile(
         not_in_problem: arrangement.not_in_problem,
         shared: shared_entities(&assembly.problem),
         findings,
+        assembly,
     })
 }
 

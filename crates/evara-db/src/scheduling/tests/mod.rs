@@ -1358,6 +1358,74 @@ fn assembling_a_realistic_school_does_not_scale_with_its_size() {
     );
 }
 
+/// `Scheduling::load` at R5's documented upper end, which M11 put on a critical path.
+///
+/// # Why this figure was owed
+///
+/// [OPEN-DECISIONS.md](../../../../../docs/OPEN-DECISIONS.md) R5 names *"a 2,000-activity
+/// secondary school with electives"* as the realistic upper end and has carried **load time**
+/// as an unmeasured figure since M4. `M11-TIMETABLE-OUTPUT-PROPOSAL.md` §19 R-6 is what made
+/// it worth closing: a bulk export compiles one `Assembly` and then renders 3 000 sheets from
+/// it, so a load nobody had measured sat in front of every figure §14.3 does measure.
+///
+/// The school here is `medium`'s shape at four times the sections — 500 sections, 2 000
+/// occurrences — which is the same school `evara-report`'s own output budget projects and
+/// renders, so the two halves of the pipeline are measured over one shape rather than two.
+///
+/// # What is asserted
+///
+/// The same loose bound the test above carries, for the same reason: the loader issues a
+/// **fixed** number of statements per load, so the figure that matters is whether it stayed
+/// fixed. A per-row query would put this into tens of seconds.
+#[test]
+fn assembling_the_realistic_upper_end_is_measured() {
+    use std::time::Instant;
+
+    let (project, school) = crate::fixtures::catalogue::upper_end();
+
+    let at = Instant::now();
+    let assembly = project
+        .load(&school.selection())
+        .expect("the upper-end school assembles");
+    let load = at.elapsed();
+
+    let at = Instant::now();
+    let labels = project
+        .labels(&school.selection())
+        .expect("the upper-end school's labels");
+    let label_read = at.elapsed();
+
+    let at = Instant::now();
+    let report = AssemblyReport::of(&assembly);
+    let validate = at.elapsed();
+
+    assert_eq!(
+        assembly.problem.activities.len(),
+        2_000,
+        "R5's documented upper end: a 2 000-occurrence secondary school"
+    );
+    assert_eq!(assembly.problem.sections.len(), 500);
+    assert_eq!(labels.sections.len(), 500, "one label per section");
+
+    // Printed so the completion report quotes a figure a reader can reproduce, which is what
+    // R5 asks for and what R-6 was carried for.
+    println!(
+        "R5 upper end — assemble: {load:?}, labels: {label_read:?}, validate: {validate:?}          ({} activities, {} sections, {})",
+        assembly.problem.activities.len(),
+        assembly.problem.sections.len(),
+        report.headline()
+    );
+
+    assert!(
+        load < std::time::Duration::from_secs(20),
+        "assembling 500 sections and 2 000 occurrences took {load:?}, which looks like a query          per row"
+    );
+    assert!(
+        label_read < std::time::Duration::from_secs(20),
+        "reading the labels took {label_read:?}"
+    );
+}
+
 // =======================================================================================
 // The read-only inspection path
 // =======================================================================================

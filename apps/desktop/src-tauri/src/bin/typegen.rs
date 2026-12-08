@@ -148,6 +148,7 @@ fn write_all() -> (Vec<Generated>, Vec<String>) {
         spreadsheet_import(),
         timetables(),
         repair(),
+        timetable_output(),
         transfer(),
     ] {
         files.extend(more_files);
@@ -720,6 +721,63 @@ fn timetables() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
         // Shared with the solver's own vocabulary: never omitted from a timetable's
         // description, so never omitted from its type.
         UnverifiedCounts,
+    ]
+}
+
+/// Timetable output — Phase 10, M11 Stage 2.
+///
+/// Its own group because the whole of an output document crosses together: the header a cover
+/// sheet and a printed page both show, the sheets, the cells, and the three appendices a reader
+/// must see. `OutputDocument` is the artefact §4 of the output proposal is built around — one
+/// document, composed once in Rust, read by the CSV renderer, the workbook renderer and (in
+/// Stage 3) the print view. The print view is why these types cross the boundary at all: the
+/// two renderers are in Rust and would not need them.
+///
+/// Note what is **not** here. No renderer and no bytes: a file is produced by
+/// `timetable_report_write` and never assembled in TypeScript, which is what keeps the
+/// formula-injection guard and the worksheet-naming rules in one place. And no path type —
+/// a destination is a string the native save dialog produced.
+fn timetable_output() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
+    use evara_desktop_lib::commands::report::{ReportFormatView, ReportRequest, ReportWriteView};
+    use evara_report::output::{
+        BulkShape, CellLesson, ConflictLine, DefectLine, Disclosure, DisclosureCode,
+        DisclosureEntity, DocumentFinding, DocumentHeader, DocumentLogo, Orientation, OutputCell,
+        OutputCellKind, OutputDocument, OutputFormat, OutputOptions, OutputPanel, OutputSheet,
+        PageSetup, PaperSize, RunProvenance, UnscheduledLine,
+    };
+
+    contract![
+        // The document, and everything it reaches that is not already in `timetables()`.
+        OutputDocument,
+        DocumentHeader,
+        RunProvenance,
+        DocumentLogo,
+        OutputSheet,
+        OutputPanel,
+        OutputCell,
+        OutputCellKind,
+        CellLesson,
+        // The four appendices.
+        ConflictLine,
+        DefectLine,
+        UnscheduledLine,
+        DocumentFinding,
+        // What a reader must be told, and cannot be configured out of.
+        Disclosure,
+        DisclosureCode,
+        DisclosureEntity,
+        // What was asked for.
+        OutputOptions,
+        OutputFormat,
+        BulkShape,
+        PageSetup,
+        PaperSize,
+        Orientation,
+        evara_report::projection::CellDetail,
+        // The three commands' own DTOs.
+        ReportFormatView,
+        ReportRequest,
+        ReportWriteView,
     ]
 }
 

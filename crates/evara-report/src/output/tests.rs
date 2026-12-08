@@ -27,10 +27,10 @@ use crate::projection::{
 use super::*;
 
 /// The seed every test here uses, matching the rest of the workspace.
-const SEED: u64 = 2026;
+pub(super) const SEED: u64 = 2026;
 
 /// Every scope kind, so a sweep cannot quietly skip one.
-const EVERY_KIND: [ScopeKind; 5] = [
+pub(super) const EVERY_KIND: [ScopeKind; 5] = [
     ScopeKind::Master,
     ScopeKind::Section,
     ScopeKind::Teacher,
@@ -48,7 +48,7 @@ const EVERY_KIND: [ScopeKind; 5] = [
 /// roster is **invented here** — `CLAUDE.md` rule 3, and every name below belongs to nobody —
 /// because the catalogue's `LabelSet` is the loader's and the fixtures carry no enrolment rows:
 /// a student scope has to be exercised, and the only honest way is explicit synthetic rows.
-fn labels_for(problem: &Problem, students: usize) -> LabelSet {
+pub(super) fn labels_for(problem: &Problem, students: usize) -> LabelSet {
     LabelSet {
         sections: problem
             .sections
@@ -82,7 +82,7 @@ fn labels_for(problem: &Problem, students: usize) -> LabelSet {
 }
 
 /// `count` synthetic students, each enrolled in one section, round-robin.
-fn a_roster(problem: &Problem, count: usize) -> Vec<StudentLabel> {
+pub(super) fn a_roster(problem: &Problem, count: usize) -> Vec<StudentLabel> {
     if problem.sections.is_empty() {
         return Vec::new();
     }
@@ -123,7 +123,7 @@ fn a_roster(problem: &Problem, count: usize) -> Vec<StudentLabel> {
 /// schedule, and its room candidate list. The first matters here because a projection reads
 /// the **slot's** schedule, so an arrangement that ignored it would put both campuses of a
 /// two-campus school on one panel and quietly make every multi-campus assertion vacuous.
-fn a_dense_arrangement(problem: &Problem) -> Assignment {
+pub(super) fn a_dense_arrangement(problem: &Problem) -> Assignment {
     let mut assignment = Assignment::empty(problem.activity_count());
 
     // Teaching slots per bell schedule, in index order.
@@ -178,20 +178,20 @@ fn a_dense_arrangement(problem: &Problem) -> Assignment {
 
 /// One fixture, projected: its own feasible arrangement where it ships one, a dense one
 /// otherwise.
-struct Projected {
-    problem: Problem,
-    labels: LabelSet,
-    projection: TimetableProjection,
+pub(super) struct Projected {
+    pub(super) problem: Problem,
+    pub(super) labels: LabelSet,
+    pub(super) projection: TimetableProjection,
 }
 
 impl Projected {
     /// Composes with the given options.
-    fn compose(&self, options: &OutputOptions) -> Result<OutputDocument, OutputError> {
+    pub(super) fn compose(&self, options: &OutputOptions) -> Result<OutputDocument, OutputError> {
         compose(self.input(&[], &[]), options)
     }
 
     /// The composition input, with the appendices the caller wants.
-    fn input<'a>(
+    pub(super) fn input<'a>(
         &'a self,
         unscheduled: &'a [UnscheduledOccurrence],
         findings: &'a [FindingView],
@@ -207,7 +207,7 @@ impl Projected {
     }
 
     /// Every scope of one kind the projection offers.
-    fn scopes(&self, kind: ScopeKind) -> Vec<ProjectionScope> {
+    pub(super) fn scopes(&self, kind: ScopeKind) -> Vec<ProjectionScope> {
         self.projection
             .scopes
             .iter()
@@ -218,7 +218,7 @@ impl Projected {
 }
 
 /// What only a caller knows, fixed so a document is byte-stable across a test run.
-fn an_identity() -> &'static DocumentIdentity {
+pub(super) fn an_identity() -> &'static DocumentIdentity {
     use std::sync::OnceLock;
     static IDENTITY: OnceLock<DocumentIdentity> = OnceLock::new();
     IDENTITY.get_or_init(|| DocumentIdentity {
@@ -240,13 +240,13 @@ fn an_identity() -> &'static DocumentIdentity {
 }
 
 /// Projects one fixture by name.
-fn projected(name: &str, students: usize) -> Projected {
+pub(super) fn projected(name: &str, students: usize) -> Projected {
     let found = fixture(name, SEED).unwrap_or_else(|| panic!("{name} is in the catalogue"));
     project_fixture(&found, students)
 }
 
 /// Projects one fixture's first problem.
-fn project_fixture(
+pub(super) fn project_fixture(
     found: &evara_core::scheduling::fixtures::SchedulingFixture,
     students: usize,
 ) -> Projected {
@@ -274,7 +274,7 @@ fn project_fixture(
 }
 
 /// Every occurrence a document's sheets carry, by identifier.
-fn in_document(document: &OutputDocument) -> BTreeSet<Uuid> {
+pub(super) fn in_document(document: &OutputDocument) -> BTreeSet<Uuid> {
     document
         .sheets
         .iter()
@@ -289,7 +289,9 @@ fn in_document(document: &OutputDocument) -> BTreeSet<Uuid> {
 ///
 /// The tuple set §15.2's consistency tests compare across formats. Asserted here between the
 /// projection and the document, which is the half Stage 1 can prove.
-fn positions(document: &OutputDocument) -> BTreeSet<(Option<Uuid>, Uuid, u16, u16, Uuid)> {
+pub(super) fn positions(
+    document: &OutputDocument,
+) -> BTreeSet<(Option<Uuid>, Uuid, u16, u16, Uuid)> {
     let mut out = BTreeSet::new();
     for sheet in &document.sheets {
         for panel in &sheet.panels {

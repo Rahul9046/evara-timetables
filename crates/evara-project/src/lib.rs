@@ -70,12 +70,14 @@
 
 pub mod checksums;
 pub mod claim;
+pub mod document;
 pub mod entry;
 pub mod error;
 pub mod import;
 pub mod limits;
 pub mod manifest;
 pub mod migrate;
+mod part;
 pub mod paths;
 pub mod progress;
 pub mod reader;
@@ -84,6 +86,7 @@ pub mod staging;
 pub mod writer;
 
 pub use crate::claim::DestinationClaim;
+pub use crate::document::{WrittenDocument, write_document};
 pub use crate::error::{Recovered, Result, TransferError};
 pub use crate::import::{CountDisagreement, ImportReport, Importer, OnConflict, import};
 pub use crate::manifest::{FORMAT, FORMAT_VERSION, Manifest};

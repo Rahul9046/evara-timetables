@@ -282,6 +282,11 @@ pub fn run() {
             commands::views::timetable_rename,
             commands::views::timetable_delete,
             commands::views::timetable_revalidate,
+            // M11 Stage 2: writing a timetable out. Three commands and no new session —
+            // §14.4's gate decides whether Stage 4 needs one.
+            commands::report::report_formats,
+            commands::report::timetable_report_document,
+            commands::report::timetable_report_write,
             // Manual editing — M9A. Four of these write; the rest ask what is legal.
             commands::edit::edit_open,
             commands::edit::edit_close,

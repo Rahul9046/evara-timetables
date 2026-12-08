@@ -1619,42 +1619,101 @@ build does them in seconds. The conclusion is unchanged and the reason it is unc
 **shape**: a school twice R5's roster pays four times the cost, and that is the property a bulk
 export cannot live with.
 
-### 14.3 Estimated output sizes — **targets to be measured, not measurements**
+### 14.3 Output sizes and costs — **measured in Stage 2**
 
-Every number below is an estimate from the cell counts above. Stage 2 replaces each with a
-measured figure, in a budget test beside the existing one, and this table is rewritten from it.
+Every figure below is a **measurement**, taken in a `--release` build on Windows over the R5
+upper end — 500 sections, 2 000 occurrences, 80 teachers, 40 rooms, and a 3 000-student roster
+for the student rows. `crates/evara-report/src/output/budget.rs` prints them; run
+`cargo test --release -p evara-report --all-features output::budget -- --nocapture` to reproduce.
+The estimates this table replaced are in the git history.
 
-| Case | Entities | Estimated cells | Estimated size | Target |
-| --- | --- | --- | --- | --- |
-| one teacher, XLSX | 1 | ~40 | < 20 KB | < 50 ms |
-| one teacher, CSV | 1 | ~40 rows | < 5 KB | < 20 ms |
-| every teacher, XLSX, 2 000-occurrence school | ~80 | ~3 200 | ~0.5–1.5 MB | **< 1.5 s** |
-| every class section, XLSX | ~500 | ~20 000 | ~3–8 MB | < 3 s |
-| every room, XLSX | ~40 | ~1 600 | < 1 MB | < 1 s |
-| every student, long-form XLSX, 3 000 students | 3 000 | ~120 000 rows | ~10–25 MB | **< 10 s** |
-| every student, grid-per-sheet, 3 000 students | 3 000 | ~120 000 | ~100–300 MB | **declined by default** (§8.3) |
-| master grid, print | 1 | 40 cells, 2 000 stacked lessons | — | pagination is the question, not time |
+| Case | Entities | Compose | Render | Compose + render | Size | Estimate was |
+| --- | --- | --- | --- | --- | --- | --- |
+| one teacher, XLSX | 1 | 0.06 ms | 1.33 ms | **1.4 ms** | 9 KB | < 20 KB, < 50 ms |
+| one teacher, CSV | 1 | 0.06 ms | 0.10 ms | **0.2 ms** | 10 KB | < 5 KB, < 20 ms |
+| **every teacher, XLSX** | 80 | 3.9 ms | 61.3 ms | **65 ms** | 276 KB | 0.5–1.5 MB, **< 1.5 s** |
+| every teacher, CSV | 80 | 3.3 ms | 5.9 ms | **9 ms** | 696 KB | — |
+| every class section, XLSX (long) | 500 | 7.5 ms | 57.7 ms | **65 ms** | 282 KB | 3–8 MB, < 3 s |
+| every class section, XLSX (a sheet each) | 500 | 8.0 ms | 63.1 ms | **71 ms** | 574 KB | — |
+| every room, XLSX | 40 | 3.0 ms | 8.5 ms | **12 ms** | 62 KB | < 1 MB, < 1 s |
+| every student, long-form XLSX | 3 000 | 292 ms | 2 190 ms | **2.48 s** | 8.3 MB | 10–25 MB, **< 10 s** |
+| every student, CSV | 3 000 | 291 ms | 280 ms | **571 ms** | 25.9 MB | — |
+| master grid, XLSX | 1 | 2.3 ms | 3.3 ms | **5.6 ms** | 17 KB | — |
+| master grid, CSV | 1 | 2.3 ms | 5.7 ms | **8 ms** | 624 KB | — |
 
-The second-to-last row is why §8.3's threshold exists, and the last row is why the master grid's
-printed form needs the §7.5 spike's answer rather than a size estimate.
+**Every estimate was conservative**, and two by an order of magnitude: the every-teacher
+workbook is 276 KB rather than 0.5–1.5 MB, and the bulk-student workbook is 8.3 MB rather than
+10–25 MB. The long form compresses well because 3 000 entities share one sheet's string table,
+which is the shape §8.3 chose for navigability rather than for size.
 
-### 14.4 The measurement gate — a decision deferred to data, not to preference
+**The three stages this crate cannot measure**, each measured where it lives:
 
-**Stage 2 ships synchronous output.** Stage 2 also ships the budget test above. The gate:
+| Stage | Measured | Where |
+| --- | --- | --- |
+| `Scheduling::load` | **7.1 ms** | `evara_db::scheduling::tests::assembling_the_realistic_upper_end_is_measured` |
+| `Scheduling::labels` | **0.9 ms** | the same test |
+| `AssemblyReport::of` | **7.6 ms** | the same test |
+| projection | **3.3–4.9 ms** | `output::budget`, printed beside each case |
+| writing the file (25 MB, claimed, written, fsynced, renamed) | **23.8 ms** | `evara_project::document::tests` |
+
+So the **whole** pipeline for the gate's case is ≈ 77 ms, and for the hardest supported case —
+every student as a workbook — ≈ 2.5 s. R5's load figure and risk **R-6 are closed** by the first
+row: the loader issues a fixed number of statements per load, and at four times `medium`'s size
+it is still single-digit milliseconds.
+
+**What these figures are not.** They are one machine's, in release, on Windows, with a local
+SSD. §14.5 records what stays unmeasured, and §15.5 keeps every claim about a real printer and a
+real copy of Excel in the manual column.
+
+### 14.4 The measurement gate — **decided, and it does not trip**
+
+The gate as written:
 
 > If the **every-teacher XLSX** case at the R5 upper end exceeds **1.5 s** wall-clock in a release
 > build on either platform, Stage 4 adds a report session — `Lifecycle`, `CancelFlag`, a
 > `report://` progress event through the existing `Coalescer`, and a progress bar with Cancel.
 > Below 1.5 s it ships with a busy state and no cancellation.
 
-1.5 s is the threshold at which a frozen window stops reading as a click and starts reading as a
-hang. Writing the gate down is what keeps §4.6 of the brief — *"do not introduce asynchronous
-infrastructure where measured workload does not justify it"* — from being decided by taste in a
-review.
+**Measured: 65 ms of compose-and-render, ≈77 ms including the load. Twenty times inside the
+threshold.** So:
 
-Two things hold either way: the workspace lock is released before rendering (§12.2), so other
-commands are never blocked for the duration; and the Tauri command runs on a pool thread, so a
-synchronous render does not block the webview's event loop.
+- **Stage 4 ships a busy state and no cancellation**, and the Download dialogue says nothing
+  about cancelling — a Cancel button that cannot cancel is worse than none (§10.4).
+- **No report session, no `report://` event, no `Coalescer` use.** The asynchronous
+  infrastructure §4.6 of the brief warns against is not built, which is what the gate existed
+  to decide rather than argue.
+- **T-42 is deferred to Stage 4 and is expected never to be needed**, because there is no
+  cancellation to test.
+
+**One platform, stated plainly.** The gate says *"on either platform"* and only Windows has
+been measured in release: nothing in this repository can run a release build on macOS without a
+macOS machine, and CI runs `cargo test` in debug. What CI does prove on macOS is that the budget
+test's bounds hold there. A 20× margin is not a figure a platform difference closes, but the
+macOS release figure is **unmeasured** and this document does not claim otherwise.
+
+#### The case that does exceed it, and the decision it raises
+
+**Every student as a long-form workbook — 3 000 entities — is 2.5 s**, of which 2.19 s is the
+workbook writer. That is not the gate's case, and §14.3's own target for it was 10 s rather than
+1.5 s, so nothing here is a regression against what was approved. But the brief asks whether
+other bulk workloads materially exceed the threshold, and this one does by 1 s.
+
+It is recorded as **A13 in §20, for approval**, rather than decided here. The options and their
+costs:
+
+| | Cost | What a user sees |
+| --- | --- | --- |
+| **Ship it synchronous** (recommended) | nothing | a 2.5 s busy state on a button they pressed deliberately, with the size notice §11's dialogue already shows beforehand |
+| Extend the session to this case | the whole `Lifecycle`/`CancelFlag`/event path the gate just declined, used by one case | a progress bar and a Cancel for the largest export |
+
+The recommendation is the first, for the reason the gate was written: 2.5 s is a wait, not a
+hang, and building asynchronous infrastructure for one case is what §4.6 of the brief asks to
+avoid. If it is approved the other way, the pieces are M10 Stage 4's and are reused rather than
+written.
+
+Two things hold either way: the workspace lock is released before rendering (§12.2, asserted),
+so other commands are never blocked for the duration; and the Tauri command runs on a pool
+thread, so a synchronous render does not block the webview's event loop.
 
 ### 14.5 What will remain unmeasured, stated plainly
 
@@ -1892,19 +1951,44 @@ into `evara-desktop`'s `OUT_DIR` and rustdoc puts that directory on a doctest's 
 helpers' examples are therefore `text` blocks with their assertions pinned as unit tests, which
 is what every other code example in this workspace already is.
 
-### Stage 2 — CSV and Excel
+### Stage 2 — CSV and Excel · ✅ **complete**
 
-- `output::csv` to §6.1's column contract; `output::xlsx` to §6.2.
-- `csv` and `rust_xlsxwriter` added to `evara-report`.
-- Bulk, both shapes, with §8.3's threshold and §8.4's empty case.
-- `timetable_report_document`, `timetable_report_write`, `report_formats`; typegen.
-- `DestinationClaim` wired at the command layer per §10.1.
-- `evara report`, as the second caller.
-- The §14.3 budget test and **the §14.4 gate decided on its figures**.
-- T-4 … T-27, T-29, T-32 … T-42.
+- ✅ `output::csv` to §6.1's column contract; `output::xlsx` to §6.2. Both implement
+  `DocumentRenderer`, which now has the two implementations Stage 1 withheld it for.
+- ✅ `csv` and `rust_xlsxwriter` added to `evara-report`; `calamine` as a dev-dependency, so the
+  workbook is **read back and asserted by cell** rather than snapshotted.
+- ✅ Bulk, both shapes, with §8.3's threshold (60) overridable in both directions, §8.4's empty
+  case, and the cover sheet stating which shape was used and why.
+- ✅ `timetable_report_document`, `timetable_report_write`, `report_formats`; 26 types through
+  typegen; `apps/desktop/src/ipc/report.ts` and its contract test.
+- ✅ `DestinationClaim` wired per §10.1 — through a new `evara_project::document::write_document`
+  rather than twice, because the desktop and the CLI both need the same judge-claim-part-rename
+  sequence and `CLAUDE.md` §2 makes a mechanism implemented twice an architecture bug.
+- ✅ `evara report`, as the second caller, with `--list` and the four exit codes.
+- ✅ The §14.3 budget test, measured in **release** on Windows, and **§14.4's gate decided: it
+  does not trip.** Every-teacher XLSX at the R5 upper end is **65 ms** of compose-and-render
+  (≈77 ms including the load), against a 1.5 s threshold. Stage 4 ships a busy state and no
+  cancellation.
+- ✅ R5's load figure and R-6 closed: `Scheduling::load` at 500 sections and 2 000 occurrences
+  is **7.1 ms**, labels **0.9 ms**, `AssemblyReport` **7.6 ms** (release, Windows).
+- ✅ T-4 … T-27, T-29, T-32 … T-41. **T-42 is deferred to Stage 4 and may never be needed**:
+  there is no cancellation to test, because the gate did not trip.
+
+**The one figure that exceeds the threshold, and it is not the gate's.** Every student as a
+long-form workbook — 3 000 entities — is **2.5 s** end to end (292 ms compose, 2.19 s render).
+The gate §14.4 wrote down is the every-teacher case and that case passes comfortably, so Stage 2
+ships synchronous as approved. Whether Stage 4 extends a session to the bulk-student case is a
+**decision for approval**, recorded in §20 as A13 rather than taken here: the alternative is a
+2.5 s busy state on a button a user pressed deliberately, which is not obviously wrong.
+
+**Two things Stage 2 added to the document model**, both additive and both forced by a contract
+§5.1 did not carry: `CellLesson::timeslot_id` (column 35 of §6.1 names a slot the document could
+not otherwise supply) and `OutputDocument::suggested_stem` (§10.2's one remaining guard, so
+`safe_file_stem` has a caller and the Download dialogue inherits one implementation rather than
+writing a second). `OutputOptions::bulk_shape` is a third, for A5's override.
 
 Exit: both formats, individually and in bulk, from the window and from the CLI, with measured
-figures and a recorded gate decision.
+figures and a recorded gate decision. ✅
 
 ### Stage 3 — Print and PDF
 
@@ -2010,10 +2094,10 @@ is Phase 9's treatment of M1-17/M1-18: the interpretation is recorded, not assum
 | **R-1** | **WebKit does not honour `@page size`/orientation**, so macOS differs from Windows | medium | orientation becomes the user's problem in the panel on macOS | Stage 0 settles it. Fallback: a landscape-biased layout that reads acceptably either way, and the panel's own orientation control documented as the macOS route |
 | **R-2** | **Pagination and repeated headers do not survive** — D10's original fear | medium | a long timetable prints unusably | Stage 0. Fallback ladder in §7.6, cheapest first: one panel per page before any new dependency |
 | **R-3** | A school's master grid of 2 000 lessons is **unprintable at any page size** | high — and not really a risk, a fact | the master grid is a screen artefact, not a page one | Printing defaults to a *per-entity* document; the master grid prints as one page per day, and the dialogue says so. Not a surprise discovered at the printer |
-| **R-4** | **The bulk student case is slow even after §14.2** | medium | a 10-minute export | §14.3's target, measured in Stage 2; §14.4's gate adds progress and cancellation if it trips; §8.3's threshold keeps the default shape cheap |
+| **R-4** | **The bulk student case is slow even after §14.2** | medium | a 10-minute export | **Measured in Stage 2: 2.5 s** for 3 000 students as a workbook, 571 ms as a CSV — against a 10 s target. Not a 10-minute export and not close to one. It is the one supported case above §14.4's 1.5 s threshold, which is **A13**, open for approval |
 | **R-5** | **Excel disagrees with LibreOffice or Numbers** about merges, widths or print setup | medium | a workbook that looks wrong in the school's actual tool | M-7, all three readers. Print setup is documented as **advisory** rather than implied to be fixed |
-| **R-6** | `Scheduling::load` is still unmeasured (R5's open figure) and is now on a bulk export's critical path | medium | a bulk export's cost is dominated by a figure nobody has | measure it in Stage 2's budget test — M11 is the milestone with the clearest reason to, and it closes R5's last row |
-| **R-7** | The **CSV column contract** turns out wrong after schools use it | medium | either a breaking change or a bad format kept forever | append-only from the start, documented as such, `view_entity_id`/`activity_id` present so a consumer never keys on a name. The contract is a document (`CSV-OUTPUT-FORMAT.md`), not a comment |
+| **R-6** | `Scheduling::load` is still unmeasured (R5's open figure) and is now on a bulk export's critical path | medium | a bulk export's cost is dominated by a figure nobody has | **Closed in Stage 2: 7.1 ms** at 500 sections and 2 000 occurrences, release, Windows (`evara_db::scheduling::tests::assembling_the_realistic_upper_end_is_measured`). It is 9% of the gate's case and 0.3% of the hardest one, so no export's cost is dominated by it. R5's load row is answered |
+| **R-7** | The **CSV column contract** turns out wrong after schools use it | medium | either a breaking change or a bad format kept forever | append-only from the start, documented as such, `view_entity_id`/`activity_id`/`section_id`/`timeslot_id` present so a consumer never keys on a name. The contract is a document — [CSV-OUTPUT-FORMAT.md](CSV-OUTPUT-FORMAT.md) — and **a test compares the document against the code**, so the two cannot drift. 53 columns as shipped: §6.1's 35, then an appended block for the three record types with no grid position |
 | **R-8** | Adding `core:webview:allow-print` **widens the window's capability surface** | low | a page could invoke print | the page is ours, `script-src 'self'` admits no third-party script, and the capability enables a print dialog and nothing else. Recorded in ADR 0064 rather than adopted silently |
 | **R-9** | `CellLines` on `ProjectedLesson` grows the IPC payload for every existing screen | low | ~0.2–0.4 MB at the upper end | **Settled in Stage 1: 283 KB at the upper end, 144 bytes per lesson, 12.6% of the payload** (§14.1). Inside the estimate and inside the threshold, so `lines` is unconditional and no flag was added. A budget test holds the ceiling |
 | **R-11** | **Stage 0 is deferred to before Stage 3**, so Stage 1's document model was built without §7.3's answers | medium | a page-break vocabulary the document model does not carry, discovered in Stage 3 | Accepted at approval, with the position stated: a page-break field added in Stage 3 reaches two consumers (the two renderers) rather than four, because Stage 1's document has no renderer depending on its shape. If the spike fails harder than that, §7.6's ladder is the response and its first rung — one panel per page — is a layout change, not a model change |
@@ -2059,6 +2143,15 @@ Three consequences the stages are held to:
 3. A5 to A12 were answerable during Stage 1 and are: Stage 1 built `OutputOptions` and the two
    naming helpers to them, and the shapes A5, A6 and A7 govern belong to the Stage 2 renderers
    that do not exist yet.
+
+### Raised by Stage 2, open for approval
+
+| # | Decision | Recommendation | If rejected |
+| --- | --- | --- | --- |
+| **A13** | **Ship the bulk-student export synchronous**, at its measured 2.5 s, with no progress bar and no Cancel | **Approve.** §14.4's gate was written about the every-teacher case and that case is 20× inside it; 2.5 s on a deliberate button press is a wait rather than a hang, and the dialogue already shows the size before the click. Building the whole `Lifecycle`/`CancelFlag`/`report://` path for one case is what §4.6 of the brief asks to avoid | Stage 4 adds the report session for this case. The pieces exist from M10 Stage 4 and are reused rather than written, so the cost is wiring and a progress bar — not a design |
+
+Stage 2 took no decision this list does not record. Everything else it chose was either
+approved in A1–A12 or is an implementation detail recorded in §16's Stage 2 entry.
 
 ### The decisions as proposed
 

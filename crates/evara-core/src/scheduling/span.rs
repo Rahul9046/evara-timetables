@@ -79,6 +79,39 @@ impl SpanDefect {
             && !self.starts_outside_teaching
             && !self.wrong_bell_schedule
     }
+
+    /// Every fault this defect records, as stable keys in a fixed order.
+    ///
+    /// Here rather than in a renderer because three consumers need the same vocabulary — the
+    /// CSV's `run_defect` column, the workbook's defect sheet and the printed page — and three
+    /// copies of a `match` over four booleans is three chances to spell one of them
+    /// differently. Empty for a sound run.
+    ///
+    /// The keys are part of the CSV column contract and so are **append-only**: a key is added
+    /// at the end when a field is added above, and never renamed.
+    #[must_use]
+    pub fn codes(self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if !self.is_complete() {
+            out.push("short_run");
+        }
+        if self.crosses_non_teaching {
+            out.push("crosses_non_teaching");
+        }
+        if self.starts_outside_teaching {
+            out.push("starts_outside_teaching");
+        }
+        if self.wrong_bell_schedule {
+            out.push("wrong_bell_schedule");
+        }
+        out
+    }
+
+    /// [`SpanDefect::codes`] as one field, `';'`-separated. Empty for a sound run.
+    #[must_use]
+    pub fn key(self) -> String {
+        self.codes().join(";")
+    }
 }
 
 /// One placed occurrence, resolved into what it occupies.

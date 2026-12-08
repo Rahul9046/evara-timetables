@@ -964,8 +964,11 @@ dependencies = [
 name = "evara-report"
 version = "0.1.0"
 dependencies = [
+ "calamine",
+ "csv",
  "evara-constraints",
  "evara-core",
+ "rust_xlsxwriter",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
