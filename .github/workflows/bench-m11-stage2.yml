@@ -1,0 +1,73 @@
+# TEMPORARY — M11 Stage 2's macOS release performance measurement, and nothing else.
+#
+# §14.4's gate is decided on a *release* figure, and the only release-build macOS hardware
+# this project has is a GitHub-hosted runner. `cargo test` builds in the test profile, so the
+# figures in the Stage 2 completion report are not the ones a user runs; this workflow runs
+# the same benchmark tests in `--release` on `macos-latest` so the gate can be closed on a
+# measurement rather than an extrapolation.
+#
+# It is deliberately not a benchmarking subsystem: no baseline is stored, nothing is compared
+# against a previous run, nothing fails on a regression, and it triggers only on a `bench/**`
+# branch so no pull request and no protected branch ever runs it. It is expected to be deleted
+# with its branch once the figures are recorded.
+name: M11 Stage 2 macOS output benchmark
+
+on:
+  push:
+    branches: ['bench/**']
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: short
+
+jobs:
+  bench:
+    name: Release output budget (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bench-macos-release
+
+      - name: Runner environment
+        # Recorded in the completion report beside the timings, because a figure without the
+        # hardware it came from is not reproducible.
+        run: |
+          echo "== macOS =="
+          sw_vers
+          echo "== arch =="
+          uname -mrs
+          echo "== cpu =="
+          sysctl -n machdep.cpu.brand_string || true
+          echo "cores: $(sysctl -n hw.ncpu)  perf: $(sysctl -n hw.perflevel0.logicalcpu 2>/dev/null || echo n/a)"
+          echo "memory bytes: $(sysctl -n hw.memsize)"
+          echo "== toolchain =="
+          rustc -Vv
+          cargo -V
+          echo "== release profile =="
+          awk '/^\[profile\.release\]/{f=1} f&&/^$/{exit} f' Cargo.toml
+
+      - name: Release output budget (evara-report)
+        # The gate's three cases plus the rest of §14.3's table. `--test-threads=1` so two
+        # measurements never share a core, and `--nocapture` so the printed figures survive.
+        run: >
+          cargo test --release --locked -p evara-report --all-features
+          output::budget -- --nocapture --test-threads=1
+
+      - name: Release projection budget (evara-report)
+        run: >
+          cargo test --release --locked -p evara-report --all-features
+          projection::budget -- --nocapture --test-threads=1
+
+      - name: Release loader budget (evara-db)
+        # The figure in front of every output figure: R5's upper end assembled from a real
+        # project file, which `evara-report` cannot reach from its own crate.
+        run: >
+          cargo test --release --locked -p evara-db --all-features
+          assembling_the_realistic_upper_end_is_measured -- --nocapture --test-threads=1
