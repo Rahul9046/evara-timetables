@@ -203,6 +203,8 @@ pub fn compose(
         rows_omitted,
     );
 
+    let suggested_stem = suggested_stem(identity, options, &sheets);
+
     Ok(OutputDocument {
         header: DocumentHeader {
             school_name: projection.school_name.clone(),
@@ -225,7 +227,26 @@ pub fn compose(
         findings: finding_lines,
         disclosures,
         options: options.clone(),
+        suggested_stem,
     })
+}
+
+/// A file name stem a save dialog can offer for this document.
+///
+/// The timetable's name, then what the document is about: one entity by name, or the kind of
+/// grid where there are several. Through [`crate::output::names::safe_file_stem`], which is the
+/// one implementation of "a name a filesystem will accept" — a suggestion a user accepts
+/// without reading becomes a real path (§10.2).
+fn suggested_stem(
+    identity: &DocumentIdentity,
+    options: &OutputOptions,
+    sheets: &[OutputSheet],
+) -> String {
+    let about = match sheets {
+        [only] if only.scope.kind != ScopeKind::Master => only.scope.name.clone(),
+        _ => kind_word(options.scope_kind).to_owned(),
+    };
+    crate::output::names::safe_file_stem(&format!("{} - {about}", identity.timetable_name))
 }
 
 // ---------------------------------------------------------------------- the selection
@@ -625,12 +646,16 @@ fn covering_lesson(panel: &GridPanel, day_ordinal: u16, period_ordinal: u16) -> 
 /// One occurrence as this cell carries it.
 fn cell_lesson(lesson: &ProjectedLesson, day_ordinal: u16, period_ordinal: u16) -> CellLesson {
     let parts = u16::try_from(lesson.occupies.len()).unwrap_or(u16::MAX);
-    let part = lesson
+    // One search of the run, answering both questions it can answer about this position: which
+    // part of the run this cell is, and which stored slot it is. Two searches could disagree.
+    let at = lesson
         .occupies
         .iter()
-        .position(|slot| slot.day_ordinal == day_ordinal && slot.period_ordinal == period_ordinal)
-        .and_then(|at| u16::try_from(at + 1).ok())
-        .unwrap_or(1);
+        .position(|slot| slot.day_ordinal == day_ordinal && slot.period_ordinal == period_ordinal);
+    let part = at.and_then(|at| u16::try_from(at + 1).ok()).unwrap_or(1);
+    let timeslot_id = at
+        .and_then(|at| lesson.occupies.get(at))
+        .map(|slot| slot.timeslot_id);
     CellLesson {
         activity_id: lesson.activity_id,
         section_id: lesson.section_id,
@@ -640,6 +665,7 @@ fn cell_lesson(lesson: &ProjectedLesson, day_ordinal: u16, period_ordinal: u16) 
         group_ids: lesson.group_ids.clone(),
         room_id: lesson.room_id,
         room: lesson.room.clone(),
+        timeslot_id,
         starts_at: lesson.starts_at.clone(),
         ends_at: lesson.ends_at.clone(),
         duration_periods: lesson.duration_periods,

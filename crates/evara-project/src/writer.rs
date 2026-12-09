@@ -54,6 +54,7 @@ use crate::manifest::{
     ChangeLogSummary, DIGEST_ALGORITHM, FORMAT, FORMAT_VERSION, Generator, Integrity, Manifest,
     PAYLOAD_KIND, PayloadDescriptor, SchoolSummary,
 };
+use crate::part::PartFile;
 use crate::progress::{Phase, TransferProgress};
 
 /// The extension a portable archive carries.
@@ -359,55 +360,4 @@ fn digest_of_file(path: &Path, cancel: &dyn Cancel) -> Result<String> {
 /// make a `zip` major bump a breaking change to this crate's public type.
 fn zip_io() -> std::io::Error {
     std::io::Error::other("the archive writer refused")
-}
-
-/// The `.part` file an export writes into, which removes itself unless finalised.
-///
-/// The claim is `create_new`, so two exports to one destination cannot both believe they own
-/// the `.part`. Structural cleanup rather than per-call-site, for the same reason
-/// `Snapshot` has it: a cancelled or failed export must leave nothing behind, and remembering
-/// that at each `?` is how `backup.rs` came to leave a zero-byte file named like a backup.
-struct PartFile {
-    path: PathBuf,
-    keep: bool,
-}
-
-impl PartFile {
-    /// Claims `<destination>.part`.
-    fn claim(destination: &Path) -> Result<Self> {
-        let mut name = destination.as_os_str().to_os_string();
-        name.push(".part");
-        let path = PathBuf::from(name);
-
-        // Removed first if it is there: a `.part` left by an abandoned export belongs to
-        // nobody, is not a user document, and is the one file in this protocol that may be
-        // cleaned up without asking. Everything the user can see is kept.
-        if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(TransferError::io("clear an abandoned partial archive"))?;
-        }
-        Ok(Self { path, keep: false })
-    }
-
-    /// Where it is.
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Renames it to `destination`, after which it is no longer ours to remove.
-    fn finalise(mut self, destination: &Path) -> Result<()> {
-        crate::paths::rename_with_retry(&self.path, destination)?;
-        self.keep = true;
-        Ok(())
-    }
-}
-
-impl Drop for PartFile {
-    fn drop(&mut self) {
-        if !self.keep {
-            // Ignored deliberately: this runs on the failure path, and a cleanup error would
-            // replace a useful message with a confusing one.
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
 }

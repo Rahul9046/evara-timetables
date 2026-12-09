@@ -135,6 +135,58 @@ pub fn medium() -> (Project, School) {
     (project, school)
 }
 
+/// `medium`'s shape at R5's documented upper end: 500 sections and **2 000** occurrences.
+///
+/// The same school `evara-report`'s output budget projects and renders, built here so the
+/// loader and the renderers are measured over one shape rather than two.
+/// [OPEN-DECISIONS.md](../../../../docs/OPEN-DECISIONS.md) R5 names the size;
+/// `M11-TIMETABLE-OUTPUT-PROPOSAL.md` §19 R-6 is why the load half is now measured.
+///
+/// Built rather than widened from [`medium`]: `medium` is cited by name in several tests as
+/// *125 sections and 500 occurrences*, and changing what that fixture means would silently
+/// change what those tests assert.
+pub fn upper_end() -> (Project, School) {
+    let mut project = Project::new();
+    let mut school = School::new(&mut project, "Largefield Academy", &["Largefield Main"], 5);
+    school
+        .with_term(&mut project)
+        .bells(&mut project, "Standard Day", None, LONG_DAY)
+        .materialise(&mut project);
+
+    for n in 0..40 {
+        school.room(&mut project, &format!("Room {n:02}"), 0, None, 30, &[]);
+    }
+    for n in 0..80 {
+        school.teacher(&mut project, &format!("Staff{n:02}"));
+    }
+    for n in 0..60 {
+        school.group(&mut project, &format!("Group {n:02}"), Some(28), None);
+    }
+
+    let subjects: Vec<Uuid> = (0..12)
+        .map(|n| school.subject(&mut project, &format!("Subject {n}")))
+        .collect();
+    for n in 0..500_usize {
+        let section = school.section(
+            &mut project,
+            subjects[n % subjects.len()],
+            &format!("Section {n:03}"),
+            None,
+            None,
+            Some(4),
+            false,
+        );
+        let teacher = school.teachers[n % school.teachers.len()];
+        let group = school.groups[n % school.groups.len()];
+        school.teach(&mut project, section, teacher);
+        school.attend(&mut project, section, group);
+        school.occurrences(&mut project, section, 1, 4);
+    }
+
+    project.reopen();
+    (project, school)
+}
+
 /// An occurrence longer than any unbroken run of teaching periods in its schedule.
 ///
 /// `STANDARD_DAY` puts a break between periods 2 and 3, so the longest run is two. A

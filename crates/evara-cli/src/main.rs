@@ -31,6 +31,7 @@
 mod evaluate;
 mod fixture;
 mod generate;
+mod report;
 mod save;
 mod transfer;
 mod validate;
@@ -83,6 +84,10 @@ const IMPLEMENTED: &[(&str, &str)] = &[
     (
         "import",
         "read a *.evara archive into a project file (keeps any project it replaces)",
+    ),
+    (
+        "report",
+        "write a stored timetable out as a spreadsheet (reads only, never overwrites)",
     ),
 ];
 
@@ -184,6 +189,18 @@ fn main() -> std::process::ExitCode {
                 std::process::ExitCode::from(2)
             }
         },
+        // The same discipline as `validate` and `evaluate`: a document that reports something a
+        // reader must see is the command working, so it cannot share a code with failure. 3 is
+        // the refusal — the grid could not be rebuilt, so there was nothing to write.
+        Some("report") => match report::run(&args[1..]) {
+            Ok(report::Outcome::Written) => std::process::ExitCode::SUCCESS,
+            Ok(report::Outcome::WrittenWithFindings) => std::process::ExitCode::from(1),
+            Ok(report::Outcome::Refused) => std::process::ExitCode::from(3),
+            Err(message) => {
+                eprintln!("evara report: {message}");
+                std::process::ExitCode::from(2)
+            }
+        },
         Some(other) => {
             eprintln!("evara: `{other}` is not implemented yet\n");
             help();
@@ -213,7 +230,8 @@ fn help() {
     println!("docs/CONSTRAINT-ENGINE.md for what `evaluate` scores,");
     println!("docs/TIMETABLE-CONSTRUCTION-SOLVER.md for how `generate` builds one, and");
     println!("docs/SCHEDULING-PROBLEM-ASSEMBLY.md for how a project becomes a problem, and");
-    println!("docs/PROJECT-FORMAT.md for what a portable *.evara archive carries.");
+    println!("docs/PROJECT-FORMAT.md for what a portable *.evara archive carries, and");
+    println!("docs/CSV-OUTPUT-FORMAT.md for the columns `report` writes.");
 }
 
 #[cfg(test)]

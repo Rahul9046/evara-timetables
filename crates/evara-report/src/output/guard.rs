@@ -44,7 +44,23 @@ use std::borrow::Cow;
 ///
 /// `M11-TIMETABLE-OUTPUT-PROPOSAL.md` §6.1. The list is **closed**: a character added to it
 /// changes every output format at once, so it is changed deliberately or not at all.
-pub const DANGEROUS_PREFIXES: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
+///
+/// # The one change Stage 2 made, and the two it decided against
+///
+/// **Added: `\n`.** Stage 1 took OWASP's list, which names CR and not LF. A display name
+/// pasted from a document can begin with either, `csv` quotes a field containing one so it
+/// survives into the cell intact, and a reader that strips a leading CR before deciding
+/// strips a leading LF too. Covering one and not the other was an inconsistency with no
+/// argument behind it, so the closed list was opened once, deliberately, and closed again.
+///
+/// **Not added: a leading space.** `" =1+1"` is text to Excel, Calc and Numbers — the space
+/// is part of the value and the first character is not one of these. Defusing it would prefix
+/// an apostrophe to every name a school happened to type with a leading space, which is
+/// corrupting data to look careful (see this module's header).
+///
+/// **Not added: an interior `=`.** `Room = 12` is a room name, not a formula. A check that
+/// looked anywhere but the first character would defuse most of a school's ordinary text.
+pub const DANGEROUS_PREFIXES: [char; 7] = ['=', '+', '-', '@', '\t', '\r', '\n'];
 
 /// The character a defused value is prefixed with.
 ///
@@ -174,7 +190,6 @@ mod tests {
             "124",
             "00124",
             " =not first",
-            "\n=not first either",
             "#NAME?",
             "'already marked",
         ] {

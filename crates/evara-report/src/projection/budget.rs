@@ -42,7 +42,7 @@ use super::*;
 /// same reason that one is built there: the catalogue's largest fixture is `medium` at 500,
 /// and widening a documented 24-fixture catalogue is M2's surface rather than M8's. So the
 /// upper-end measurement lives with the measurement.
-fn a_large_school(sections: usize) -> Problem {
+pub(crate) fn a_large_school(sections: usize) -> Problem {
     let days = 5;
     let periods_per_day = 8;
     let mut school =
@@ -91,7 +91,7 @@ fn a_large_school(sections: usize) -> Problem {
 }
 
 /// Labels for every section and room, as a real load would supply.
-fn labels_for(problem: &Problem) -> LabelSet {
+pub(crate) fn labels_for(problem: &Problem) -> LabelSet {
     LabelSet {
         sections: problem
             .sections
@@ -128,7 +128,7 @@ fn labels_for(problem: &Problem) -> LabelSet {
 ///
 /// Not a solve — a deliberately dense arrangement, which is the worst case for layout: every
 /// cell has to be decided and most of them hold something.
-fn a_dense_arrangement(problem: &Problem) -> Assignment {
+pub(crate) fn a_dense_arrangement(problem: &Problem) -> Assignment {
     let mut assignment = Assignment::empty(problem.activity_count());
     let slots: Vec<_> = problem
         .timeslots
@@ -309,7 +309,7 @@ fn a_scope_grid_cost_does_not_grow_with_the_school() {
 /// Every name is invented — `CLAUDE.md` rule 3 — and the enrolment is round-robin, which is
 /// the shape that matters: a roster whose students each hold a handful of sections is what a
 /// real `class_enrolment` looks like, and it is the one the old linear scan was worst at.
-fn a_roster(problem: &Problem, count: usize) -> Vec<StudentLabel> {
+pub(crate) fn a_roster(problem: &Problem, count: usize) -> Vec<StudentLabel> {
     if problem.sections.is_empty() {
         return Vec::new();
     }

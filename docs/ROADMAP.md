@@ -990,17 +990,19 @@ wanting a project column would have been a signal the design went wrong.
 
 ---
 
-## Phase 10 — Output · Stage 1 ✅ complete (M11 Stage 1) · Stages 2–4 open
+## Phase 10 — Output · Stages 1–2 ✅ complete · Stages 0, 3–4 open
 
 - Print-oriented HTML + a print stylesheet per view; print and "Save as PDF" through the
   webview's print pipeline. A Rust vector-PDF renderer is a later refinement, not an M1
   requirement — see [OPEN-DECISIONS.md](OPEN-DECISIONS.md) D10. **Stage 3.**
-- CSV export per view. **Stage 2.**
+- CSV export per view. ✅ **Stage 2** — and a formatted `.xlsx` beside it, which the proposal
+  added.
 - A renderer trait so additional formats drop in without touching the projections. **Declared
-  in Stage 1** as `evara_report::output::DocumentRenderer`, over the two formats Evara renders
-  itself; its two implementations are Stage 2's.
+  in Stage 1** as `evara_report::output::DocumentRenderer`; ✅ **its two implementations shipped
+  in Stage 2**, which is what `lib.rs` asked for before a trait was allowed to exist.
 
-**Closes M1-19** — and M1-19 is **not** closed by Stage 1, which renders nothing.
+**Closes M1-19** — and M1-19 is **not** closed yet. Stage 2 delivers the export half; the
+printing half is Stages 0 and 3, and nothing about native printing has been run.
 
 Architecture: [M11-TIMETABLE-OUTPUT-PROPOSAL.md](M11-TIMETABLE-OUTPUT-PROPOSAL.md) —
 **approved**, A1 to A12, with the sequencing qualification recorded in its §20. It adds
@@ -1035,6 +1037,37 @@ The shared artefact and the two pure helpers, with no renderer. What shipped:
 
 Stage 1 deliberately ships **no** CSV, no Excel, no PDF, no print view, no Tauri command, no
 CLI subcommand and no file writing.
+
+### Stage 2 — CSV and Excel ✅
+
+Both renderers, both callers, and the measured figures the gate was waiting for. What shipped:
+
+- `output::csv` — the long form, **53 columns**, append-only, documented in
+  [CSV-OUTPUT-FORMAT.md](CSV-OUTPUT-FORMAT.md) with a test comparing the document against the
+  code. UTF-8 with a BOM, CRLF, `csv`'s own quoting, and every user-controlled field defused.
+- `output::xlsx` — a cover sheet, a grid per entity or one long table above 60 of them, and the
+  two appendices written **even when empty**. Merges are `OutputCell::rows` and are never
+  recomputed; a clash, a break and a lock each carry a marker in the cell's **text** as well as
+  a format, so a monochrome print is still readable.
+- **Spreadsheet safety end to end.** `defuse_formula` now has two callers and T-12/T-13 assert
+  it against the **parsed** output of both formats rather than against the string on the way in.
+  The closed prefix list gained `
+`, which OWASP's list omits and `` made inconsistent.
+- `evara_project::document::write_document` — judge, claim, `.part`, fsync, rename, release.
+  One implementation, two callers, no overwrite ever, and nothing left behind on any failure.
+- Three Tauri commands — `report_formats`, `timetable_report_document`,
+  `timetable_report_write` — 26 generated types, and `ipc/report.ts` with its contract test.
+- `evara report`, read-only on the project, with `--list` and four exit codes.
+- **The §14.4 gate decided: it does not trip.** Every teacher as a workbook at the R5 upper end
+  is **65 ms** of compose-and-render, ≈77 ms with the load, against 1.5 s. So Stage 4 ships a
+  busy state and **no** report session, no progress event and no Cancel.
+- **R5's load figure closed:** `Scheduling::load` at 500 sections and 2 000 occurrences is
+  **7.1 ms**; labels 0.9 ms; `AssemblyReport` 7.6 ms. Every §14.3 estimate was conservative,
+  two by an order of magnitude.
+
+Stage 2 ships **no** print view, no PDF, no print stylesheet, no Download dialogue and no print
+permission change. The one figure above the threshold is the 3 000-student workbook at 2.5 s,
+which is **A13** in the proposal's §20, open for approval rather than decided.
 
 ---
 

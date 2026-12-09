@@ -51,11 +51,17 @@
 //! Northgate panel. Selecting one is [`OutputOptions::schedule_ids`] filtering panels. Merging
 //! two campuses' Period 3 into one row is what ADR 0033 forbids. §3.1.
 
+pub mod csv;
 pub mod guard;
 pub mod names;
+pub mod xlsx;
 
 mod compose;
 
+#[cfg(test)]
+mod budget;
+#[cfg(test)]
+mod format_tests;
 #[cfg(test)]
 mod tests;
 
@@ -105,6 +111,17 @@ pub struct OutputDocument {
     pub disclosures: Vec<Disclosure>,
     /// What the options asked for, so a format can print its own provenance.
     pub options: OutputOptions,
+    /// A file name stem a save dialog can offer, already safe to accept unread.
+    ///
+    /// Composed here by [`names::safe_file_stem`] because a **name** is this crate's business
+    /// even though a **path** is not: the alternative is each caller deriving one, and a
+    /// suggestion a user accepts without reading becomes a real path — so the reserved device
+    /// names, the characters Windows forbids and the trailing-dot rule have to be applied
+    /// somewhere, once. §10.2, and it is why `safe_file_stem` exists.
+    ///
+    /// No extension: the renderer's own [`DocumentRenderer::extension`] names that, and a stem
+    /// carrying one would be wrong for whichever format the caller then chose.
+    pub suggested_stem: String,
 }
 
 impl OutputDocument {
@@ -395,6 +412,14 @@ pub struct CellLesson {
     pub room_id: Option<Uuid>,
     /// The room's label, where the set holds it — for the `building` column.
     pub room: Option<RoomLabel>,
+    /// The stored slot **this cell** is, as the occurrence's own run named it.
+    ///
+    /// Read off [`ProjectedLesson::occupies`](crate::projection::ProjectedLesson::occupies)
+    /// beside [`CellLesson::part`], so a flat format can carry column 35 of §6.1's contract
+    /// without the grid position having to be turned back into a slot by a second lookup.
+    /// `None` only where the run does not name this position — which the composer does not
+    /// produce, and which a format renders as an empty field rather than as a guess.
+    pub timeslot_id: Option<Uuid>,
     /// `'HH:MM'` of the first slot the occurrence covers.
     pub starts_at: String,
     /// `'HH:MM'` of the last slot it covers.
@@ -655,6 +680,13 @@ pub struct OutputOptions {
     /// false, which is safe **only** because the day and period ordinals make every position
     /// addressable, so an absent row is unambiguous (§6.1).
     pub include_empty: bool,
+    /// Which workbook shape a bulk selection gets, or [`BulkShape::Auto`] for §8.3's rule.
+    ///
+    /// Read by the workbook renderer and by nothing in [`compose`]: the document carries every
+    /// selected entity whatever this says, and the shape is only how a format lays them out.
+    /// That is what makes *"no selected entity is ever dropped"* a property of the document
+    /// rather than a promise each renderer has to keep.
+    pub bulk_shape: BulkShape,
 }
 
 impl Default for OutputOptions {
@@ -672,6 +704,7 @@ impl Default for OutputOptions {
             include_unscheduled: true,
             include_findings: true,
             include_empty: false,
+            bulk_shape: BulkShape::Auto,
         }
     }
 }
@@ -694,6 +727,84 @@ impl OutputOptions {
             scope_ids: vec![id],
             ..Self::default()
         }
+    }
+}
+
+/// How many selected entities a workbook gives a grid sheet each before it switches shape.
+///
+/// **60**, and the number is less important than its being visible: it is comfortably above a
+/// school's teacher count per campus and above any realistic class or room list, and far below
+/// the student count at which 3 000 worksheets becomes a workbook nobody can navigate and
+/// hundreds of megabytes nobody asked for. §8.3, approved as A5.
+pub const SHEET_PER_ENTITY_LIMIT: usize = 60;
+
+/// Which shape a workbook lays a bulk selection out in.
+///
+/// Not a cap and never a truncation: **every selected entity appears in both shapes**, and the
+/// only difference is whether it gets a grid of its own or a block of rows in one long table.
+/// The cover sheet says which shape was used and why, which is the half of §8.3 that makes
+/// this a visible decision rather than a silent one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum BulkShape {
+    /// [`SHEET_PER_ENTITY_LIMIT`] decides. The default.
+    #[default]
+    Auto,
+    /// One grid sheet per entity, whatever the count.
+    ///
+    /// The caller's override in the expensive direction: choosing grids for 3 000 students is
+    /// allowed, and the dialogue shows the estimated size first (§8.3).
+    SheetPerEntity,
+    /// One long-form sheet carrying every entity, whatever the count.
+    LongForm,
+}
+
+impl BulkShape {
+    /// The stable key, as a command argument spells it.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::SheetPerEntity => "sheets",
+            Self::LongForm => "long",
+        }
+    }
+
+    /// Every value.
+    #[must_use]
+    pub const fn all() -> &'static [Self] {
+        &[Self::Auto, Self::SheetPerEntity, Self::LongForm]
+    }
+
+    /// The shape one key names, or `None` where it names nothing.
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::all().iter().copied().find(|s| s.key() == key)
+    }
+
+    /// Whether `sheets` entities get a grid each under this choice.
+    ///
+    /// The **one** implementation of §8.3's rule. The renderer calls it, the cover sheet's
+    /// sentence is written from it and the command's report quotes it, so no two of the three
+    /// can describe a different workbook from the one that was written.
+    #[must_use]
+    pub const fn is_sheet_per_entity(self, sheets: usize) -> bool {
+        match self {
+            Self::Auto => sheets <= SHEET_PER_ENTITY_LIMIT,
+            Self::SheetPerEntity => true,
+            Self::LongForm => false,
+        }
+    }
+
+    /// Whether this choice overrode what [`BulkShape::Auto`] would have done.
+    ///
+    /// Reported rather than inferred: a caller that asked for grids at 3 000 entities should
+    /// see that its own preference, not a threshold, is why the workbook is the size it is.
+    #[must_use]
+    pub const fn overrides_default(self, sheets: usize) -> bool {
+        !matches!(self, Self::Auto)
+            && self.is_sheet_per_entity(sheets) != Self::Auto.is_sheet_per_entity(sheets)
     }
 }
 
@@ -906,12 +1017,14 @@ pub enum OutputError {
 /// it is the command layer's and the CLI's, which is where `DestinationClaim` already is
 /// (§10.1).
 ///
-/// # No implementation yet
+/// # Two implementations, and they arrived together
 ///
-/// Stage 1 declares the contract and stops there. A trait with one implementation and no
-/// second caller is a guess about the second (`lib.rs`), and a placeholder implementation
-/// added to demonstrate a trait is the same guess with a test beside it. The CSV and XLSX
-/// renderers are Stage 2.
+/// Stage 1 declared the contract and shipped **no** implementation, because a trait with one
+/// implementation and no second caller is a guess about the second. Stage 2 adds both at once:
+/// [`csv::CsvRenderer`] and [`xlsx::XlsxRenderer`]. Each is a traversal of an already-decided
+/// document — no renderer resolves a span, finds a clash, composes a caption or judges a
+/// cause — which is what makes the two agreeing a structural property rather than a test that
+/// happens to pass.
 pub trait DocumentRenderer {
     /// A stable key for the format: `"csv"`, `"xlsx"`.
     fn key(&self) -> &'static str;

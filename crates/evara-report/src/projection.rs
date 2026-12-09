@@ -1345,6 +1345,6 @@ fn is_contiguous(lesson: &ProjectedLesson, ordinals: &[u16]) -> bool {
 }
 
 #[cfg(test)]
-mod budget;
+pub(crate) mod budget;
 #[cfg(test)]
 mod tests;

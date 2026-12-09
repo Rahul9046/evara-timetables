@@ -25,6 +25,18 @@ evara-core = { workspace = true }
 # rule's reasoning. See ADR 0043. `evara-constraints` has no I/O and no SQL, so the edge
 # adds nothing this crate should not have.
 evara-constraints = { workspace = true }
+# The long-form renderer's quoting, escaping and line terminator. A row stream is the one
+# thing a hand-rolled writer gets wrong in exactly the cases a school's data produces — a
+# comma in a course name, a quote in a teacher's — and `evara-import` already relies on this
+# crate for the same job in the other direction (`template.rs`). Writing into a `Vec<u8>`
+# cannot fail, which is why `OutputError` has no `Csv` variant.
+csv = { workspace = true }
+# The workbook renderer. Already in the tree and already vendored at 0.102 for the floor
+# `zip >= 9` that M10's advisory round set; `default-features = false` is the workspace's
+# choice and `constant_memory` stays off, because §6.2's measured workbooks are tens of
+# megabytes of cells at most and a `tempfile` is a failure mode a local-first application
+# should not acquire without a measurement asking for it.
+rust_xlsxwriter = { workspace = true }
 serde = { workspace = true }
 # Only to read an `EntityKind` through its serde attribute rather than restating the
 # spelling in a second `match`. `evara-db` writes `violation_ref.entity_kind` the same
@@ -40,3 +52,10 @@ ts-rs = { workspace = true, optional = true }
 # Projections are tested against M2's deterministic synthetic schools, the same catalogue
 # the evaluators use, so a projection and a rule are read against one set of facts.
 evara-core = { workspace = true, features = ["fixtures"] }
+# The workbook is asserted by **reading it back**, cell by cell, rather than by comparing
+# bytes to a snapshot: an `.xlsx` is a ZIP of XML whose byte order is the library's business,
+# so a snapshot would fail on every `rust_xlsxwriter` bump while proving nothing about the
+# document (proposal §15). `calamine` is the reader `evara-import` already uses, so the
+# workbook Evara writes is read by the same code that reads a school's own files. The CSV is
+# read back through `csv`'s own reader, which is already a dependency above.
+calamine = { workspace = true }

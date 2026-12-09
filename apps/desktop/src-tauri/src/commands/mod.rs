@@ -41,6 +41,7 @@ pub mod people;
 pub mod project;
 pub mod repair;
 pub mod repair_session;
+pub mod report;
 pub mod session;
 pub mod solve;
 pub mod structure;
@@ -53,7 +54,6 @@ use std::sync::MutexGuard;
 
 use evara_db::Workspace;
 use serde::Serialize;
-use tauri::State;
 
 use crate::commands::error::{SetupError, SetupResult};
 use crate::commands::project::AppState;
@@ -64,7 +64,7 @@ use crate::commands::project::AppState;
 /// poisoned lock means a previous command panicked mid-write; the transaction was rolled
 /// back by SQLite, but the process is no longer trustworthy, so the user is told to
 /// restart rather than allowed to continue against unknown state.
-fn workspace<'a>(state: &'a State<'_, AppState>) -> SetupResult<MutexGuard<'a, Workspace>> {
+fn workspace(state: &AppState) -> SetupResult<MutexGuard<'_, Workspace>> {
     state.workspace.lock().map_err(|_| SetupError::Failed {
         message: "Evara is in an inconsistent state. Please restart the application.".to_owned(),
     })

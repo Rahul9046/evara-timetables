@@ -208,3 +208,56 @@ fn a_sound_defect_is_exactly_the_four_flags_being_clear() {
         assert!(!broken.is_sound(), "{broken:?}");
     }
 }
+
+#[test]
+fn a_defects_codes_name_every_fault_and_a_sound_run_names_none() {
+    use crate::scheduling::SpanDefect;
+
+    // A sound run carries no key at all, so the CSV's `run_defect` column is empty rather
+    // than carrying a word meaning "nothing is wrong" that a consumer would have to know.
+    let sound = SpanDefect {
+        wanted: 2,
+        got: 2,
+        ..SpanDefect::default()
+    };
+    assert_eq!(sound.codes(), [] as [&str; 0]);
+    assert_eq!(sound.key(), "");
+
+    assert_eq!(
+        SpanDefect {
+            wanted: 3,
+            got: 1,
+            ..SpanDefect::default()
+        }
+        .codes(),
+        ["short_run"]
+    );
+
+    // Every fault at once, in the fixed order the contract documents.
+    let all = SpanDefect {
+        wanted: 3,
+        got: 1,
+        crosses_non_teaching: true,
+        starts_outside_teaching: true,
+        wrong_bell_schedule: true,
+    };
+    assert_eq!(
+        all.codes(),
+        [
+            "short_run",
+            "crosses_non_teaching",
+            "starts_outside_teaching",
+            "wrong_bell_schedule",
+        ]
+    );
+    assert_eq!(
+        all.key(),
+        "short_run;crosses_non_teaching;starts_outside_teaching;wrong_bell_schedule"
+    );
+
+    // One key per flag, and `is_sound` and `codes` cannot disagree: a defect has a key
+    // exactly when it is not sound.
+    for defect in [sound, all] {
+        assert_eq!(defect.codes().is_empty(), defect.is_sound(), "{defect:?}");
+    }
+}
