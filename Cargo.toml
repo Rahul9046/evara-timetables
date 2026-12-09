@@ -105,8 +105,8 @@ directories = "6"
 # `chrono` never leaves `evara-import`: a date is rendered to `YYYY-MM-DD` at the parser's
 # edge and travels as text, so it is not named in any signature. MIT OR Apache-2.0.
 #
-# Held at 0.38 or later deliberately, and the floor has moved twice for security reasons.
-# Both rounds are recorded because each bound looks arbitrary without its advisory:
+# Held at 0.39 or later deliberately, and the floor has moved three times for security
+# reasons. Every round is recorded because each bound looks arbitrary without its advisory:
 #
 #   - 0.36 required `zip ^8.6`, and `zip 8.6.0` carries RUSTSEC-2026-0367, -0368 and -0369,
 #     three extraction vulnerabilities patched in `zip >= 9.0`. 0.37 was the first release
@@ -118,20 +118,29 @@ directories = "6"
 #     bounding the chain, so a crafted 512-byte file drives a multi-gigabyte allocation.
 #     Denial of service, not memory unsafety — safe Rust turns the out-of-bounds read into
 #     a bounds-checked panic. Fixed in 0.38.0 (tafia/calamine#762).
+#   - 0.38 carries **RUSTSEC-2026-0628**, which is 0436's siblings: the *record* parsers
+#     left unfixed when the container parser was. The BIFF, XLSB and ODS readers take field
+#     offsets, lengths, counts and indices straight from the file — `BoundSheet8.lbPlyPos`
+#     is read as a u32 and used as a slice start with no length check, and the `read_u16` /
+#     `read_u32` / `read_i32` / `read_f64` helpers `unwrap` a `try_into` on a record body
+#     whose length was never checked. Panic or unbounded allocation; denial of service, as
+#     before. Fixed in 0.39.0 (tafia/calamine#818).
 #
-# This round is closer to Evara than the `zip` one was. That round's vulnerabilities were in
-# `extract` paths `evara-import` never calls; this one is in the reader itself, and the
-# advisory names `open_workbook`, `Xls::new` and `Xlsb::new` as the entry points. Evara
-# reaches none of the three today: `SourceFormat::of` accepts only `.xlsx` and `.csv` — `.xls`
-# and `.xlsb` are an `UnsupportedExtension`, `.xlsm`/`.xltm` a `MacroWorkbook` refusal — and
-# the one reader built is `Xlsx::new` over a `Cursor` of bytes already in memory, which is
-# what bounds the allocation as well.
+# Each round has been closer to Evara than the last. The `zip` round's vulnerabilities were
+# in `extract` paths `evara-import` never calls; 0436 and 0628 are in the reader itself, and
+# 0628's advisory names `open_workbook`, `Xls::new`, `Xlsb::new` and `Ods::new` as the entry
+# points. Evara reaches none of the four today: `SourceFormat::of` accepts only `.xlsx` and
+# `.csv` — `.xls` and `.xlsb` are an `UnsupportedExtension`, `.xlsm`/`.xltm` a
+# `MacroWorkbook` refusal, `.ods` is neither accepted nor named — and the one reader built is
+# `Xlsx::new` over a `Cursor` of bytes already in memory, which is what bounds the
+# allocation as well. `evara-report` reads a workbook back in its own tests through
+# `open_workbook_from_rs` typed as `Xlsx<_>`, over bytes this workspace just wrote.
 #
-# That is a property of today's call sites, not of the dependency: the OLE2 parser is compiled
-# in whatever Evara calls, `vba_project()` is one call away, and M10 Stage 2 links a ZIP
-# reader for real. An unreachable vulnerability is still one `cargo deny` fails on, which is
-# the point of the gate. So: do not relax this below 0.38 to avoid an API change.
-calamine = { version = "0.38", features = ["dates"] }
+# That is a property of today's call sites, not of the dependency: the legacy parsers are
+# compiled in whatever Evara calls, `vba_project()` is one call away, and M10 Stage 2 links a
+# ZIP reader for real. An unreachable vulnerability is still one `cargo deny` fails on, which
+# is the point of the gate. So: do not relax this below 0.39 to avoid an API change.
+calamine = { version = "0.39", features = ["dates"] }
 # CSV, with the quoting and embedded-newline handling that hand-rolled splitting gets
 # wrong. Unlicense OR MIT.
 csv = "1"
