@@ -71,3 +71,11 @@ jobs:
         run: >
           cargo test --release --locked -p evara-db --all-features
           assembling_the_realistic_upper_end_is_measured -- --nocapture --test-threads=1
+
+      - name: Release file-write cost (evara-project)
+        # The last stage of §14.3's pipeline, which `evara-report` cannot reach because it
+        # writes no files: 25 MB claimed, written, fsynced and renamed. Without it the macOS
+        # figures stop one step short of what a user waits for.
+        run: >
+          cargo test --release --locked -p evara-project --all-features
+          writing_the_largest_document_m11_measures -- --nocapture --test-threads=1
