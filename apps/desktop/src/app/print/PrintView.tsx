@@ -261,7 +261,7 @@ export function PrintView(props: {
         than a custom property because `@page` descriptor substitution is a narrower guarantee
         than a keyword and macOS is unverified. {@link ./layout.pageRule}.
       */}
-      <style data-testid="pvPageRule">{rule}</style>
+      <style>{rule}</style>
 
       <div className="pvBar">
         <button type="button" onClick={onClose}>

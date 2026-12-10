@@ -82,6 +82,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/**
+ * The `@page` rule the view wrote into the document.
+ *
+ * Queried by position rather than by a `data-testid`: this project puts no test hooks in
+ * production markup, and the rule is the one `<style>` the print view owns.
+ */
+function pageRuleText(): { textContent: string | null } {
+  const style = document.querySelector<HTMLStyleElement>(".pvRoot > style");
+  expect(style, "the print view wrote no @page rule").not.toBeNull();
+  return style as HTMLStyleElement;
+}
+
 /** Waits for the readiness gate to open, which is what enables the Print button. */
 async function readyToPrint(): Promise<HTMLButtonElement> {
   return await waitFor(
@@ -119,7 +131,7 @@ function expectNoClaim(): void {
 describe("the requested page setup", () => {
   it("writes the document's own paper and orientation into an @page rule", () => {
     render(<PrintView document={teacherSingle()} onClose={() => {}} />);
-    expect(screen.getByTestId("pvPageRule").textContent).toBe(
+    expect(pageRuleText().textContent).toBe(
       "@page { size: A4 landscape; margin: 12mm 10mm 14mm 10mm; }",
     );
   });
@@ -128,14 +140,14 @@ describe("the requested page setup", () => {
     const user = userEvent.setup();
     render(<PrintView document={teacherSingle()} onClose={() => {}} />);
     await user.selectOptions(screen.getByLabelText("Paper"), "letter");
-    expect(screen.getByTestId("pvPageRule").textContent).toContain("Letter landscape");
+    expect(pageRuleText().textContent).toContain("Letter landscape");
   });
 
   it("follows the orientation control", async () => {
     const user = userEvent.setup();
     render(<PrintView document={teacherSingle()} onClose={() => {}} />);
     await user.selectOptions(screen.getByLabelText("Orientation"), "portrait");
-    expect(screen.getByTestId("pvPageRule").textContent).toContain("A4 portrait");
+    expect(pageRuleText().textContent).toContain("A4 portrait");
   });
 
   it("starts from a Letter document's own setting rather than from a default", () => {
@@ -149,7 +161,7 @@ describe("the requested page setup", () => {
         onClose={() => {}}
       />,
     );
-    expect(screen.getByTestId("pvPageRule").textContent).toContain("Letter portrait");
+    expect(pageRuleText().textContent).toContain("Letter portrait");
   });
 
   it("never writes the document it was given", async () => {
