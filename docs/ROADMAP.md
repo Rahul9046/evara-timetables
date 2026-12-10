@@ -1012,8 +1012,23 @@ So: **Phase 10 is implementation-complete with its acceptance pending.** M1-19 a
 [OPEN-DECISIONS.md](OPEN-DECISIONS.md) **D10** both stay open, and
 [M11-TIMETABLE-OUTPUT-PROPOSAL.md](M11-TIMETABLE-OUTPUT-PROPOSAL.md) §18.1 names the minimum
 work to close each — on Windows, the seven-step checklist in its §7.9, which is five minutes and
-needs no hardware. What must **not** close them is green CI, 52 headless PDFs or 1 667 passing
+needs no hardware. What must **not** close them is green CI, 52 headless PDFs or 1 717 passing
 tests: not one of those opens a print dialogue.
+
+**Four states, which are not interchangeable**, because *"M11 is done"* can mean any of them and
+the difference decides what happens next ([the proposal's §18.2](M11-TIMETABLE-OUTPUT-PROPOSAL.md)):
+
+| State | M11 |
+| --- | --- |
+| **Implementation-complete** | ✅ every line exists, is tested and is reachable — including, since the final pass, a bulk print |
+| **Ready to begin packaging** | ✅ no Phase 11 prerequisite is blocked, and the native checks *need* an installed application |
+| **Acceptance-complete** | ✗ nobody has pressed Print, opened the workbook in Excel, LibreOffice or Numbers, or printed on paper |
+| **Ready for public distribution** | ✗ acceptance-complete plus signing and notarisation, two of which are costs with an owner (**D11**) |
+
+**The native acceptance pass is deliberately deferred** to one session over the installed Windows
+and macOS applications, after Phase 11 builds them, so that what is exercised is the thing a
+school receives rather than a development build. **Deferring is not accepting:** every *"not
+verified"* row stays open.
 
 Architecture: [M11-TIMETABLE-OUTPUT-PROPOSAL.md](M11-TIMETABLE-OUTPUT-PROPOSAL.md) —
 **approved**, A1 to A12, with the sequencing qualification recorded in its §20. It adds
@@ -1064,6 +1079,37 @@ the running application, which is why M-1 … M-6 need
 [M11-TIMETABLE-OUTPUT-PROPOSAL.md](M11-TIMETABLE-OUTPUT-PROPOSAL.md) §7.9 — the minimum native
 check, and how to reach the view before Stage 4 — rather than a click.
 
+### Stage 5 — Final stabilisation ✅ · native acceptance still ⏸
+
+A focused pass over what Stage 4's record left unestablished, before Phase 11. Two
+investigations found one real gap each, and neither was in the record:
+
+- **Bulk printing had no entry point.** `ReportRequest` expressed it, `compose` built it, the
+  print view rendered it and Stage 3 measured four pages for four entities — and nothing in the
+  interface could ask for it: the viewer printed the entity on screen and a list row printed the
+  master grid, so four of the five views were unreachable in print. `Print…` now opens the
+  **Download dialogue in a print mode** — the same five views, the same *every one / just this
+  one / choose which*, the same validator and the same request builder, with the format, the
+  workbook layout and the free-period row absent. The convenient case is asserted unchanged: the
+  dialogue opens on exactly the request the Stage 4 button built, field by field.
+- **Paper and orientation did not reach the document.** Selectable in the print view's toolbar
+  and reaching `@page`, but the request was built with A4 landscape hard-coded, so
+  `OutputDocument.options.page` disagreed with the page. Chosen before composition now. Nothing
+  about enforcement changed: Evara cannot enforce either on either platform, and says so.
+- **R5's peak-memory figure, measured** — [OPEN-DECISIONS.md](OPEN-DECISIONS.md) R5 and the
+  proposal's §14.6. 24.6 MB over baseline for every teacher; **840 MB** for the 3 000-student
+  long-form workbook; and a worksheet-each override that is the *cheaper* shape in bytes,
+  seconds and memory, which corrected a user-facing warning that quoted the long form's figures.
+  Windows only, by a driver and six `#[ignore]`d cases — no profiling dependency, nothing in CI.
+- **T-41 exercises both callers end to end**, the real `evara` binary against the command body,
+  with the generated-at stamp identified as the single value two processes cannot share rather
+  than erased.
+- **The execution boundary re-reviewed and left alone.** Two costs found and documented rather
+  than corrected — the filename path composes a document twice and ships 81 MB of JSON to read
+  one field from it, and a bulk print puts the whole document in the webview (§14.7).
+
+**Nothing about native printing changed**, and nothing in this stage may be read as acceptance.
+
 ### Stage 1 — Output foundation ✅
 
 The shared artefact and the two pure helpers, with no renderer. What shipped:
@@ -1103,7 +1149,8 @@ Both renderers, both callers, and the measured figures the gate was waiting for.
 - **Spreadsheet safety end to end.** `defuse_formula` now has two callers and T-12/T-13 assert
   it against the **parsed** output of both formats rather than against the string on the way in.
   The closed prefix list gained `
-`, which OWASP's list omits and `` made inconsistent.
+`, which OWASP's list omits and `
+` made inconsistent.
 - `evara_project::document::write_document` — judge, claim, `.part`, fsync, rename, release.
   One implementation, two callers, no overwrite ever, and nothing left behind on any failure.
 - Three Tauri commands — `report_formats`, `timetable_report_document`,
@@ -1131,6 +1178,21 @@ which is **A13** in the proposal's §20, open for approval rather than decided.
 - Smoke test: install from the artefact, create a project, generate, export, import.
 
 **Closes the milestone.**
+
+### Prerequisites, after the M11 stabilisation pass
+
+What was checked rather than assumed, so Phase 11 starts from facts. **Nothing here is
+implemented**; the detail is in `docs/prompt-runs/M11-FINAL-STABILIZATION-REPORT.md` §15.
+
+| | State |
+| --- | --- |
+| **Nothing in M11 blocks packaging** | Phase 10 is implementation-complete and `cargo build -p evara-desktop --locked` is green on both platforms in CI. The native print and spreadsheet checks need an **installed** application, so packaging is what unblocks them rather than the reverse |
+| **Bundle configuration exists** and is the starting point, not a blank page | `src-tauri/tauri.conf.json` already names the identifier, the product, the icon set and the targets; what it has never done is produce an artefact anybody installed |
+| **The updater stays off** | and no updater capability is granted to the window — asserted by `capabilities.test.ts`, which pins the window's whole capability surface |
+| **Licence hygiene is already a gate** | `cargo deny check licenses` is green and R7 is live; a third-party notice **file** in the bundle is Phase 11's own work |
+| **Signing and notarisation are costs with an owner**, not engineering | **D11**, unchanged and still unowned: an Apple Developer account (~US$99/year) and a Windows code-signing certificate. Unsigned artefacts are installable with a Gatekeeper or SmartScreen bypass, which for a school-admin audience is effectively a blocker — so this is a decision to take before a public release, and **not** before a first artefact |
+| **The smoke test should gain output** | the four steps above were written before Phase 10 existed. *Download* and *Print* are now user-reachable and are where every unverified claim in this repository lives, so the installed-application pass is the **same session** as M11's native acceptance checklist |
+| **The Stage 0 spike assets must not ship** | `apps/desktop/print-spike/` and `spike/` are untracked working-tree leftovers, outside `public/`, and `vite build` does not copy them — confirmed in Stage 4 and again in this pass. Packaging should confirm it against the **artefact** rather than inherit the assumption. `spike/m11-stage0-native-print` stays unmerged until macOS printing is checked: its pages are the readiest way to test the documented fallback |
 
 ---
 

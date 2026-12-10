@@ -144,6 +144,20 @@ close it is the seven-step checklist in M11's §7.9 — five minutes on Windows,
 result is acceptable. If macOS fails, §7.6's second rung (opening the print HTML in the user's
 browser) is the documented response, and it was deliberately **not** adopted on suspicion.
 
+**The check is deferred, by decision, to one pass over the installed applications** — after
+Phase 11 produces a Windows and a macOS installer, so that what is exercised is the thing a
+school receives rather than a development build. Deferring it is not accepting it: every row of
+[TIMETABLE-OUTPUT.md](TIMETABLE-OUTPUT.md) §8's *"not verified"* table stays open, M1-19 stays
+open, and this record stays open.
+
+**What the M11 stabilisation pass added to D10's own surface**, which is worth stating because
+it changes what the native check will be looking at: paper and orientation are now **chosen
+before the document is composed**, so they reach `OutputDocument.options.page` and the `@page`
+box is written from the request rather than from a default. That makes step 17 of the checklist
+— *"does the dialogue already show A4 and Landscape, or has it overridden the CSS?"* — a question
+about the platform rather than about Evara. It changes nothing about the risk: Evara **cannot
+enforce** either setting on either platform and neither surface claims it can.
+
 ### D11 — macOS distribution
 
 Notarisation requires an Apple Developer account (~US$99/year) and CI secrets. Without
@@ -937,7 +951,7 @@ Every schema change touches a migration, a repository, a DTO, generated types, a
 wrapper and a form. **Mitigation:** generated types, generic CRUD conventions established
 in Phase 2, and batching schema changes per phase rather than per field.
 
-### R5 — Performance at scale — *measured in M6*
+### R5 — Performance at scale — *measured in M6; **last figure closed in M11***
 
 A 2,000-activity secondary school with electives is the realistic upper end. Nothing in
 the design should break, but load time, solve time and grid rendering are all unmeasured.
@@ -972,9 +986,44 @@ teacher as a workbook 1.4 ms / 9 KB; **every teacher 65 ms / 276 KB**; every cla
 The bulk-student case is the one above it and ships synchronous behind a busy state, approved as
 **A13**.
 
-**What this risk still does not have is a peak-memory figure for output.** Only the solver's
-5.0 MiB working set is measured. An 8.3 MB workbook is assembled in memory before it is written,
-so the figure is bounded by something and nobody has read it.
+**Output's peak memory is measured too, and R5's last figure is closed.** Release build on
+Windows, one case per process, the process's own peak working set read by the operating system
+from outside it; the baseline is the same binary doing nothing and is subtracted:
+
+| Case | Peak working set | Above baseline | Composed | Rendered | Output |
+| --- | --- | --- | --- | --- | --- |
+| baseline — no fixture, no document | 5.1 MB | — | — | — | — |
+| every teacher, XLSX | 29.7 MB | **24.6 MB** | 4 ms | 59 ms | 0.28 MB |
+| every student, CSV | 431.2 MB | **426.1 MB** | 296 ms | 294 ms | 26.5 MB |
+| every student, XLSX — a worksheet each | 355.3 MB | **350.2 MB** | 301 ms | 497 ms | 3.7 MB |
+| every student, XLSX — one long table (default) | 845.3 MB | **840.2 MB** | 302 ms | 2.21 s | 8.5 MB |
+
+**840 MB is the largest number M11 produced, and it is not the file's size.** The long-form
+workbook is 8.5 MB on disk; the CSV is three times the file and half the memory. The figure
+includes the synthetic school, whose own contribution is bounded by the *every teacher* row —
+24.6 MB over baseline for the same 500-section, 2 000-occurrence inputs — so the rest is the
+roster, the 3 000-sheet document and the renderer's buffers. And a working set is an **upper
+bound** on live bytes: pages the allocator has not returned are still resident.
+
+Nothing is broken by it. The case completes, the file is correct and nothing is truncated — it is
+the same case that was already above the 1.5 s threshold and already ships behind a busy state
+(**A13**). Nothing in Evara streams a workbook, so reducing it means a different renderer, which
+is not M11's: [M11-TIMETABLE-OUTPUT-PROPOSAL.md](M11-TIMETABLE-OUTPUT-PROPOSAL.md) §14.7 holds
+the two smallest corrections and neither was taken.
+
+**One thing the measurement found that no figure above includes**: `timetable_report_document`
+returns the whole document across the IPC boundary, and for 3 000 students that is **81.2 MB of
+JSON** (every teacher: 2.4 MB; the master grid: 1.8 MB). The print view needs every cell of it;
+the Download dialogue needs **one field** — the suggested file name — and discards the rest,
+after which `timetable_report_write` composes the same document again to render it. Also §14.7,
+also not corrected here.
+
+**Two limits on all of the above.** It is **Windows only** — reading the equivalent on macOS CI
+needs a job that runs the `#[ignore]`d measurement cases and watches the process, which M11 did
+not add — and the method is deliberately external: nothing inside the process can report a peak
+without a platform binding this workspace will not take for a measurement, and an allocator
+counter would answer a different question. Reproducible from `evara-report`'s `output::budget`
+with `--ignored --exact <case> --nocapture`, one case per process.
 
 One note on the fixture half of the mitigation: the upper-end school is built in the test that
 measures it rather than added to M2's catalogue, whose largest fixture is `medium` at 500.

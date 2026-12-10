@@ -12,7 +12,8 @@ what is still unverified. The architecture and the reasoning are in
 > path is the platform's own, and **nobody has yet pressed Print in a real Evara window on
 > either Windows or macOS.** The page *layout* is measured — 52 PDFs through the same engine the
 > Windows webview runs — and the *dialogue* is not. §8 says exactly what that distinction means
-> and what is left to do.
+> and what is left to do. That check is **deliberately deferred** to one pass over the installed
+> Windows and macOS applications, after Phase 11 builds them; deferring it is not accepting it.
 
 ---
 
@@ -33,13 +34,32 @@ or **Print**. `PROJECT-FORMAT.md` covers the archive; this document covers the o
 ## 2. Reaching it
 
 **From an open timetable.** The action row carries `Download…` and `Print…` after *Repair* and
-before *Rename*. Both open with **the scope, entity and day the screen is already showing**, so
-*"write out what I am looking at"* needs no configuration. Both are unavailable, with the reason
-on screen, when the timetable's problem cannot be compiled — there is no document without one.
+before *Rename*. Both open the **same dialogue**, preselected to **the scope, entity and day the
+screen is already showing**, so *"write out what I am looking at"* needs no configuration — the
+defaults are already it, and the primary button is the next thing you press. Both are
+unavailable, with the reason on screen, when the timetable's problem cannot be compiled — there
+is no document without one.
 
 **From the timetable list.** Every row carries `Open`, `Download…` and `Print…`. Producing every
 teacher's timetable for one version does not require opening it. Each action carries **that
-row's** identifier and reads that version's own school, cycle, term and revision.
+row's** identifier and reads that version's own school, cycle, term and revision. A row has no
+scope context, so the dialogue opens on the master grid and the view is chosen in it.
+
+**One dialogue, two actions.** Download and Print are configured by the same controls, validated
+by the same function and built into a request by the same builder. The four differences are what
+the two actions genuinely do not share:
+
+| | Download | Print |
+| --- | --- | --- |
+| Format | `.csv` / `.xlsx` | **absent** — a printed page has no renderer |
+| Paper and orientation | the workbook's own print setup | the `@page` box the page asks for |
+| Workbook layout | *Choose for me* / a worksheet each / one long table | **absent** |
+| The free-period row | the CSV's | **absent** |
+| The primary button | **Choose file…** → the save dialogue | **Preview and print…** → the print view |
+
+The print view's own `Print…` is the button that reaches the operating system. It is spelled
+differently from the dialogue's on purpose: two controls spelled the same way in one flow is how
+a user comes to believe the first one printed something.
 
 **Headlessly.** `evara report`, which is §7.
 
@@ -81,6 +101,12 @@ Whatever the selection, the result is **one file**:
 **No ZIP, and no file per entity** — [ADR 0062](adr/0062-bulk-output-is-one-document-never-many-files.md).
 Because there is one destination, **Evara derives no filenames**: the save dialogue suggests one
 and you name the file.
+
+**All three shapes are reachable, and the printed one was not until the stabilisation pass.**
+M11 Stage 4 printed *"what I am looking at"* straight from the screen's context, which made the
+printed page the one output shape a user could not ask for in bulk: the viewer printed the one
+entity on screen and a list row printed the master grid. The print dialogue is what closed that —
+every one, just this one and choose which, over all five views, from both entry points.
 
 ### The workbook's two shapes
 
@@ -160,7 +186,7 @@ installed printer.
 
 | What the page does | How |
 | --- | --- |
-| paper and orientation | CSS `@page`, from the document's own setting, changeable in the toolbar |
+| paper and orientation | CSS `@page`, from the document's own setting — **chosen in the Print dialogue**, carried in the request, recorded on the document, and changeable again in the print view's toolbar |
 | one entity a page | a page break per sheet |
 | repeated day headers | a short repeating `<thead>` carrying the day row only |
 | whole rows | `break-inside: avoid` on rows and cells |
@@ -172,6 +198,12 @@ and split into tables in the view, so no *"days omitted"* disclosure can come fr
 boundary — [ADR 0067](adr/0067-a-long-day-axis-is-paginated-never-narrowed.md). Measured: a
 ten-day cycle at A4 landscape goes from 26.3 mm a column and 5.63 pt as one table to **50.33 mm
 and 7.5 pt** as two.
+
+**Paper is a request, and Evara cannot enforce it.** The dialogue's choice reaches
+`OutputDocument.options.page`, the print view writes it into `@page`, and the native dialogue
+that opens next **can override both**. On macOS Evara cannot even read what was chosen:
+`Webview::print()` takes no arguments and `PrintOptions` carries margins and nothing else. Both
+surfaces say so; neither claims a setting Evara applies.
 
 **Evara does not know what happened next.** There is no completion signal from either platform —
 on macOS the call returns `Ok(())` even when nothing printed, and the panel's own callback is
@@ -216,6 +248,8 @@ neither owns any part of the pipeline.
 | nothing is silently omitted | conservation asserted per fixture, per format, and per print scenario |
 | a document cannot contain another school's data | structural — a `Problem` is one school |
 | CSV, workbook and printed page agree | the same `(entity, day, period, activity)` tuples in all three |
+| **the CLI and the desktop command write the same file** | end to end, over one project: the real `evara` binary and the command body, four CSV requests and two workbooks, differing in **exactly one** metadata value — the generated-at stamp two processes cannot share — and byte-identical once it is controlled. §7's *"neither owns any part of the pipeline"* is now a test of both callers rather than an argument about one |
+| **every view is reachable in bulk, from both entry points** | the five scopes, *every one / just this one / choose which*, and the A4/Letter and portrait/landscape choice in the request |
 
 ### Measured
 
@@ -234,6 +268,63 @@ Every file is **byte-identical on both platforms**. The bulk-student case is the
 1.5 s threshold and it ships synchronous behind a busy state — approved as **A13** — so there is
 **no cancellation to offer and nothing claims there is**.
 
+#### Peak memory, which R5 was missing
+
+Release build, Windows, one case per process, the process's own peak working set read by the
+operating system from outside it. The baseline is the same binary doing nothing, and is
+subtracted:
+
+| Case | Peak working set | Above baseline | Composed | Rendered | Output |
+| --- | --- | --- | --- | --- | --- |
+| baseline — the binary, no fixture, no document | 5.1 MB | — | — | — | — |
+| every teacher, XLSX | 29.7 MB | **24.6 MB** | 4 ms | 59 ms | 0.28 MB |
+| every student, CSV | 431.2 MB | **426.1 MB** | 296 ms | 294 ms | 26.5 MB |
+| every student, XLSX — **a worksheet each** | 355.3 MB | **350.2 MB** | 301 ms | 497 ms | 3.7 MB |
+| every student, XLSX — **one long table** (the default) | 845.3 MB | **840.2 MB** | 302 ms | 2.21 s | 8.5 MB |
+
+Three things this does and does not say:
+
+- **It is not the output file's size, and the two are not proportional.** The long-form workbook
+  is 8.5 MB on disk and ~840 MB of working set; the CSV is three times the file and half the
+  memory.
+- **The figure includes the synthetic school.** The fixture, its roster and the projection are
+  built in the same process, so the *every teacher* row — 24.6 MB over baseline for the same
+  500-section, 2 000-occurrence school — is the bound on what the inputs contribute. The rest of
+  each student row is the roster, the 3 000-sheet document and the renderer's own buffers.
+- **A working set is an upper bound on live bytes**, not a measure of them: pages the allocator
+  has not returned to the operating system are still resident.
+
+**It is a real figure and not a comfortable one.** 840 MB for the one case that already needed a
+busy state is the largest number in this document, and it is in the same place as the 2.48 s:
+the 3 000-student long-form workbook, assembled whole before a byte is written. Nothing is
+broken by it — the case completes, the file is correct, nothing is truncated — and nothing in
+Evara streams a workbook, so the only way to reduce it is a different renderer. Recorded rather
+than acted on; the proposal's §14.7 holds the two corrections that would, and neither is M11's.
+
+**One figure the override's warning had wrong.** The dialogue told a user that choosing *a
+worksheet for each* above the threshold would cost *"8.3 MB and about two and a half seconds"*.
+Those are the long form's figures — the shape the override turns **off**. Measured: a worksheet
+each is **3.7 MB, 0.88 s and 350 MB** against the long form's **8.5 MB, 2.60 s and 840 MB**. The
+override is the *cheaper* shape in every dimension, and §8.3's reason for declining it by
+default was never size — 3 000 worksheets is a workbook nobody can navigate. The notice now says
+that and quotes the measurement.
+
+**What a document weighs over the IPC boundary**, which is a cost only a caller pays and no
+figure above includes:
+
+| Request | Sheets | JSON | Serialised in |
+| --- | --- | --- | --- |
+| master grid | 1 | 1.8 MB | 2.6 ms |
+| every teacher | 80 | 2.4 MB | 2.9 ms |
+| **every student** | 3 000 | **81.2 MB** | 136 ms |
+
+`timetable_report_document` returns the whole document to the interface, and the two callers want
+very different amounts of it: the print view renders every cell, and the Download dialogue reads
+**one field** — the suggested file name — and discards the rest. So a bulk-student download ships
+81 MB into the webview to learn a string, and then `timetable_report_write` composes the same
+document again (a further ~300 ms) to render it. Neither is a correctness fault and neither is
+corrected here; both are in the proposal's §14.7 with the smallest fix for each.
+
 Printed-page layout, measured through the same Blink build the Windows webview runs, over the
 production markup and stylesheet: 52 PDFs, paper and orientation correct in all 52, the day
 header repeated across a page boundary, 0 rows drawn on two pages, 4 pages for 4 entities at all
@@ -249,7 +340,8 @@ four page setups.
 | whether a greyscale print stays legible | the cues are words on the paper; whether the page reads well is not done |
 | the workbook in Excel, LibreOffice and Numbers | not done |
 | a real printer | not done |
-| peak memory for output | not measured; only solve-time peak working set is |
+| **a bulk print of thousands of entities** | not done. The document for 3 000 students is 81 MB of JSON and 3 000 printed pages; nothing has rendered that in a webview. The dialogue states the entity count before you commit, so the size is disclosed rather than discovered — but it is not measured |
+| **peak memory on macOS** | not measured. The Windows figures above are a release build driven by the operating system's own process accounting; reading the equivalent on macOS CI needs a job that runs the `#[ignore]`d cases and watches the process, which M11 did not add |
 
 ### By design
 
@@ -274,8 +366,10 @@ a `..` component, a `file:` prefix or a symlink at the leaf. Choose a plain dest
 `capabilities/default.json`. The print view reports the refusal rather than falling silent;
 `capabilities.test.ts` fails if the line is dropped.
 
-**The workbook is enormous.** You chose *a worksheet for each* above the 60-entity threshold. The
-long form carries the same entities in a fraction of the size.
+**The workbook is enormous.** Measured, the long form is the larger of the two: every student as
+one long table is 8.5 MB against 3.7 MB as a worksheet each. What *a worksheet for each* above
+the threshold costs is navigability — thousands of tabs — not bytes. Both carry every selected
+entity.
 
 **A teacher's sheet looks short.** Check the disclosures at the end. If they are also employed at
 another school, commitments there are not in this file — by construction, and the file says so.

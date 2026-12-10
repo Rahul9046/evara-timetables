@@ -1515,18 +1515,47 @@ Notes that are decisions rather than layout:
 - **Page setup appears for `.xlsx` only** and is hidden for `.csv`, where it means nothing.
 - Everything has a default; the dialogue is usable without touching anything below **Format**.
 
-### 11.4 The Print flow — **built in Stage 3**
+### 11.4 The Print flow — **built in Stage 3, reached in Stage 4, configurable after the final pass**
 
 > **As shipped.** The view, the toolbar, the readiness gate and the one `window.print()` exist
-> (`app/print/`). What does **not** exist yet is the **way in**: the `Print…` button on the
-> timetable screen and the list row belong to Stage 4, so nothing in the running application
-> currently renders this view. §7.8, and the Stage 3 completion report's §15 explains how to
-> reach it for the native checks in the meantime.
+> (`app/print/`); Stage 4 added the `Print…` button on the timetable screen and on every list
+> row. §7.8, and the Stage 3 completion report's §15 explains how to reach the view for the
+> native checks.
 >
-> Two departures from the wireframe below, both deliberate. The toolbar's `[Page setup ▾]` is
-> two labelled `<select>`s — Paper and Orientation — because two native controls are reachable
-> by Tab with no popover to build. And the note under them says in words that the paper is a
-> **request** the system can override, which the wireframe did not.
+> **Three departures from the wireframe below**, all deliberate.
+>
+> 1. The toolbar's `[Page setup ▾]` is two labelled `<select>`s — Paper and Orientation —
+>    because two native controls are reachable by Tab with no popover to build. And the note
+>    under them says in words that the paper is a **request** the system can override, which
+>    the wireframe did not.
+> 2. **`Print…` opens a configuration dialogue**, and the arrow below is what happens when it
+>    is committed. The wireframe's *"Print… ──► a dedicated print view"* was built exactly as
+>    drawn in Stage 4, and that turned out to be the one thing wrong with M11: with no dialogue
+>    there is nowhere to say *every teacher*, so the printed page — the one output shape ADR
+>    0062 specifies a bulk layout for, and whose four-pages-for-four-entities Stage 3 measured —
+>    was the only one a user could not ask for in bulk. The viewer printed the entity on screen
+>    and a list row printed the master grid; four of the five views were unreachable from either.
+>
+>    It is the **Download dialogue in a `mode="print"`**, not a second dialogue: the same five
+>    views, the same *every one / just this one / choose which*, the same campus and day
+>    narrowing, the same cell detail, the same validator and the same request builder, with the
+>    format group, the workbook layout and the free-period row absent because a printed page has
+>    none of the three. A second configuration model would have been two vocabularies for one
+>    concept and two chances to name different entities for one screen.
+>
+>    **The convenient case is unchanged, and that is asserted rather than claimed**: the
+>    dialogue opens on exactly the request Stage 4's button built — `printRequestFor`'s own,
+>    compared field by field over six contexts — so printing what is on screen needs no
+>    configuration and the only difference is which button says *Print*. Its primary control is
+>    **`Preview and print…`** and the view's stays `Print…`, because two controls spelled the
+>    same way in one flow is how a user comes to believe the first one printed something.
+> 3. **Paper and orientation are chosen before the document is composed.** They were already in
+>    the toolbar and already reached `@page`, but the request was built with A4 landscape
+>    hard-coded, so `OutputDocument.options.page` disagreed with the page being drawn. The
+>    dialogue offers the existing page-setup controls for the printed page too; the choice is in
+>    the request, is recorded on the document, and is what the toolbar then opens on and may
+>    still change. Nothing about enforcement changed: neither platform lets Evara enforce paper
+>    or orientation, and both surfaces say so.
 
 
 ```
@@ -1990,13 +2019,112 @@ thread, so a synchronous render does not block the webview's event loop.
   observation, not a CI figure. §15.5 keeps it in the manual column.
 - **A real school's printer.** Nobody has printed an Evara timetable on a school's photocopier.
   §15.5.
-- **Peak memory.** There is no portable way to measure it in a `cargo test` that would mean the
-  same thing on Windows and macOS, and a figure from one would read as a figure for both. What
-  bounds it is the document sizes in §14.3.
+- ~~**Peak memory.** There is no portable way to measure it in a `cargo test` that would mean
+  the same thing on Windows and macOS, and a figure from one would read as a figure for both.
+  What bounds it is the document sizes in §14.3.~~ **Measured on Windows in the final
+  stabilisation pass — §14.6.** The first half of that paragraph was right and the conclusion
+  did not follow: the way to measure a *process's* peak without a portable binding is not to
+  measure it from inside, and the figure from one platform reads as a figure for one platform if
+  the record says which. macOS is still unmeasured and §14.6 says so in a row of its own.
+- **A bulk print of thousands of entities in a real webview.** The document for 3 000 students
+  is 81 MB of JSON and 3 000 printed pages (§14.6). Nothing has rendered that in a window.
 
 `Scheduling::load` has left this list: it was R5's open figure and R-6's risk, and §14.3
 measures it on both platforms. So has the macOS release figure, measured in the Stage 2
-stabilization round.
+stabilization round, and peak memory on Windows.
+
+### 14.6 Peak memory — **measured in the final stabilisation pass**
+
+R5's last open figure, and the one §14.5 said could not be taken. Release build, Windows, **one
+case per process**, the process's own peak working set read by the operating system from outside
+it; the baseline is the same test binary doing nothing, and is subtracted.
+
+| Case | Peak working set | Above baseline | Composed | Rendered | Output | Total |
+| --- | --- | --- | --- | --- | --- | --- |
+| baseline — no fixture, no document | 5.1 MB | — | — | — | — | — |
+| every teacher, XLSX | 29.7 MB | **24.6 MB** | 4.0 ms | 59.0 ms | 0.28 MB | 71 ms |
+| every student, CSV | 431.2 MB | **426.1 MB** | 295.8 ms | 293.9 ms | 26.5 MB | 673 ms |
+| every student, XLSX — a worksheet each | 355.3 MB | **350.2 MB** | 301.4 ms | 497.3 ms | 3.7 MB | 883 ms |
+| every student, XLSX — one long table (default) | 845.3 MB | **840.2 MB** | 301.9 ms | 2.207 s | 8.5 MB | 2.595 s |
+
+**The method, and what bounds each claim.**
+
+- `GetProcessMemoryInfo`'s `PeakWorkingSetSize`, read through .NET's `Process.PeakWorkingSet64`
+  by a driver that starts the test binary, polls while it runs and reads once more after it
+  exits. Nothing inside the process reports it: both platforms need a binding crate for that,
+  and an allocator counter answers a different question — how many bytes this crate asked for,
+  not how large the process grew.
+- One case per process because a peak is a high-water mark: two cases in one process attribute
+  to neither. Six `#[ignore]`d cases in `output::budget`, run with `--exact`.
+- A working set is an **upper bound on live bytes.** Pages the allocator has not returned to the
+  operating system are still resident, so these figures are ceilings rather than measures of
+  what is held.
+- The figure **includes the synthetic school**, because the fixture is built in the same process.
+  The *every teacher* row bounds that contribution: 24.6 MB over baseline for the same
+  500-section, 2 000-occurrence inputs. The rest of each student row is the 3 000-student
+  roster, the 3 000-sheet document and the renderer's own buffers.
+- **Windows only.** Reading the equivalent on macOS CI needs a job that runs the ignored cases
+  and watches the process. M11 did not add one, and §11's rule against a benchmarking subsystem
+  is why the measurement is a driver script and six ignored tests rather than a CI target.
+
+**Peak memory is not the output file's size, and the two are not proportional.** The long-form
+workbook is 8.5 MB on disk and 840 MB of working set; the CSV is three times the file and half
+the memory. Anyone reading §14.3's size column as a memory bound — which §14.5 explicitly
+invited — would have been wrong by two orders of magnitude.
+
+**One figure this corrected.** The Download dialogue's override warning said that *a worksheet
+for each* above the threshold would cost *"8.3 MB and about two and a half seconds"*. Those are
+the **long form's** figures — the shape the override turns off — attributed to the override
+because the sheet-each case at 3 000 students had never been measured. It has been now, and a
+worksheet each is **3.7 MB, 0.88 s and 350 MB** against the long form's **8.5 MB, 2.60 s and
+840 MB**: the cheaper shape in every dimension. §8.3's reason for declining it by default was
+never size — 3 000 worksheets is a workbook nobody can navigate — so the notice now states the
+worksheet count and quotes the measurement.
+
+**What a document weighs over the IPC boundary**, which no figure above includes because
+serialising is the command layer's:
+
+| Request | Sheets | JSON | Serialised in |
+| --- | --- | --- | --- |
+| master grid | 1 | 1.78 MB | 2.6 ms |
+| every teacher | 80 | 2.37 MB | 2.9 ms |
+| **every student** | 3 000 | **81.24 MB** | 136.3 ms |
+
+### 14.7 Two costs the measurement found, and the smallest correction for each
+
+Neither is a correctness fault, neither was corrected, and both are recorded so that the next
+person to touch this path is not discovering them. §7 of the stabilisation brief asked for the
+first and forbade redesigning the execution model for it; §5 asked that a material memory
+finding be **documented with a proposed correction before new architecture**, which is what this
+section is.
+
+**C-1 — the filename path composes the document twice, and ships it once for one field.**
+`DownloadTimetable` calls `timetable_report_document` to read `OutputDocument.suggested_stem`
+off it, offers the native save dialogue, and then calls `timetable_report_write`, which composes
+the **same** document again before rendering. For the bulk-student case that is ~300 ms of
+composition paid twice and **81 MB of JSON across the IPC boundary to learn a string**. Measured
+and printed by `r5_the_cost_of_composing_one_request_twice`; the 1 054 MB that test reports is
+two documents held alive at once, which production does **not** do — the first is dropped when
+`timetable_report_document` returns, so the production peak is the larger of the two and not
+their sum.
+
+> *Smallest correction*: `suggested_stem` depends on the timetable's name, the scope kind and —
+> for a single-entity request — that entity's name. None of it needs a composed document. A
+> fourth command returning the stem for a request, or the stem on the existing
+> `ReportFormatView`-shaped view the dialogue already loads, removes both costs. It is new
+> command surface, which is why it is proposed rather than taken.
+
+**C-2 — a bulk print puts the whole document in the webview.** The print view renders every
+cell, so for 3 000 students that is 81 MB of JSON parsed into the JS heap and 3 000 sheets of
+DOM. The dialogue states the entity count before the user commits — *"3 000 entities, in one
+document — each starts on a new page"* — so the size is disclosed rather than discovered, and
+nothing claims it has been tried.
+
+> *Smallest correction, if a real case needs one*: nothing in the document model changes. The
+> print view already paginates the **day** axis; paginating the **entity** axis — render a window
+> of sheets, advance it as the browser paginates — would be a view-layer change with no new
+> command and no change to `OutputDocument`. Proposed only; no measurement says it is needed,
+> because nobody has tried to print three thousand students.
 
 ---
 
@@ -2063,8 +2191,50 @@ asserted by cell.
 | T-38 | `evara report` exit codes | 0 / 1 / 2 / 3 against a fixture project, one case each |
 | T-39 | `evara report` is read-only | the project is byte-identical afterwards, and **no `-wal` or `-shm` appears** — the assertion M10's export test already makes |
 | T-40 | `evara report --list` | names the timetables with their identifiers |
-| T-41 | CLI and command produce **identical bytes** for one request | the one-renderer-two-callers property, asserted |
+| T-41 | CLI and command produce **identical bytes** for one request | ✅ **both callers exercised, in the final stabilisation pass.** Until then half was asserted — `evara-cli` ran its own command twice and compared the rows — and half was the argument that neither caller owns any part of the pipeline. The argument is sound and was not a test of the thing most likely to break: the callers' **inputs**, each building its own `DocumentIdentity`, reading its own arrangement, compiling its own registry and projecting its own grid. Now a test in `evara-desktop` runs the real `evara` binary and the command body over one project — four CSV requests (every teacher, one teacher, every student, the master grid) and two workbooks — and compares the files. §15.3.1 |
 | ~~T-42~~ | ~~cancellation, **if** §14.4's gate trips~~ | **Withdrawn.** The gate is closed and A13 approved: there is no cancellation to test |
+
+#### 15.3.1 How T-41 compares two binaries, and the one value they cannot share
+
+`evara-cli` is a binary-only crate, so it cannot be a dependency of anything and no in-crate
+test can call it. What **can** be reached is the binary `cargo` built: `cargo test --workspace`
+compiles every member's `[[bin]]` targets before it runs a test, so `target/<profile>/evara`
+exists by the time the test does. A missing binary **fails** the test with a message naming what
+to build, rather than skipping — a skipped equivalence test reads as a green one, and T-41 is
+precisely the claim that would then be unsupported.
+
+`generated_at` is `evara_db::now_iso8601()` read in each process, so two runs differ in it by
+construction. The brief forbade a production override or a hidden argument for testing and was
+right to: the stamp is provenance a reader relies on, and a product that can be asked to lie
+about when a document was made is worse than a test that works around it. So the comparison is
+three steps, each stated rather than implied:
+
+1. the ISO-8601 stamps in each file are collected, and the ones present in **one file and not
+   the other** are identified. **Exactly one such value in each is itself the assertion** — that
+   the two files disagree about *one* metadata value and nothing else;
+2. those two values are replaced by one token, and the results must be **byte-identical**;
+3. if the two processes land in the same millisecond there is nothing to normalise and the raw
+   bytes are compared directly. That path is taken when it arises rather than engineered.
+
+Every **other** timestamp in the document — the run's `started_at` and `finished_at`, the
+evaluation's — is left alone and therefore still has to match, which is what stops step 2 from
+being a comparison of two files with their metadata erased. A third test asserts the claim the
+normalisation rests on directly: the value the two files disagree about **is** the generated-at
+stamp, read off the command's own document header, and the snapshot disclosure is in both files
+either way.
+
+**The workbook is compared by cell, not by byte, and the record does not pretend otherwise.** An
+`.xlsx` is a ZIP: one changed character re-deflates the stream it is in, so a stamp cannot be
+substituted in the bytes. Both workbooks are read back with `calamine` — the reader §15's own
+rule already prescribes for this — and compared as sheet names and cell text under the same
+one-stamp rule. So for CSV the claim is byte equality with one value controlled; for XLSX it is
+**cell-for-cell equality** with one value controlled. "T-41 green" does not mean two identical
+`.xlsx` files, and it cannot while the documents differ in a cell.
+
+The fixture is the ordinary command-test school plus a roster and a **second teacher**: with one
+teacher, *"this teacher"* and *"every teacher"* are the same document, so an equivalence test
+over both would be one request compared twice. The rosterless harness stays, because a student
+document over a school with no roster is a **refusal** and that refusal still has to be tested.
 
 ### 15.4 Frontend
 
@@ -2078,6 +2248,20 @@ asserted by cell.
 | T-48 | a `window.print()` rejection ✅ | the specific failure message naming the platform it can only come from, and **no success message**. Extended: no claim after a call that returned `undefined` either, and the words *printed* and *saved* are asserted to occur **once each**, inside the sentence that negates them |
 | T-49 | `ipc/report.test.ts` ✅ | the command names and argument keys, the three-command surface, and the request defaults pinned against the Rust ones. **Extended in Stage 4** for `bulkShapeLimit` — 60 for the workbook, `null` for the row stream — and for the wrapper holding no format list of its own |
 | T-50 | the print view's table semantics ✅ | `<th scope>` on every day column and period row and a `<caption>` naming the entity, the panel and the day range; a clash, a shared cell, a broken run and a break each marked by **text** as well as by class |
+
+**Added by the final stabilisation pass**, for the two gaps §3 and §4 of its brief found:
+
+| What | Asserts |
+| --- | --- |
+| the print dialogue's **default** | `requestOf(draftFor(context), true)` equals `printRequestFor(context)` **field by field**, over six contexts including all five scope kinds and a narrowed day. This is the acceptance criterion for *"preserve convenient individual printing"*: opening the dialogue and committing it without touching a control prints exactly what Stage 4's two-click button did. Asserted on every field rather than three, because a drift in `detail` or `includeFindings` would be as wrong and much quieter |
+| **bulk print, from both entry points** | a list row and the open timetable each reach *every teacher* as `scopeKind: "teacher", scopeIds: []`; all four entity kinds do, by `it.each`; the master grid is one document about every lesson; and a chosen few is exactly the ticked identifiers in the caller's order |
+| the dialogue is the **only** thing that changed about printing | the row's action still carries **that row's** identifier (`openTimetable("tt-2")` from the second row); `window.print()` is still called nowhere but the print view; no file is written and no save dialogue opened by a print; and Download's own flow — the format group, the workbook's page setup, `Choose file…`, the write — is asserted unchanged |
+| **paper and orientation reach the document** | Letter and portrait chosen in the dialogue arrive in the request, and the print view writes `@page { size: Letter portrait; … }` from the document it was handed. §4 of the stabilisation brief, end to end |
+| what the print mode does **not** offer | no format radio group, no workbook layout control and **no shape notice even at 61 entities**, no free-period row. Each absent rather than disabled |
+| the print mode's refusals and recovery | an empty *choose which* cannot commit and carries the sentence as its `title`; a timetable with no grid says *"nothing to print"*; two clicks in one tick commit **once**; a composition failure leaves every control usable and a second attempt succeeds; Cancel composes nothing |
+| the disclosure survives the mode | the cross-campus sentence is shown for a selected shared entity in the print dialogue too, and the same label scan asserts **no control could hide it** |
+| focus | the keyboard returns to the `Print…` button the dialogue was opened from — which needs the opener to be **named**, because the press happens inside a dialogue that closes in the same commit and `document.activeElement` is no longer it by the time the document lands |
+| the one-document notice | *"N entities, in one document — each starts on a new page… opens once"*, with *"Nothing is left out"* at every count, claiming no outcome |
 
 **Added by Stage 3**, beyond the four the stage owed. `print/layout.test.ts` (22),
 `print/PrintDocument.test.tsx` (108) and `print/PrintView.test.tsx` (33) — 163 in all:
@@ -2359,6 +2543,37 @@ rung of §7.6 — which, if it happens, is documented and proposed before it is 
   **not** closed. §18's matrix says which criterion is in which state and what the remaining gap
   is. The gap is one thing: **nobody has pressed Print in a real Evara window.**
 
+### Stage 5 — Final stabilisation *(added after Stage 4 merged)*
+
+Not a stage of the proposal: a focused pass over what Stage 4's record left unestablished, before
+Phase 11. Two investigations, three corrections, two measurements and one verification gap.
+
+- ✅ **Bulk printing reaches the interface** (§11.4's third departure). The investigation's
+  finding was that it did not: `ReportRequest` expressed it, `compose` built it, the print view
+  rendered it and Stage 3 measured four pages for four entities — and no entry point could ask
+  for it. One dialogue in two modes, reusing the selection controls, the validator and the
+  request builder.
+- ✅ **Paper and orientation reach `OutputDocument.options.page`.** They were selectable in the
+  print view's toolbar and did reach `@page`; the request was built with A4 landscape
+  hard-coded. Now chosen before composition, recorded on the document, still changeable in the
+  toolbar, still not enforceable by Evara on either platform.
+- ✅ **R5's peak-memory figure, measured** — §14.6. Six `#[ignore]`d cases in the file that
+  already measures output cost, driven one per process, with the peak read by the operating
+  system from outside. No profiling dependency and nothing in CI. 24.6 MB over baseline for
+  every teacher; **840 MB** for the 3 000-student long-form workbook.
+- ✅ **One user-facing figure corrected.** The sheet-per-entity override warning quoted the long
+  form's 8.3 MB and 2.5 s — the shape it turns off. Measured, the override is the cheaper shape
+  in bytes, seconds and memory; §8.3's reason for declining it was never size.
+- ✅ **T-41 exercises both caller paths** — §15.3.1. The real `evara` binary and the command
+  body, one project, four CSV requests and two workbooks, with the generated-at stamp identified
+  as the single value two processes cannot share rather than erased.
+- ✅ **The execution boundary re-reviewed** and left alone: all three commands `(async)`, the
+  lock released before rendering, duplicate requests refused synchronously in both dialogues and
+  in the print hook, busy states correct, failures recoverable, stale responses refused by epoch.
+  Two costs found and **documented rather than corrected** — §14.7's C-1 and C-2.
+- ⏸ **Nothing about native printing changed.** No dialogue was opened, on either platform. §18's
+  four pending rows are the same four, and §18.2 separates the four states *"done"* can mean.
+
 #### 14.6 — the one backend change, and why it was not optional
 
 A13 asks for a responsive busy state, and a busy state that cannot paint is not one.
@@ -2442,6 +2657,13 @@ judgement. **Assessed at the end of Stage 4**, with four states and no fifth:
 are the same single gap seen from four angles: *nobody has pressed Print in a real Evara window
 on either platform.* The per-criterion state is in the right-hand column of the table below.
 
+> **Reassessed at the end of the final stabilisation pass**, and the counts are unchanged:
+> **22 · 2 · 4 · 0.** Two criteria moved from satisfied-with-a-caveat to satisfied without one —
+> *reachable by a user* (bulk printing had no entry point; §11.4's third departure) and
+> *reachable headlessly* (T-41 now exercises both caller paths; §15.3.1) — and R5's peak-memory
+> figure, which is not a Phase 10 criterion but was its last open measurement, is closed in
+> §14.6. **No pending row moved**, because nothing in the pass opened a print dialogue.
+
 | Criterion | State | Evidence |
 | --- | --- | --- |
 | Every supported view exports to CSV | ✅ | T-1 over all 24 fixtures, T-23, T-29 at all five scope kinds; the contract is [CSV-OUTPUT-FORMAT.md](CSV-OUTPUT-FORMAT.md), test-pinned against `csv::COLUMNS` |
@@ -2459,13 +2681,13 @@ on either platform.* The per-criterion state is in the right-hand column of the 
 | No existing file is ever overwritten | ✅ | T-33 including the zero-length case; [ADR 0065](adr/0065-a-destination-claim-is-a-general-purpose-device.md); the dialogue offers *another name* and never Replace |
 | A failed or refused output leaves nothing behind | ✅ | T-32, T-34, T-35 (T-42 withdrawn with A13) |
 | Printed output carries no application chrome | ✅ | T-47 — nothing interactive inside `.pvPaper`, the toolbar outside it, and `@media print` hiding the toolbar and the application around it |
-| Reachable by a user, and distinguishable from the archive export | ✅ | T-43 … T-46 and both call sites; §11.1's three-way vocabulary, with *export* and *campus* reserved for the archive |
-| Reachable headlessly | ✅ | T-38 … T-41; `evara report` with four exit codes, read-only on the project |
+| Reachable by a user, and distinguishable from the archive export | ✅ | T-43 … T-46 and both call sites; §11.1's three-way vocabulary, with *export* and *campus* reserved for the archive. **Corrected in the final pass:** Stage 4 made Download's three selections reachable and Print's none of them, so *every teacher on paper* — ADR 0062's own print shape — could not be asked for. One dialogue, two modes; §11.4 |
+| Reachable headlessly | ✅ | T-38 … T-41; `evara report` with four exit codes, read-only on the project. **T-41 now exercises both callers end to end** rather than one twice — §15.3.1 |
 | Works offline | ✅ | no network code path exists; `cargo deny` sources clean; printing is the platform's own, needing no service |
 | A renderer trait exists with more than one implementation | ✅ | `DocumentRenderer` with CSV and XLSX, which is what `lib.rs:40-46` asked for; the printed page is a third **consumer**, not a third implementation ([ADR 0060](adr/0060-an-output-document-is-composed-once-and-rendered-many-times.md)) |
 | The interface stays responsive during output | ✅ | §16's §14.6 — all three commands are `#[tauri::command(async)]`, read out of the macro source rather than assumed; the lock is released before rendering; duplicate requests refused synchronously; busy states for both phases |
 | Mandatory disclosures cannot be suppressed | ✅ | [ADR 0066](adr/0066-an-exported-timetable-discloses-what-it-does-not-contain.md); T-46 and a test that scans every dialogue label for a control that could hide one |
-| `npm run check` green | ✅ | exit 0 — fmt, clippy, the full Rust suite, `types:check`, `tsc`, **1 667** frontend tests |
+| `npm run check` green | ✅ | exit 0 — fmt, clippy, the full Rust suite, `types:check`, `tsc`, **1 717** frontend tests (1 667 at the end of Stage 4) |
 | The workbook opens correctly in Excel, LibreOffice and Numbers | ◐ | **M-7 not run.** The file is asserted by reading it back with `calamine`, which is a library and not a copy of Excel. §6.3 documents print setup as advisory rather than fixed |
 | A monochrome print is readable | ◐ | the cues are **words on the paper** — asserted in the DOM and in 52 PDFs. Whether the page *reads* well is **M-8**, which needs a person and has not been run |
 | A timetable prints | ⏸ | M-1, M-3 **not run on either platform.** No dialogue has been opened. On Windows that is five minutes of clicking (§7.9); on macOS it needs a Mac |
@@ -2491,7 +2713,7 @@ nothing was descoped.
 | **Phase 10** | **implementation-complete, acceptance pending** | 22 of 28 criteria satisfied, 2 partial, 4 pending; none failing |
 | **M1-19** | **NOT closed** | its export half is green; its *print* half says *"a timetable prints"*, and nobody has seen one |
 | **D10** | **NOT closed** | D10's own risk is *"webview printing may not survive contact with multi-page printing with repeated headers"*. That survived on **Blink, measured**; WebKit is untested and no dialogue has been opened |
-| **R5** | one figure still open | `Scheduling::load` is closed (7.1 ms / 4.57 – 5.83 ms); **peak memory for output is unmeasured** |
+| **R5** | **closed** | `Scheduling::load` 7.1 ms / 4.57 – 5.83 ms; and output's peak memory measured in §14.6 — 24.6 MB over baseline for every teacher, **840 MB** for the 3 000-student long-form workbook, on Windows. macOS peak memory is a limitation rather than an open R5 figure, and §14.6 says which |
 
 **The remaining gap is one thing, and it is small.** Press Print in a real Evara window and
 look at the result. On Windows that is the seven-step checklist in §7.9 — five minutes, no
@@ -2508,8 +2730,25 @@ plus M-2, and it needs a Mac, which this repository does not have and will not b
   print, judged) for the two partial rows.
 
 **What must not happen** is any of these being closed on the strength of green CI, 52 headless
-PDFs, or 1 667 passing tests. None of them opens a print dialogue, and the whole value of this
+PDFs, or 1 717 passing tests. None of them opens a print dialogue, and the whole value of this
 feature is in what the dialogue does.
+
+### 18.2 Four states, which are not interchangeable
+
+Recorded because *"M11 is done"* can mean any of four things and the difference decides what
+happens next:
+
+| State | Means | Where M11 stands |
+| --- | --- | --- |
+| **Implementation-complete** | every line of code the milestone called for exists, is tested and is reachable by a user | ✅ **yes**, and since the final pass *reachable* includes a bulk print |
+| **Ready to begin packaging** | nothing an installer would carry is known to be missing or wrong, and Phase 11 has no blocked prerequisite | ✅ **yes.** The native checks need an installed application, so packaging is what unblocks them rather than the reverse |
+| **Acceptance-complete** | a person has exercised the feature in the real application and recorded the result | ✗ **no.** Nobody has pressed Print on either platform; the workbook has not been opened in Excel, LibreOffice or Numbers; nothing has been printed on paper |
+| **Ready for public distribution** | acceptance-complete, **and** signed, notarised and smoke-tested from the artefact a school would download | ✗ **no**, and two of those are costs with an owner rather than work (D11) |
+
+The gap between the second and the third is deliberate, and it is a **decision**: the native
+checks are deferred to one pass over the installed Windows and macOS applications, so that what
+is exercised is the thing a school receives. Deferring is not accepting — every *"not verified"*
+row stays open, M1-19 stays open, D10 stays open.
 
 ---
 
