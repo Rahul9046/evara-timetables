@@ -335,3 +335,216 @@ fn no_selected_entity_is_dropped_at_the_upper_end_in_either_shape() {
         );
     }
 }
+
+// =======================================================================================
+// R5's remaining figure: what one output case costs in memory
+// =======================================================================================
+//
+// # Why these are `#[ignore]`d, and why they do not measure the memory themselves
+//
+// Peak memory is a property of a **process**, and nothing inside this one can report it
+// without a platform dependency this workspace will not take for a measurement: Windows's
+// `GetProcessMemoryInfo` and macOS's `task_info` both need a binding crate, and an allocator
+// counter would answer a different question — how many bytes this crate asked for, not how
+// large the process grew. §11 of the stabilisation brief forbids both, and it is right to:
+// a profiling dependency in a shipped tree is a dependency somebody has to keep.
+//
+// So the division is the same one the rest of this file makes. The test runs **one** case and
+// prints what it can see — composition, rendering, bytes, total elapsed — and the **process**
+// it runs in is watched from outside, by the operating system's own accounting. One case per
+// test, run one at a time with an exact filter, because a peak is the high-water mark of
+// whatever the process did and two cases in one process attribute to neither.
+//
+// `#[ignore]` keeps all of it out of `npm run check` and out of CI: these are measurements,
+// not assertions, and a timing or memory assertion on shared CI hardware is a flaky test.
+//
+// # How the figures in the record were taken
+//
+// ```text
+// cargo test -p evara-report --release --no-run
+// # then, per case, with the process watched by the OS:
+// <test-binary> --exact output::budget::r5_peak_every_student_xlsx_long_form \
+//   --ignored --nocapture
+// ```
+//
+// The baseline is [`r5_peak_baseline`], which is the same binary doing nothing: subtracting it
+// is what turns a working-set number into *what this case cost*.
+
+/// The baseline every other R5 figure is measured against: this binary, doing nothing.
+///
+/// Not an empty test for its own sake — the test harness, the fixture crate's statics and the
+/// allocator's own arena are all in the working set before a single sheet is composed, and a
+/// peak reported without subtracting them describes Rust rather than output.
+#[test]
+#[ignore = "R5 peak-memory baseline; run one case at a time with the process watched"]
+fn r5_peak_baseline() {
+    println!("M11 R5 baseline: the test binary, no fixture, no document");
+}
+
+/// One case, printed in a form the record can quote.
+fn r5(name: &str, options: &OutputOptions, renderer: &dyn DocumentRenderer) {
+    let started = Instant::now();
+    let measured = measure(name, options, renderer);
+    println!(
+        "M11 R5 {name}: entities {} \u{b7} composed {:?} \u{b7} rendered {:?} \u{b7} output {} \
+         bytes \u{b7} total {:?}",
+        measured.entities,
+        measured.composed,
+        measured.rendered,
+        measured.bytes,
+        started.elapsed(),
+    );
+    within_reason(name, &measured);
+}
+
+/// §14.3's hardest row: 3 000 students, the default long-form workbook.
+#[test]
+#[ignore = "R5 peak-memory case; run one case at a time with the process watched"]
+fn r5_peak_every_student_xlsx_long_form() {
+    r5(
+        "every student, xlsx (long form)",
+        &OutputOptions::for_kind(ScopeKind::Student),
+        &XlsxRenderer,
+    );
+}
+
+/// The same 3 000 students with the expensive override the dialogue lets a user choose.
+#[test]
+#[ignore = "R5 peak-memory case; run one case at a time with the process watched"]
+fn r5_peak_every_student_xlsx_sheet_per_entity() {
+    r5(
+        "every student, xlsx (a sheet each)",
+        &OutputOptions {
+            bulk_shape: BulkShape::SheetPerEntity,
+            ..OutputOptions::for_kind(ScopeKind::Student)
+        },
+        &XlsxRenderer,
+    );
+}
+
+/// The largest file Evara writes, and a row stream rather than a workbook.
+#[test]
+#[ignore = "R5 peak-memory case; run one case at a time with the process watched"]
+fn r5_peak_every_student_csv() {
+    r5(
+        "every student, csv",
+        &OutputOptions::for_kind(ScopeKind::Student),
+        &CsvRenderer,
+    );
+}
+
+/// §14.4's gate case, for a figure the bulk-student rows can be read against.
+#[test]
+#[ignore = "R5 peak-memory case; run one case at a time with the process watched"]
+fn r5_peak_every_teacher_xlsx() {
+    r5(
+        "every teacher, xlsx",
+        &OutputOptions::for_kind(ScopeKind::Teacher),
+        &XlsxRenderer,
+    );
+}
+
+/// What the *second* composition of one request costs, which is the question §7 asks.
+///
+/// The Download dialogue composes a document to read `suggested_stem` off it, chooses a
+/// destination, and then calls `timetable_report_write`, which composes the **same** document
+/// again before rendering it. Nothing is wrong with the file that produces; the question is
+/// what the user waits for, and the honest way to answer it is to compose twice and say.
+#[test]
+#[ignore = "R5 peak-memory case; run one case at a time with the process watched"]
+fn r5_the_cost_of_composing_one_request_twice() {
+    let options = OutputOptions::for_kind(ScopeKind::Student);
+    let problem = a_large_school(SECTIONS);
+    let mut labels = labels_for(&problem);
+    labels.students = a_roster(&problem, STUDENTS);
+    let assignment = a_dense_arrangement(&problem);
+    let flags = crate::projection::no_flags();
+    let projection = project(ProjectionInput {
+        problem: &problem,
+        assignment: &assignment,
+        labels: &labels,
+        flags: &flags,
+    });
+
+    let input = || CompositionInput {
+        problem: &problem,
+        projection: &projection,
+        labels: &labels,
+        identity: an_identity(),
+        unscheduled: &[],
+        findings: &[],
+    };
+
+    let started = Instant::now();
+    let first = compose(input(), &options).expect("composes");
+    let once = started.elapsed();
+    let started = Instant::now();
+    let second = compose(input(), &options).expect("composes");
+    let twice = started.elapsed();
+    let started = Instant::now();
+    let bytes = XlsxRenderer.render(&second).expect("renders");
+    let rendered = started.elapsed();
+
+    // The only thing the first composition is wanted for.
+    assert_eq!(first.suggested_stem, second.suggested_stem);
+    println!(
+        "M11 R5 compose-twice (every student): first {once:?} \u{b7} second {twice:?} \u{b7} \
+         rendered {rendered:?} \u{b7} output {} bytes \u{b7} the stem the first was for: {:?}",
+        bytes.len(),
+        first.suggested_stem,
+    );
+}
+
+/// What one composed document weighs **on the wire**, which is a cost only a caller pays.
+///
+/// `timetable_report_document` returns the whole `OutputDocument` to the interface, and the
+/// two callers want very different amounts of it: the Download dialogue reads one field off it
+/// (`suggested_stem`) and throws the rest away, while the print view renders every cell of it.
+/// Neither cost is visible in this crate's own figures, because serialising is the command
+/// layer's — so it is measured here and recorded rather than left to be discovered by a user
+/// printing three thousand students.
+#[test]
+#[ignore = "R5 peak-memory case; run one case at a time with the process watched"]
+fn r5_what_a_document_weighs_over_the_ipc_boundary() {
+    for (name, options) in [
+        ("every student", OutputOptions::for_kind(ScopeKind::Student)),
+        ("every teacher", OutputOptions::for_kind(ScopeKind::Teacher)),
+        ("master grid", OutputOptions::for_kind(ScopeKind::Master)),
+    ] {
+        let problem = a_large_school(SECTIONS);
+        let mut labels = labels_for(&problem);
+        if options.scope_kind == ScopeKind::Student {
+            labels.students = a_roster(&problem, STUDENTS);
+        }
+        let assignment = a_dense_arrangement(&problem);
+        let flags = crate::projection::no_flags();
+        let projection = project(ProjectionInput {
+            problem: &problem,
+            assignment: &assignment,
+            labels: &labels,
+            flags: &flags,
+        });
+        let document = compose(
+            CompositionInput {
+                problem: &problem,
+                projection: &projection,
+                labels: &labels,
+                identity: an_identity(),
+                unscheduled: &[],
+                findings: &[],
+            },
+            &options,
+        )
+        .expect("composes");
+
+        let started = Instant::now();
+        let json = serde_json::to_vec(&document).expect("an output document serialises");
+        println!(
+            "M11 R5 ipc payload, {name}: {} sheets \u{b7} {} bytes of JSON \u{b7} serialised in \
+             {:?}",
+            document.sheets.len(),
+            json.len(),
+            started.elapsed(),
+        );
+    }
+}

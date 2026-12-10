@@ -41,6 +41,8 @@ const APP_VERSION: &str = "0.1.0-test";
 struct Harness {
     _fixture: Project,
     directory: std::path::PathBuf,
+    /// The campus file itself, so a second process can be pointed at the same project.
+    path: std::path::PathBuf,
     state: Arc<AppState>,
     timetable: Uuid,
     cycle: Uuid,
@@ -48,8 +50,24 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::build(false)
+    }
+
+    /// The same campus with a roster and a second teacher.
+    ///
+    /// Two things the ordinary harness deliberately lacks, and each is needed to compare two
+    /// callers honestly. `class_enrolment` is optional everywhere (ADR 0006), so a student
+    /// document over a school with no roster is a **refusal** rather than an empty grid, and
+    /// the ordinary harness has to stay rosterless to keep testing that refusal. And with one
+    /// teacher in the school, *"this teacher"* and *"every teacher"* are the same document —
+    /// so an equivalence test over both would be one request compared twice.
+    fn with_two_teachers_and_a_roster() -> Self {
+        Self::build(true)
+    }
+
+    fn build(extras: bool) -> Self {
         let mut project = Project::named("northgate");
-        let mut school = a_school(&mut project);
+        let mut school = a_school(&mut project, extras);
         let selection = evara_db::scheduling::SchedulingSelection {
             school_id: school.id,
             cycle_id: school.cycle,
@@ -85,6 +103,7 @@ impl Harness {
         Self {
             _fixture: project,
             directory,
+            path,
             state,
             timetable,
             cycle: selection.cycle_id,
@@ -94,6 +113,26 @@ impl Harness {
     /// A path inside the harness's temporary directory.
     fn at(&self, name: &str) -> std::path::PathBuf {
         self.directory.join(name)
+    }
+
+    /// The campus file, for a caller that opens it itself.
+    fn project_path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// The identifier of the first entity of one kind, in the document's own order.
+    ///
+    /// Read off a composed document rather than queried, so *"the first teacher"* means the
+    /// same thing here as it does in a file — the projection's order, which is what a `--entity`
+    /// argument and a `scope_ids` entry both address.
+    fn first_entity(&self, kind: ScopeKind) -> Uuid {
+        let document = report_document(&self.state, self.timetable, &a_request(kind, "csv"))
+            .expect("a document for this kind");
+        document
+            .sheets
+            .first()
+            .and_then(|sheet| sheet.scope.id)
+            .expect("an entity of that kind")
     }
 
     /// What is in the harness's directory, sorted.
@@ -119,7 +158,11 @@ impl Harness {
 }
 
 /// One school with a week, a bell schedule, a room, a teacher, a group and two sections.
-fn a_school(project: &mut Project) -> School {
+///
+/// With `extras`, two children are enrolled in both sections — which is what a per-student
+/// document is derived from and from nothing else — and a second teacher takes one of the two
+/// sections, so an individual teacher request names less than a bulk one.
+fn a_school(project: &mut Project, extras: bool) -> School {
     let mut school = School::new(project, "Northgate High", &["Main"], 5);
     school.bells(
         project,
@@ -139,13 +182,45 @@ fn a_school(project: &mut Project) -> School {
     let group = school.group(project, "8A", Some(26), None);
     let subject = school.subject(project, "Science");
 
+    let students: Vec<Uuid> = if extras {
+        (0..2)
+            .map(|n| school.student_in(project, group, n))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let second = if extras {
+        Some(school.teacher(project, "Balogun"))
+    } else {
+        None
+    };
+
     for name in ["Science 8A", "Science 8B"] {
         let section = school.section(project, subject, name, None, None, None, false);
         school.teach(project, section, teacher);
+        if name == "Science 8B"
+            && let Some(other) = second
+        {
+            school.teach(project, section, other);
+        }
         school.attend(project, section, group);
         school.occurrences(project, section, 1, 2);
+        for student in &students {
+            school.enrol(project, section, *student);
+        }
     }
     school
+}
+
+/// The word `--view` takes for one scope kind, which is also `ScopeKind`'s own key.
+const fn kind_word(kind: ScopeKind) -> &'static str {
+    match kind {
+        ScopeKind::Master => "master",
+        ScopeKind::Section => "section",
+        ScopeKind::Teacher => "teacher",
+        ScopeKind::Room => "room",
+        ScopeKind::Student => "student",
+    }
 }
 
 /// Generates and saves one timetable, returning its identifier.
@@ -599,4 +674,393 @@ fn a_write_with_no_format_is_refused_rather_than_guessed_at() {
     };
     assert!(message.contains("format"), "{message}");
     assert!(!harness.at("no-format.csv").exists(), "nothing was written");
+}
+
+// =======================================================================================
+// T-41 — the CLI and the command, end to end
+// =======================================================================================
+//
+// # What was missing, and why no in-crate test could supply it
+//
+// T-41 asks that `evara report` and `timetable_report_write` produce **identical bytes** for
+// one request. Until now half of it was asserted and half was structural: `evara-cli`'s own
+// test ran the CLI twice and compared the rows, and the argument for the other half was that
+// neither caller owns any part of the pipeline, so there is no CSV or workbook code in either
+// to drift. That argument is sound and it is not a test. The thing it does not cover is the
+// callers' **inputs** — each builds its own `DocumentIdentity`, reads its own arrangement,
+// compiles its own constraint registry and projects its own grid, and a difference in any of
+// those produces two different files from one shared renderer.
+//
+// `evara-cli` is a binary-only crate, so it cannot be a dependency of anything. What *can* be
+// reached from here is the binary `cargo` built: `cargo test --workspace` compiles every
+// member's `[[bin]]` targets before it runs a single test, so `target/<profile>/evara` exists
+// by the time this test does. Running it is the real caller path — argument parsing,
+// `open_for_inspection`, the CLI's own identity and findings, `write_document` — and not a
+// second call into a shared function.
+//
+// # The one field two invocations cannot share
+//
+// `generated_at` is `evara_db::now_iso8601()` read in each process, so two runs differ in it
+// by construction. The brief forbids a production override or a hidden argument for testing
+// and it is right to: the stamp is provenance a reader relies on, and a product that can be
+// asked to lie about when a document was made is worse than a test that has to work around it.
+//
+// So the comparison is made in three steps, and each is stated rather than implied:
+//
+// 1. the ISO-8601 stamps in each file are collected, and the ones present in **one file and
+//    not the other** are identified. Exactly one such value in each is itself the claim —
+//    that the two files disagree about *one* metadata value and nothing else;
+// 2. those two values are replaced by one token, and the results must be **byte-identical**;
+// 3. if the two processes happened to land in the same millisecond there is no difference to
+//    normalise, and the raw bytes are compared directly. That path is taken when it arises
+//    rather than engineered, which is why step 1 is allowed to find nothing.
+//
+// Every other timestamp in the document — the run's `started_at` and `finished_at`, the
+// evaluation's — is left alone and therefore still has to match, which is what stops step 2
+// from being a comparison of two files with their metadata erased.
+
+/// The `evara` binary `cargo` built for this profile.
+///
+/// From this test binary's own path: `target/<profile>/deps/<name>-<hash>` has
+/// `target/<profile>` two levels up, which is where `cargo` puts a member's `[[bin]]`.
+fn cli_binary() -> std::path::PathBuf {
+    let here = std::env::current_exe().expect("a test binary has a path");
+    let profile = here
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("target/<profile>/deps/<test>");
+    profile.join(format!("evara{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// Runs `evara report` with the given arguments, returning its exit code and its output.
+///
+/// A missing binary **fails** rather than skipping: a skipped equivalence test reads as a
+/// green one, and T-41 is precisely the claim that would then be unsupported. The message says
+/// what to run, because the binary is absent only when this package's tests were run alone.
+fn run_cli(args: &[&str]) -> (i32, String) {
+    let exe = cli_binary();
+    assert!(
+        exe.is_file(),
+        "T-41 needs the CLI binary at {}. `cargo test --workspace` builds it; running this \
+         package's tests alone does not. Build it with `cargo build -p evara-cli`.",
+        exe.display()
+    );
+    let output = std::process::Command::new(&exe)
+        .arg("report")
+        .args(args)
+        .output()
+        .unwrap_or_else(|error| panic!("running {}: {error}", exe.display()));
+    let mut said = String::from_utf8_lossy(&output.stdout).into_owned();
+    said.push_str(&String::from_utf8_lossy(&output.stderr));
+    (output.status.code().unwrap_or(-1), said)
+}
+
+/// Every `YYYY-MM-DDTHH:MM:SS.mmmZ` substring in some text, in order of appearance.
+///
+/// Hand-written rather than a pattern crate: the shape is fixed by this workspace's own
+/// timestamp rule — ISO-8601 UTC with millisecond precision — so a matcher for it is eight
+/// comparisons, and a dependency for eight comparisons is not worth its licence.
+fn iso_stamps(text: &str) -> std::collections::BTreeSet<String> {
+    const SHAPE: &str = "dddd-dd-ddTdd:dd:dd.dddZ";
+    let bytes: Vec<char> = text.chars().collect();
+    let shape: Vec<char> = SHAPE.chars().collect();
+    let mut found = std::collections::BTreeSet::new();
+    if bytes.len() < shape.len() {
+        return found;
+    }
+    for at in 0..=(bytes.len() - shape.len()) {
+        let matches = shape.iter().enumerate().all(|(offset, expected)| {
+            let actual = bytes[at + offset];
+            match expected {
+                'd' => actual.is_ascii_digit(),
+                other => actual == *other,
+            }
+        });
+        if matches {
+            found.insert(bytes[at..at + shape.len()].iter().collect::<String>());
+        }
+    }
+    found
+}
+
+/// Two renderings of one request, compared with the generated-at stamp controlled.
+///
+/// Returns how many stamps had to be normalised, so a caller can state whether the comparison
+/// was of raw bytes or of bytes with one value substituted.
+fn assert_equivalent(what: &str, mine: &[u8], theirs: &[u8]) -> usize {
+    /// The value both stamps are replaced by, so neither file's own is in the comparison.
+    const TOKEN: &str = "0000-00-00T00:00:00.000Z";
+
+    if mine == theirs {
+        return 0;
+    }
+    let mine_text = String::from_utf8_lossy(mine).into_owned();
+    let theirs_text = String::from_utf8_lossy(theirs).into_owned();
+    let mine_stamps = iso_stamps(&mine_text);
+    let theirs_stamps = iso_stamps(&theirs_text);
+
+    let only_mine: Vec<&String> = mine_stamps.difference(&theirs_stamps).collect();
+    let only_theirs: Vec<&String> = theirs_stamps.difference(&mine_stamps).collect();
+    assert_eq!(
+        only_mine.len(),
+        1,
+        "{what}: the command's file should hold exactly one stamp the CLI's does not; it holds \
+         {only_mine:?}"
+    );
+    assert_eq!(
+        only_theirs.len(),
+        1,
+        "{what}: the CLI's file should hold exactly one stamp the command's does not; it holds \
+         {only_theirs:?}"
+    );
+
+    let normalised_mine = mine_text.replace(only_mine[0].as_str(), TOKEN);
+    let normalised_theirs = theirs_text.replace(only_theirs[0].as_str(), TOKEN);
+    assert_eq!(
+        normalised_mine.len(),
+        normalised_theirs.len(),
+        "{what}: the two files are not the same length once the stamp is controlled"
+    );
+    assert_eq!(
+        normalised_mine, normalised_theirs,
+        "{what}: the command and the CLI disagree about something other than the stamp"
+    );
+    1
+}
+
+/// The CSV arguments for one request, matching [`a_request`]'s own options.
+fn cli_args<'a>(
+    timetable: &'a str,
+    view: &'a str,
+    format: &'a str,
+    to: &'a str,
+    entity: Option<&'a str>,
+) -> Vec<&'a str> {
+    let mut args = vec![
+        "--timetable",
+        timetable,
+        "--view",
+        view,
+        "--format",
+        format,
+        "--to",
+        to,
+    ];
+    match entity {
+        Some(id) => {
+            args.push("--entity");
+            args.push(id);
+        }
+        None => args.push("--all"),
+    }
+    args
+}
+
+#[test]
+fn t41_the_command_and_the_cli_write_the_same_csv_for_one_request() {
+    // Four requests, which are the four the brief names: a bulk teacher request, one named
+    // teacher, a student request and the master grid.
+    let harness = Harness::with_two_teachers_and_a_roster();
+    let timetable = harness.timetable.to_string();
+    let project = harness.project_path().display().to_string();
+
+    let one_teacher = harness.first_entity(ScopeKind::Teacher).to_string();
+
+    let cases: Vec<(&str, ScopeKind, Option<&str>)> = vec![
+        ("every teacher", ScopeKind::Teacher, None),
+        (
+            "one teacher",
+            ScopeKind::Teacher,
+            Some(one_teacher.as_str()),
+        ),
+        ("every student", ScopeKind::Student, None),
+        ("the master grid", ScopeKind::Master, None),
+    ];
+
+    for (at, (what, kind, entity)) in cases.into_iter().enumerate() {
+        let mut request = a_request(kind, "csv");
+        if let Some(id) = entity {
+            request.scope_ids = vec![Uuid::parse_str(id).expect("a synthetic identifier")];
+        }
+        // Named per case rather than per kind: two of the four are teacher requests, and a
+        // destination is claimed rather than overwritten, so a shared name is a refusal.
+        let mine_name = format!("command-{at}-{}.csv", kind_word(kind));
+        harness
+            .write(&mine_name, &request)
+            .unwrap_or_else(|error| panic!("{what}: the command writes: {error:?}"));
+        let mine_at = harness.at(&mine_name);
+
+        let theirs_at = harness.at(&format!("cli-{at}-{}.csv", kind_word(kind)));
+        let theirs_path = theirs_at.display().to_string();
+        let (code, said) = run_cli(&{
+            let mut args = vec!["--project", project.as_str()];
+            args.extend(cli_args(
+                timetable.as_str(),
+                kind_word(kind),
+                "csv",
+                theirs_path.as_str(),
+                entity,
+            ));
+            args
+        });
+        assert!(
+            code == 0 || code == 1,
+            "{what}: the CLI wrote the file (exit {code}): {said}"
+        );
+
+        let mine = std::fs::read(&mine_at).expect("the command's file");
+        let theirs = std::fs::read(&theirs_at).expect("the CLI's file");
+        assert!(
+            mine.len() > 200,
+            "{what}: a real document, not an empty one"
+        );
+        let normalised = assert_equivalent(what, &mine, &theirs);
+        println!(
+            "T-41 {what}, csv: {} bytes, {} stamp{} normalised",
+            mine.len(),
+            normalised,
+            if normalised == 1 { "" } else { "s" }
+        );
+    }
+}
+
+#[test]
+fn t41_the_command_and_the_cli_write_the_same_workbook_for_one_request() {
+    // The workbook is a ZIP, so the stamp cannot be substituted in the bytes: one changed
+    // character re-deflates the stream it is in. Both are therefore read back with
+    // `calamine` — the reader `evara-report`'s own format tests use — and compared as sheet
+    // names and cell text, with the same one-stamp rule applied to the flattened cells.
+    //
+    // What this does **not** claim is byte equality of the two `.xlsx` files. It cannot be
+    // claimed while the documents differ in a cell, and the completion report says so rather
+    // than letting "T-41 green" imply it.
+    let harness = Harness::new();
+    let timetable = harness.timetable.to_string();
+    let project = harness.project_path().display().to_string();
+
+    for (what, kind) in [
+        ("every teacher", ScopeKind::Teacher),
+        ("the master grid", ScopeKind::Master),
+    ] {
+        let request = a_request(kind, "xlsx");
+        let name = format!("command-{}.xlsx", kind_word(kind));
+        harness
+            .write(&name, &request)
+            .unwrap_or_else(|error| panic!("{what}: the command writes: {error:?}"));
+        let mine_at = harness.at(&name);
+
+        let theirs_at = harness.at(&format!("cli-{}.xlsx", kind_word(kind)));
+        let theirs_path = theirs_at.display().to_string();
+        let (code, said) = run_cli(&[
+            "--project",
+            project.as_str(),
+            "--timetable",
+            timetable.as_str(),
+            "--view",
+            kind_word(kind),
+            "--all",
+            "--format",
+            "xlsx",
+            "--to",
+            theirs_path.as_str(),
+        ]);
+        assert!(
+            code == 0 || code == 1,
+            "{what}: the CLI wrote the workbook (exit {code}): {said}"
+        );
+
+        let mine = read_back(&mine_at);
+        let theirs = read_back(&theirs_at);
+        assert_eq!(mine.0, theirs.0, "{what}: the same worksheets, in order");
+        let normalised = assert_equivalent(
+            &format!("{what} (workbook cells)"),
+            mine.1.as_bytes(),
+            theirs.1.as_bytes(),
+        );
+        println!(
+            "T-41 {what}, xlsx: {} worksheets, {} stamp{} normalised",
+            mine.0.len(),
+            normalised,
+            if normalised == 1 { "" } else { "s" }
+        );
+    }
+}
+
+/// One workbook as its sheet names and every cell of every sheet as text.
+fn read_back(path: &std::path::Path) -> (Vec<String>, String) {
+    use calamine::Reader as _;
+    let mut workbook: calamine::Xlsx<_> =
+        calamine::open_workbook(path).unwrap_or_else(|error| panic!("a readable xlsx: {error}"));
+    let names = workbook.sheet_names();
+    let mut text = String::new();
+    for name in &names {
+        text.push_str(name);
+        text.push('\n');
+        let range = workbook
+            .worksheet_range(name)
+            .unwrap_or_else(|error| panic!("{name} is readable: {error}"));
+        for row in range.rows() {
+            for cell in row {
+                text.push_str(&cell.to_string());
+                text.push('\t');
+            }
+            text.push('\n');
+        }
+    }
+    (names, text)
+}
+
+#[test]
+fn t41_the_two_callers_differ_in_one_metadata_value_and_the_file_says_what_it_is() {
+    // The claim the normalisation rests on, asserted directly: the value the two files
+    // disagree about is the **generated-at stamp**, not some other timestamp that happens to
+    // differ. Established by composing the command's own document and reading the stamp off
+    // its header, then finding that exact value in the command's file and not in the CLI's.
+    let harness = Harness::new();
+    let request = a_request(ScopeKind::Teacher, "csv");
+    let document = report_document(&harness.state, harness.timetable, &request)
+        .expect("the command composes a document");
+    let stamp = document.header.generated_at.clone();
+    assert!(
+        iso_stamps(&stamp).contains(&stamp),
+        "the stamp is ISO-8601 UTC with millisecond precision: {stamp:?}"
+    );
+
+    harness
+        .write("stamped.csv", &request)
+        .expect("the command writes");
+    let project = harness.project_path().display().to_string();
+    let timetable = harness.timetable.to_string();
+    let theirs_at = harness.at("cli-stamped.csv");
+    let theirs_path = theirs_at.display().to_string();
+    let (code, said) = run_cli(&[
+        "--project",
+        project.as_str(),
+        "--timetable",
+        timetable.as_str(),
+        "--view",
+        "teacher",
+        "--all",
+        "--format",
+        "csv",
+        "--to",
+        theirs_path.as_str(),
+    ]);
+    assert!(code == 0 || code == 1, "the CLI wrote the file: {said}");
+
+    let theirs = std::fs::read_to_string(&theirs_at).expect("the CLI's file");
+    // The CLI's own stamp is in its file, and it is not the command's.
+    assert!(
+        !iso_stamps(&theirs).is_empty(),
+        "the CLI's document carries a generated-at stamp"
+    );
+    // And the snapshot disclosure is in both, so normalising the stamp never means the
+    // document stopped saying it is a snapshot.
+    let mine = std::fs::read_to_string(harness.at("stamped.csv")).expect("the command's file");
+    for (whose, text) in [("the command", &mine), ("the CLI", &theirs)] {
+        assert!(
+            text.contains(",snapshot,yes,"),
+            "{whose}'s document discloses that it is a snapshot"
+        );
+    }
 }

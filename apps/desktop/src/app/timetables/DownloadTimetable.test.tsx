@@ -976,3 +976,360 @@ describe("narrowing the document", () => {
     expect((writeReport.mock.calls[0]?.[1] as ReportRequest).scheduleIds).toEqual(["bs-2"]);
   });
 });
+
+
+// ---------------------------------------------------------------- the print configuration
+
+/**
+ * The same dialogue, configuring the printed page.
+ *
+ * What these cases are for: **bulk printing had no way in.** Stage 4's `Print…` composed a
+ * document straight from the screen's context, so *every teacher on paper* — the request
+ * ADR 0062 designed the one-document print shape for, and which the workbook and the CSV both
+ * offer — could not be asked for from anywhere in the application. The correction is this
+ * mode, and the two properties worth holding it to are that it reaches every selection the
+ * download reaches and that it changed nothing about the convenient case.
+ *
+ * Nothing here composes a document or prints anything: the dialogue hands over a request and
+ * closes. `Timetables.test.tsx` is where the request meets `reportDocument` and the print
+ * view, and `PrintView.test.tsx` is where `window.print()` is.
+ */
+describe("the Print configuration mode", () => {
+  /** Opens the dialogue in print mode and gives back what the commit produced. */
+  async function openPrint(
+    props: Partial<Parameters<typeof DownloadTimetable>[0]> = {},
+  ) {
+    const onPrint = vi.fn<(request: ReportRequest) => void>();
+    const { onClose, opener } = await open({ mode: "print", onPrint, ...props });
+    return { onPrint, onClose, opener };
+  }
+
+  /** The control that commits a print. Deliberately not spelled *Print…* — see the dialogue. */
+  function commit(): HTMLButtonElement {
+    return screen.getByRole("button", {
+      name: "Preview and print…",
+    }) as HTMLButtonElement;
+  }
+
+  it("names itself a print rather than a download", async () => {
+    await openPrint();
+    expect(screen.getByRole("heading", { name: "Print timetable" })).toBeTruthy();
+    expect(screen.getByText(/What to print/)).toBeTruthy();
+    // And the download's own control is not on screen under another name.
+    expect(screen.queryByRole("button", { name: "Choose file…" })).toBeNull();
+  });
+
+  it("offers no format, because the print document takes none", async () => {
+    await openPrint();
+    expect(screen.queryByRole("radiogroup", { name: "File format" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: /Excel workbook/ })).toBeNull();
+    expect(screen.queryByRole("radio", { name: /^CSV/ })).toBeNull();
+    // Nor the CSV's own row-stream option, which has no meaning on paper.
+    expect(screen.queryByRole("checkbox", { name: /free period/ })).toBeNull();
+  });
+
+  it("offers no workbook layout, and no shape notice even above the threshold", async () => {
+    // 61 teachers is the long-form side of the 60 boundary for a workbook. A printed page has
+    // no workbook shape at all, so neither the control nor the notice belongs here.
+    openTimetable.mockResolvedValue(aView({ scopes: teacherScopes(61) }));
+    await openPrint({ scopeKind: "teacher", scopeId: null });
+    expect(screen.queryByLabelText("Layout")).toBeNull();
+    expect(document.querySelector('[data-notice="shape"]')).toBeNull();
+  });
+
+  // ------------------------------------------------------------ paper and orientation
+
+  it("offers A4, Letter, portrait and landscape", async () => {
+    await openPrint();
+    const paper = screen.getByLabelText("Paper") as HTMLSelectElement;
+    const orientation = screen.getByLabelText("Orientation") as HTMLSelectElement;
+    expect(Array.from(paper.options).map((one) => one.value)).toEqual(["a4", "letter"]);
+    expect(Array.from(orientation.options).map((one) => one.value)).toEqual([
+      "landscape",
+      "portrait",
+    ]);
+    // The production default, which is also what `printRequestFor` built.
+    expect(paper.value).toBe("a4");
+    expect(orientation.value).toBe("landscape");
+  });
+
+  it("puts the chosen paper and orientation in the request", async () => {
+    const user = userEvent.setup();
+    const { onPrint } = await openPrint();
+    await user.selectOptions(screen.getByLabelText("Paper"), "letter");
+    await user.selectOptions(screen.getByLabelText("Orientation"), "portrait");
+    await user.click(commit());
+    expect(onPrint).toHaveBeenCalledTimes(1);
+    // Which is `OutputDocument.options.page` once the document is composed, and therefore the
+    // `@page` box the print view's toolbar opens on.
+    expect(onPrint.mock.calls[0]?.[0]).toMatchObject({
+      paper: "letter",
+      orientation: "portrait",
+      format: null,
+    });
+  });
+
+  it("claims no power over the native dialogue's own paper setting", async () => {
+    await openPrint();
+    const note = screen.getByText(/can override it/);
+    expect(note.textContent).toContain("cannot enforce");
+  });
+
+  // ------------------------------------------------------------ who gets printed
+
+  it("offers every one, just this one and choose which — the download's own three", async () => {
+    await openPrint({ scopeKind: "teacher", scopeId: "te-2" });
+    expect(screen.getByRole("radio", { name: /Every one/ })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: /Just this one/ })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: /Choose which/ })).toBeTruthy();
+  });
+
+  it("prints every entity of a kind as one request", async () => {
+    const user = userEvent.setup();
+    openTimetable.mockResolvedValue(aView({ scopes: teacherScopes(38) }));
+    const { onPrint } = await openPrint({ scopeKind: "teacher", scopeId: "te-2" });
+    await user.click(screen.getByRole("radio", { name: /Every one/ }));
+    await user.click(commit());
+    expect(onPrint.mock.calls[0]?.[0]).toMatchObject({
+      scopeKind: "teacher",
+      scopeIds: [],
+      format: null,
+    });
+  });
+
+  it("prints exactly the entities that were ticked", async () => {
+    // The screen's own entity arrives ticked, because it is what the user was looking at.
+    // Both directions matter: adding one, and taking that one back out again.
+    const user = userEvent.setup();
+    const { onPrint } = await openPrint({ scopeKind: "teacher", scopeId: "te-1" });
+    await user.click(screen.getByRole("radio", { name: /Choose which/ }));
+    await user.click(screen.getByRole("checkbox", { name: "Teacher 3" }));
+    await user.click(screen.getByRole("checkbox", { name: "Teacher 1" }));
+    await user.click(commit());
+    expect(onPrint.mock.calls[0]?.[0]?.scopeIds).toEqual(["te-3"]);
+  });
+
+  it("prints the screen's own entity and one more when both are ticked", async () => {
+    const user = userEvent.setup();
+    const { onPrint } = await openPrint({ scopeKind: "teacher", scopeId: "te-1" });
+    await user.click(screen.getByRole("radio", { name: /Choose which/ }));
+    await user.click(screen.getByRole("checkbox", { name: "Teacher 3" }));
+    await user.click(commit());
+    // The caller's order, preserved: the document's pages come out in it.
+    expect(onPrint.mock.calls[0]?.[0]?.scopeIds).toEqual(["te-1", "te-3"]);
+  });
+
+  it("prints the one entity the screen was showing, with nothing touched", async () => {
+    // *"Preserve convenient individual printing."* The dialogue opens preselected and the
+    // commit needs no other interaction.
+    const user = userEvent.setup();
+    const { onPrint } = await openPrint({ scopeKind: "teacher", scopeId: "te-2" });
+    await user.click(commit());
+    expect(onPrint.mock.calls[0]?.[0]).toMatchObject({
+      scopeKind: "teacher",
+      scopeIds: ["te-2"],
+      dayOrdinals: [],
+      format: null,
+    });
+  });
+
+  /** A timetable holding something of all five kinds, so every view is offered. */
+  function allFiveKinds() {
+    return aView({
+      scopes: [
+        ...teacherScopes(2),
+        {
+          kind: "section",
+          id: "cs-1",
+          name: "Y9 Mathematics B",
+          secondary: "Year 9",
+          lessonCount: 4,
+          rosterDerived: false,
+        },
+        {
+          kind: "room",
+          id: "ro-1",
+          name: "Lab 2",
+          secondary: null,
+          lessonCount: 6,
+          rosterDerived: false,
+        },
+        {
+          kind: "student",
+          id: "st-1",
+          name: "Student 0001",
+          secondary: "Year 9",
+          lessonCount: 5,
+          rosterDerived: true,
+        },
+      ],
+    });
+  }
+
+  it("offers all five views, in the application's own words", async () => {
+    // ADR 0062's print shape is declared over all five, and before this mode existed four of
+    // them were unreachable: the viewer printed the one entity on screen and a list row
+    // printed the master grid.
+    openTimetable.mockResolvedValue(allFiveKinds());
+    await openPrint();
+    const view = screen.getByLabelText("View") as HTMLSelectElement;
+    expect(Array.from(view.options).map((one) => one.value)).toEqual([
+      "master",
+      "section",
+      "teacher",
+      "room",
+      "student",
+    ]);
+    // A class section is a **Class** here, from `ScopeView`'s own list rather than a second
+    // vocabulary for one concept.
+    expect(Array.from(view.options).map((one) => one.textContent)).toContain("Classes");
+  });
+
+  it.each(["section", "teacher", "room", "student"] as const)(
+    "prints every %s as one bulk request",
+    async (kind) => {
+      const user = userEvent.setup();
+      openTimetable.mockResolvedValue(allFiveKinds());
+      const { onPrint } = await openPrint();
+      await user.selectOptions(screen.getByLabelText("View"), kind);
+      await user.click(screen.getByRole("radio", { name: /Every one/ }));
+      await user.click(commit());
+      expect(onPrint.mock.calls[0]?.[0]).toMatchObject({
+        scopeKind: kind,
+        scopeIds: [],
+        format: null,
+      });
+    },
+  );
+
+  it("prints the master grid as one document about every lesson", async () => {
+    const user = userEvent.setup();
+    openTimetable.mockResolvedValue(allFiveKinds());
+    const { onPrint } = await openPrint({ scopeKind: "teacher", scopeId: "te-1" });
+    await user.selectOptions(screen.getByLabelText("View"), "master");
+    await user.click(commit());
+    expect(onPrint.mock.calls[0]?.[0]).toMatchObject({
+      scopeKind: "master",
+      scopeIds: [],
+    });
+  });
+
+  it("narrows to a day the same way a download does", async () => {
+    const user = userEvent.setup();
+    const { onPrint } = await openPrint();
+    await user.selectOptions(screen.getByLabelText("Days"), "2");
+    await user.click(commit());
+    expect(onPrint.mock.calls[0]?.[0]?.dayOrdinals).toEqual([2]);
+  });
+
+  it("says a bulk print is one document, with a page break between entities", async () => {
+    openTimetable.mockResolvedValue(aView({ scopes: teacherScopes(38) }));
+    await openPrint({ scopeKind: "teacher", scopeId: null });
+    const notice = document.querySelector('[data-notice="print"]');
+    expect(notice?.textContent).toContain("38 entities");
+    expect(notice?.textContent).toContain("one document");
+    expect(notice?.textContent).toContain("Nothing is left out");
+  });
+
+  // ------------------------------------------------------------ refusals and recovery
+
+  it("cannot commit a selection with nothing chosen, and says why", async () => {
+    const user = userEvent.setup();
+    const { onPrint } = await openPrint({ scopeKind: "teacher", scopeId: "te-1" });
+    await user.click(screen.getByRole("radio", { name: /Choose which/ }));
+    // Untick the one the screen contributed, leaving the empty selection.
+    await user.click(screen.getByRole("checkbox", { name: "Teacher 1" }));
+    expect(commit()).toHaveProperty("disabled", true);
+    expect(commit().title).toBe("Choose at least one.");
+    commit().click();
+    expect(onPrint).not.toHaveBeenCalled();
+  });
+
+  it("refuses when no grid could be built, in the print's own words", async () => {
+    openTimetable.mockResolvedValue(aView({ projection: null }));
+    await openPrint();
+    expect(screen.getByText(/nothing to print/)).toBeTruthy();
+    expect(commit()).toHaveProperty("disabled", true);
+  });
+
+  it("commits once from two clicks in one tick", async () => {
+    // Synchronous, so a state check cannot refuse the second: React commits the parent's
+    // close only after the handler returns, and the second click arrives before that.
+    const { onPrint } = await openPrint();
+    const button = commit();
+    button.click();
+    button.click();
+    expect(onPrint).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes itself when it commits, so the pages are what the user sees next", async () => {
+    const user = userEvent.setup();
+    const { onPrint, onClose } = await openPrint();
+    await user.click(commit());
+    expect(onPrint).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("prints nothing when it is cancelled", async () => {
+    const user = userEvent.setup();
+    const { onPrint, onClose } = await openPrint();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onPrint).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("writes no file and opens no save dialogue", async () => {
+    const user = userEvent.setup();
+    await openPrint();
+    await user.click(commit());
+    expect(saveDialog).not.toHaveBeenCalled();
+    expect(writeReport).not.toHaveBeenCalled();
+    // The composition belongs to the caller's hook, which is also where the busy state is.
+    expect(reportDocument).not.toHaveBeenCalled();
+  });
+
+  // ------------------------------------------------------------ disclosures and access
+
+  it("shows the cross-campus disclosure, and offers no control that could hide it", async () => {
+    openTimetable.mockResolvedValue(
+      aView({
+        scopes: teacherScopes(3),
+        shared: [{ kind: "teacher", id: "te-1", name: "Teacher 1", alsoAt: ["Southmoor"] }],
+      }),
+    );
+    await openPrint({ scopeKind: "teacher", scopeId: "te-1" });
+    const shown = document.querySelector('[data-notice="shared"]');
+    expect(shown?.textContent).toContain("Southmoor");
+    expect(shown?.textContent).toContain("not in this document");
+
+    // The same scan T-46 makes of the download: no label anywhere offers to turn it off.
+    const labels = Array.from(document.querySelectorAll("dialog label, dialog legend")).map(
+      (one) => one.textContent ?? "",
+    );
+    for (const label of labels) {
+      expect(label).not.toMatch(/shared|another school|campus note|disclosure/i);
+    }
+  });
+
+  it("reads the timetable it was given", async () => {
+    await openPrint({ timetableId: "tt-9" });
+    expect(openTimetable).toHaveBeenCalledWith("tt-9");
+    // And shows that version's own identity, not the screen's selector.
+    expect(screen.getByText("Spring 2027 — Draft 3")).toBeTruthy();
+    expect(screen.getByText(/Northgate Secondary/)).toBeTruthy();
+  });
+
+  it("names every control it offers", async () => {
+    // T-43's rule, applied to the mode's own control set.
+    await openPrint({ scopeKind: "teacher", scopeId: "te-1" });
+    const controls = Array.from(
+      document.querySelectorAll<HTMLElement>("dialog select, dialog input"),
+    );
+    expect(controls.length).toBeGreaterThan(5);
+    for (const control of controls) {
+      const label =
+        control.closest("label")?.textContent ?? control.getAttribute("aria-label");
+      expect(label ?? "").not.toBe("");
+    }
+  });
+});

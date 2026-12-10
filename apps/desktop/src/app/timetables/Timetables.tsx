@@ -29,7 +29,7 @@
  * stored findings, and stops. It never draws a partial grid: deriving spans without a problem
  * would be a second implementation of the span measure.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   ProjectionScope,
@@ -51,7 +51,6 @@ import {
 import { Banner, Loading } from "../ui/Shell";
 import { PrintView } from "../print/PrintView";
 import { DownloadTimetable } from "./DownloadTimetable";
-import { printRequestFor } from "./download";
 import { usePrintTimetable } from "./printing";
 import { EditTimetable } from "./EditTimetable";
 import { RepairTimetable } from "./RepairTimetable";
@@ -97,7 +96,23 @@ export function Timetables(props: {
    * makes a change of row a remount rather than a re-render, so no selection survives it.
    */
   const [downloadId, setDownloadId] = useState<string | null>(null);
+  /**
+   * Which row's Print dialogue is open, as an identifier, for the same reason as above.
+   *
+   * Print is configured before it is composed — the view, the entities, the days, the campus
+   * and the paper — because *every teacher's timetable on paper* is a request a list row has
+   * to be able to make and a row carries no scope context to infer it from.
+   */
+  const [printId, setPrintId] = useState<string | null>(null);
   const printing = usePrintTimetable();
+  /**
+   * The control the keyboard goes back to when the print view closes.
+   *
+   * Captured at the press rather than read off `document.activeElement` when the document
+   * lands: the press is inside a dialogue that closes in the same commit, so by then the
+   * active element is no longer the control the user used.
+   */
+  const printOpener = useRef<HTMLElement | null>(null);
 
   const refresh = useCallback(async () => {
     if (schoolId === null) {
@@ -269,19 +284,14 @@ export function Timetables(props: {
                         type="button"
                         className="secondary"
                         disabled={printing.preparing}
-                        onClick={() =>
-                          void printing.start(
-                            timetable.id,
-                            // No scope context from a list row: the master grid is the one
-                            // document that is about the whole timetable rather than about an
-                            // entity nobody has chosen yet.
-                            printRequestFor({
-                              scopeKind: "master",
-                              scopeId: null,
-                              shownDay: null,
-                            }),
-                          )
-                        }
+                        onClick={(event) => {
+                          // A list row carries no scope context, so the dialogue opens on the
+                          // master grid — and the dialogue is how the row reaches *every
+                          // teacher*, which is the request §11.5 says a row has to be able to
+                          // make without opening the timetable first.
+                          printOpener.current = event.currentTarget;
+                          setPrintId(timetable.id);
+                        }}
                       >
                         {printing.preparing ? "Preparing…" : "Print…"}
                       </button>
@@ -300,6 +310,20 @@ export function Timetables(props: {
           open
           timetableId={downloadId}
           onClose={() => setDownloadId(null)}
+        />
+      )}
+      {printId === null ? null : (
+        <DownloadTimetable
+          key={`print-${printId}`}
+          open
+          mode="print"
+          timetableId={printId}
+          onClose={() => setPrintId(null)}
+          onPrint={(request) => {
+            const target = printId;
+            setPrintId(null);
+            void printing.start(target, request, printOpener.current);
+          }}
         />
       )}
       {printing.document === null ? null : (
@@ -345,7 +369,11 @@ function OpenTimetable(props: {
   const [scopeKind, setScopeKind] = useState<ScopeKind>("master");
   const [scopeId, setScopeId] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+  /** Whether the Print dialogue is open. The timetable is this screen's, so a flag is enough. */
+  const [printingOpen, setPrintingOpen] = useState(false);
   const printing = usePrintTimetable();
+  /** Where the keyboard returns when the print view closes — see the list screen's own note. */
+  const printOpener = useRef<HTMLElement | null>(null);
   // `null` is the whole cycle — see `Generate` for why a wide rotation opens on one day.
   const [shownDay, setShownDay] = useState<number | null>(null);
 
@@ -545,12 +573,10 @@ function OpenTimetable(props: {
           type="button"
           className="secondary"
           disabled={busy || view.projection === null || printing.preparing}
-          onClick={() =>
-            void printing.start(
-              id,
-              printRequestFor({ scopeKind, scopeId, shownDay }),
-            )
-          }
+          onClick={(event) => {
+            printOpener.current = event.currentTarget;
+            setPrintingOpen(true);
+          }}
         >
           {printing.preparing ? "Preparing…" : "Print…"}
         </button>
@@ -687,6 +713,25 @@ function OpenTimetable(props: {
         scopeId={scopeId}
         shownDay={shownDay}
         onClose={() => setDownloading(false)}
+      />
+      {/*
+       * The same dialogue, configuring the printed page. It opens on **exactly** the request
+       * Stage 4's two-click path built — `printRequestFor`'s own, asserted in `download.test.ts`
+       * — so printing what is on screen still needs no configuration, and *every teacher* is
+       * now reachable from the same place rather than not at all.
+       */}
+      <DownloadTimetable
+        open={printingOpen}
+        mode="print"
+        timetableId={id}
+        scopeKind={scopeKind}
+        scopeId={scopeId}
+        shownDay={shownDay}
+        onClose={() => setPrintingOpen(false)}
+        onPrint={(request) => {
+          setPrintingOpen(false);
+          void printing.start(id, request, printOpener.current);
+        }}
       />
       {printing.document === null ? null : (
         <PrintView document={printing.document} onClose={printing.close} />
