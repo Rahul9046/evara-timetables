@@ -566,6 +566,30 @@
 /* ------------------------------------------------------------------ the print rules */
 
 @media print {
+  /*
+   * **S0-adjacent, and measured rather than assumed — including the part that turned out not to
+   * matter.** `styles.css` sets `body { overflow: hidden }`, correct for a desktop shell that
+   * should not rubber-band. An `overflow` other than `visible` establishes a scroll container,
+   * and an engine has no obvious reason to paginate the inside of one, so the expected hazard
+   * was a long document printing as a single clipped page.
+   *
+   * **It does not happen on Blink.** The production page was rendered with the whole of
+   * `styles.css` loaded, with and without this rule, and `long-day` and `ten-day-cycle` each
+   * came out at **2 pages either way**. So this is belt-and-braces exactly as the
+   * `break-inside: avoid` declarations are: redundant on Windows, and the only thing that could
+   * help on WebKit, which is unverified. Removing it would be removing a rule nothing has shown
+   * to be unnecessary on the untested engine.
+   *
+   * The `user-select` release beside it is a plain convenience, so a reader can quote from the
+   * page.
+   */
+  body.pvPrintMode {
+    overflow: visible;
+    height: auto;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
   .pvRoot {
     position: static;
     overflow: visible;

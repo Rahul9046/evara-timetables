@@ -423,6 +423,18 @@ describe("what reaches the paper", () => {
     expect(rules).toContain("display: table-header-group");
   });
 
+  it("releases the shell's body overflow for the duration of the print", () => {
+    // `styles.css` sets `body { overflow: hidden }`, which establishes a scroll container that
+    // an engine has no obvious reason to paginate the inside of. Measured: Blink paginates
+    // correctly either way — the production page with the whole shell stylesheet loaded came
+    // out at the same page count with and without this rule — so it is belt-and-braces for
+    // WebKit, like the `break-inside` declarations above. Scoped to the print view's own body
+    // class, so the shell keeps its behaviour everywhere else.
+    expect(rules).toMatch(
+      /@media print \{[\s\S]*?body\.pvPrintMode \{[\s\S]*?overflow: visible;/,
+    );
+  });
+
   it("asks for the tints to be printed, while never relying on them", () => {
     expect(rules).toContain("print-color-adjust: exact");
     // The words are what make the page correct if the ask is refused.
