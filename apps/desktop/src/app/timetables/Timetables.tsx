@@ -49,6 +49,10 @@ import {
   type Selection,
 } from "../../ipc/timetables";
 import { Banner, Loading } from "../ui/Shell";
+import { PrintView } from "../print/PrintView";
+import { DownloadTimetable } from "./DownloadTimetable";
+import { printRequestFor } from "./download";
+import { usePrintTimetable } from "./printing";
 import { EditTimetable } from "./EditTimetable";
 import { RepairTimetable } from "./RepairTimetable";
 import {
@@ -84,6 +88,16 @@ export function Timetables(props: {
     selection: Selection;
     name: string;
   } | null>(null);
+  /**
+   * Which row's Download dialogue is open, as an identifier.
+   *
+   * An identifier rather than a boolean, so the dialogue cannot be open against one timetable
+   * while describing another — which is the bug the brief names: downloading the *open*
+   * timetable when the user pressed Download on a different row. The `key` on the dialogue
+   * makes a change of row a remount rather than a re-render, so no selection survives it.
+   */
+  const [downloadId, setDownloadId] = useState<string | null>(null);
+  const printing = usePrintTimetable();
 
   const refresh = useCallback(async () => {
     if (schoolId === null) {
@@ -181,6 +195,9 @@ export function Timetables(props: {
     <div className="ttScreen">
       <h2>Timetables</h2>
       {error === null ? null : <Banner tone="error">{error}</Banner>}
+      {printing.error === null ? null : (
+        <Banner tone="error">{printing.error}</Banner>
+      )}
 
       <div className="ttActions">
         <button type="button" className="primary" onClick={onGenerate}>
@@ -226,19 +243,67 @@ export function Timetables(props: {
                   <td>{timetable.generatedAt}</td>
                   <td className="ttNum">{undisclosed(timetable)}</td>
                   <td>
-                    <button
-                      type="button"
-                      className="secondary"
-                      onClick={() => onOpen(timetable.id)}
-                    >
-                      Open
-                    </button>
+                    <div className="ttRowActions">
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => onOpen(timetable.id)}
+                      >
+                        Open
+                      </button>
+                      {/*
+                       * Download and Print from the row, so producing every teacher's
+                       * timetable for one version does not require opening it — §11.5. Each
+                       * carries **this row's** identifier, and the dialogue and the print
+                       * request read that timetable's own school, cycle, term and revision
+                       * rather than whatever happens to be open.
+                       */}
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => setDownloadId(timetable.id)}
+                      >
+                        Download…
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={printing.preparing}
+                        onClick={() =>
+                          void printing.start(
+                            timetable.id,
+                            // No scope context from a list row: the master grid is the one
+                            // document that is about the whole timetable rather than about an
+                            // entity nobody has chosen yet.
+                            printRequestFor({
+                              scopeKind: "master",
+                              scopeId: null,
+                              shownDay: null,
+                            }),
+                          )
+                        }
+                      >
+                        {printing.preparing ? "Preparing…" : "Print…"}
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+      )}
+
+      {downloadId === null ? null : (
+        <DownloadTimetable
+          key={downloadId}
+          open
+          timetableId={downloadId}
+          onClose={() => setDownloadId(null)}
+        />
+      )}
+      {printing.document === null ? null : (
+        <PrintView document={printing.document} onClose={printing.close} />
       )}
     </div>
   );
@@ -279,6 +344,8 @@ function OpenTimetable(props: {
 
   const [scopeKind, setScopeKind] = useState<ScopeKind>("master");
   const [scopeId, setScopeId] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const printing = usePrintTimetable();
   // `null` is the whole cycle — see `Generate` for why a wide rotation opens on one day.
   const [shownDay, setShownDay] = useState<number | null>(null);
 
@@ -414,6 +481,9 @@ function OpenTimetable(props: {
       </div>
 
       {error === null ? null : <Banner tone="error">{error}</Banner>}
+      {printing.error === null ? null : (
+        <Banner tone="error">{printing.error}</Banner>
+      )}
 
       <div className="ttActions">
         {/*
@@ -453,9 +523,37 @@ function OpenTimetable(props: {
         {view.projection === null ? (
           <span className="ttDisabledWhy">
             No grid could be built for this timetable, so there is nothing to check an edit or a
-            repair against.
+            repair against, and nothing to write out.
           </span>
         ) : null}
+        {/*
+         * Download and Print, after Repair and before Rename — §11.2's order. Both open with
+         * **the scope, entity and day the screen is already showing**, so "write out what I am
+         * looking at" needs no configuration; the dialogue is where a different selection is
+         * made. Both need a grid for the same reason the editor does: there is no document
+         * without a compiled problem.
+         */}
+        <button
+          type="button"
+          className="secondary"
+          disabled={busy || view.projection === null}
+          onClick={() => setDownloading(true)}
+        >
+          Download…
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          disabled={busy || view.projection === null || printing.preparing}
+          onClick={() =>
+            void printing.start(
+              id,
+              printRequestFor({ scopeKind, scopeId, shownDay }),
+            )
+          }
+        >
+          {printing.preparing ? "Preparing…" : "Print…"}
+        </button>
         {renaming ? null : (
           <button
             type="button"
@@ -575,6 +673,23 @@ function OpenTimetable(props: {
             />
           )}
         </section>
+      )}
+
+      {/*
+       * The dialogue carries **this** timetable's identifier and the scope the screen is on,
+       * and nothing else: it reads the version itself, so what it describes and what it writes
+       * cannot come from two different places.
+       */}
+      <DownloadTimetable
+        open={downloading}
+        timetableId={id}
+        scopeKind={scopeKind}
+        scopeId={scopeId}
+        shownDay={shownDay}
+        onClose={() => setDownloading(false)}
+      />
+      {printing.document === null ? null : (
+        <PrintView document={printing.document} onClose={printing.close} />
       )}
 
       {view.run === null ? null : (

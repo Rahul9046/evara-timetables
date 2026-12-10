@@ -125,6 +125,63 @@ describe("the default request", () => {
   });
 });
 
+// ---------------------------------------------------------------- the format capabilities
+
+describe("what the formats report about themselves", () => {
+  it("is the backend's answer, and the dialogue asks rather than hardcoding one", async () => {
+    // `report_formats` is a command rather than a constant so a format added in Rust appears
+    // in the dialogue without a second edit. The wrapper passes no arguments and invents no
+    // rows.
+    await report.reportFormats();
+    expect(invoke).toHaveBeenCalledWith("report_formats");
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("carries the shape threshold, so no TypeScript restates 60", async () => {
+    // `bulkShapeLimit` is `evara_report::output::SHEET_PER_ENTITY_LIMIT`, carried across. The
+    // rule and the sentence describing it cannot disagree if there is one number — and the
+    // one that drifts is always the one that is only a sentence. `null` for a row stream,
+    // which has one shape and so no threshold to cross.
+    invoke.mockResolvedValue([
+      {
+        key: "xlsx",
+        extension: "xlsx",
+        mediaType: "application/x",
+        label: "Excel workbook",
+        blurb: "",
+        hasPageSetup: true,
+        bulkShapeLimit: 60,
+      },
+      {
+        key: "csv",
+        extension: "csv",
+        mediaType: "text/csv",
+        label: "CSV",
+        blurb: "",
+        hasPageSetup: false,
+        bulkShapeLimit: null,
+      },
+    ]);
+    const formats = await report.reportFormats();
+    const workbook = formats.find((one) => one.key === "xlsx");
+    const rows = formats.find((one) => one.key === "csv");
+    expect(workbook?.bulkShapeLimit).toBe(60);
+    expect(rows?.bulkShapeLimit).toBeNull();
+    // And page setup goes with it: a row stream has no page, so offering paper for one would
+    // be offering a setting that does nothing.
+    expect(workbook?.hasPageSetup).toBe(true);
+    expect(rows?.hasPageSetup).toBe(false);
+  });
+
+  it("holds no list of formats of its own", () => {
+    // A hardcoded "csv" | "xlsx" here would be a second answer to "what can this build
+    // write", and the one that goes stale is the one nobody regenerates.
+    const source = report.reportFormats.toString();
+    expect(source).not.toContain("xlsx");
+    expect(source).not.toContain("csv");
+  });
+});
+
 // ---------------------------------------------------------------- what the wrapper does not do
 
 describe("the wrapper decides nothing", () => {

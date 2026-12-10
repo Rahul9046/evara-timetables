@@ -37,8 +37,14 @@ import { describeTimetableError } from "../../ipc/timetables";
 /** Above this many cycle days, one day at a time is the default view. */
 export const WHOLE_CYCLE_LIMIT = 10;
 
-/** The scope kinds a picker offers, in the order a timetabler asks for them. */
-const KINDS: ReadonlyArray<{ kind: ScopeKind; label: string; plural: string }> = [
+/**
+ * The scope kinds a picker offers, in the order a timetabler asks for them.
+ *
+ * Exported because the Download dialogue offers the same five and must call them the same
+ * things — a section is **Class** to this application, and a dialogue that said *"Section"*
+ * would be a second vocabulary for one concept.
+ */
+export const KINDS: ReadonlyArray<{ kind: ScopeKind; label: string; plural: string }> = [
   { kind: "master", label: "All lessons", plural: "All lessons" },
   { kind: "section", label: "Class", plural: "Classes" },
   { kind: "teacher", label: "Teacher", plural: "Teachers" },

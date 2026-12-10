@@ -27,4 +27,16 @@ blurb: string,
 /**
  * Whether page setup applies. False for a row stream, which has no page.
  */
-hasPageSetup: boolean, };
+hasPageSetup: boolean, 
+/**
+ * Above how many selected entities this format changes shape, where it has shapes.
+ *
+ * [`evara_report::output::SHEET_PER_ENTITY_LIMIT`], carried across so the dialogue's
+ * *"38 teachers, one worksheet each"* notice is written from the **same number** the
+ * renderer lays the workbook out by. A second copy of it in TypeScript is a rule
+ * implemented twice, and the one that drifts is always the one that is only a sentence.
+ *
+ * `None` for a row stream: a CSV has one shape, so there is no threshold to cross and a
+ * dialogue that showed one would be describing a decision nothing makes.
+ */
+bulkShapeLimit: number | null, };
