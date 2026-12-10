@@ -990,7 +990,7 @@ wanting a project column would have been a signal the design went wrong.
 
 ---
 
-## Phase 10 — Output · Stages 0–2 ✅ complete · Stage 3 code complete, **native acceptance open** · Stage 4 open
+## Phase 10 — Output · **implementation complete, acceptance pending**
 
 - Print-oriented HTML + a print stylesheet per view; print and "Save as PDF" through the
   webview's print pipeline. A Rust vector-PDF renderer is a later refinement, not an M1
@@ -1002,11 +1002,18 @@ wanting a project column would have been a signal the design went wrong.
   in Stage 1** as `evara_report::output::DocumentRenderer`; ✅ **its two implementations shipped
   in Stage 2**, which is what `lib.rs` asked for before a trait was allowed to exist.
 
-**Closes M1-19** — and M1-19 is **not** closed yet. Stage 2 delivers the export half. Stage 3
-builds the printing half and measures its layout at the engine level, but **nothing about
-native printing has been run**: no dialogue has been opened on either platform, so the half of
-M1-19 that says *"a timetable prints"* is unobserved. Phase 10 and M1-19 both stay open, and so
-does [OPEN-DECISIONS.md](OPEN-DECISIONS.md) D10.
+**Closes M1-19** — and M1-19 is **not** closed. Every line of code the milestone called for
+exists, is tested and is reachable by a user: Stage 2 delivered the export half, Stage 3 built
+the printing half and measured its layout at the engine level, and Stage 4 put both in front of
+the user. But **nobody has pressed Print in a real Evara window on either platform**, so the
+half of M1-19 that says *"a timetable prints"* is unobserved.
+
+So: **Phase 10 is implementation-complete with its acceptance pending.** M1-19 and
+[OPEN-DECISIONS.md](OPEN-DECISIONS.md) **D10** both stay open, and
+[M11-TIMETABLE-OUTPUT-PROPOSAL.md](M11-TIMETABLE-OUTPUT-PROPOSAL.md) §18.1 names the minimum
+work to close each — on Windows, the seven-step checklist in its §7.9, which is five minutes and
+needs no hardware. What must **not** close them is green CI, 52 headless PDFs or 1 667 passing
+tests: not one of those opens a print dialogue.
 
 Architecture: [M11-TIMETABLE-OUTPUT-PROPOSAL.md](M11-TIMETABLE-OUTPUT-PROPOSAL.md) —
 **approved**, A1 to A12, with the sequencing qualification recorded in its §20. It adds

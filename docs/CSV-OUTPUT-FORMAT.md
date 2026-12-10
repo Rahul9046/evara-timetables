@@ -1,10 +1,24 @@
 # The Evara timetable CSV, and the workbook beside it
 
-What `evara report --format csv` writes, what each column means, and what the file deliberately
-does not say. This document **is** the contract: risk R-7 of
+What a timetable's CSV holds, what each column means, and what the file deliberately does not
+say. This document **is** the contract: risk R-7 of
 [M11-TIMETABLE-OUTPUT-PROPOSAL.md](M11-TIMETABLE-OUTPUT-PROPOSAL.md) is that a format schools
 start consuming turns out wrong, and its mitigation is that the columns are append-only *and*
 written down rather than left as a comment in a renderer.
+
+## Where the file comes from
+
+Two routes, and they produce **byte-identical** output because both call the same `compose` and
+the same renderer:
+
+- **In the application** — `Download…` on an open timetable or on any row of the timetable list,
+  then *Data file (.csv)*. [TIMETABLE-OUTPUT.md](TIMETABLE-OUTPUT.md) is the whole of what that
+  dialogue offers.
+- **Headlessly** — `evara report --project <path> --timetable <id> --view teacher --all
+  --format csv --to <file>`.
+
+Both refuse an existing destination rather than overwriting it, and neither derives a filename:
+one bulk request is one file, which the user names.
 
 A test compares the two: `output::format_tests::the_documented_column_contract_is_the_one_written`
 asserts every column of `evara_report::output::csv::COLUMNS` appears below, in order, and that

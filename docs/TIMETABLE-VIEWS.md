@@ -506,10 +506,10 @@ Named assertions worth knowing:
 | Limitation | Why | Where it goes |
 | --- | --- | --- |
 | ~~**No editing.** No move, no lock, no repair~~ | ✅ Move and lock landed in **M9A**, on a screen of their own; repair has not | §12, [TIMETABLE-EDITING.md](TIMETABLE-EDITING.md) · repair is Phase 8B |
-| **No print, PDF or CSV** | the renderer trait is Phase 10's, and a trait with one implementation is a guess about the second | Phase 10, OPEN-DECISIONS D10 |
+| ~~**No print, PDF or CSV**~~ | ✅ All three landed in **Phase 10**: a CSV, an Excel workbook and a printed page, from one composed document. `DocumentRenderer` shipped with the two implementations Evara renders itself; the printed page is a third **consumer** rather than a third implementation. **Printing's own native acceptance is still open** — the layout is measured, the dialogue is unobserved | [TIMETABLE-OUTPUT.md](TIMETABLE-OUTPUT.md), [adr/0060](adr/0060-an-output-document-is-composed-once-and-rendered-many-times.md), [adr/0064](adr/0064-printing-goes-through-the-platforms-own-pipeline.md) |
 | **The master grid is not paginated yet** | measured at 40 cells for the upper end, so nothing needs it; the shape is ready if a measurement changes | §9 |
 | **Opening a timetable compiles a problem every time** | the alternative is a cache whose lifetime nothing else in the crate has; a load is cheap | §6 |
 | **A scope switch re-projects** | same reason. 3.8 ms at the upper end | §9 |
-| **`Scheduling::load` wall-clock time is unmeasured** | M4's statement-count argument stands and is not a measurement | OPEN-DECISIONS R5 |
+| ~~**`Scheduling::load` wall-clock time is unmeasured**~~ | ✅ Measured in **M11 Stage 2**: **7.1 ms** on Windows and 4.57 – 5.83 ms on macOS at 500 sections and 2 000 occurrences. M4's statement-count argument is now a number | OPEN-DECISIONS R5 |
 | **The day strip appears only above ten days** | below it the whole cycle fits, and a filter nobody needs is a control in the way | a display preference, not a rule |
 | **A generation session does not survive a restart** | it holds a compiled problem in memory, and the project's own state is what persists | by design |

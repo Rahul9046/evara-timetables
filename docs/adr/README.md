@@ -65,6 +65,14 @@ tempted to undo it without knowing why.
 | [0057](0057-an-import-is-staged-verified-and-renamed.md) | An import stages, verifies and renames; the archive is its own safety copy and nothing derived is rebuilt | Accepted — amends [0008](0008-installation-identity-and-project-lifecycle.md) in one respect |
 | [0058](0058-replacement-is-journalled-and-non-destructive.md) | Replacement is journalled and non-destructive; the destination is claimed, recovery reads the filesystem, and the replaced project is kept | Accepted |
 | [0059](0059-archive-integrity-is-corruption-not-authenticity.md) | An archive's integrity is a two-level tree with one unverified root; it proves corruption, not authenticity | Accepted |
+| [0060](0060-an-output-document-is-composed-once-and-rendered-many-times.md) | An output document is composed once and rendered many times; the renderer trait covers the formats Evara renders itself, and the printed page is a third consumer | Accepted |
+| [0061](0061-a-cells-caption-has-one-implementation.md) | A cell's caption has one implementation, in Rust, read by the screen, the CSV, the workbook and the page | Accepted |
+| [0062](0062-bulk-output-is-one-document-never-many-files.md) | Bulk output is one document per format, never a file per entity and never a ZIP; the workbook's two shapes are decided once and the threshold is visible | Accepted |
+| [0063](0063-a-campus-is-an-axis-not-a-scope.md) | A campus is an axis and a filter, never a sixth scope kind | Accepted |
+| [0064](0064-printing-goes-through-the-platforms-own-pipeline.md) | Printing goes through the platform's own pipeline; macOS needs one permission, page setup must be CSS, and no outcome is claimed | Accepted — **native runtime acceptance open on both platforms** |
+| [0065](0065-a-destination-claim-is-a-general-purpose-device.md) | A destination claim is a general-purpose device rather than part of the transfer protocol | Accepted |
+| [0066](0066-an-exported-timetable-discloses-what-it-does-not-contain.md) | An exported timetable discloses what it does not contain, and the mandatory sentences are unsuppressible | Accepted |
+| [0067](0067-a-long-day-axis-is-paginated-never-narrowed.md) | A long day axis is paginated into balanced groups of at most five days, in the view, never by narrowing the document | Accepted |
 
 Statuses: **Proposed** (awaiting a decision), **Accepted**, **Superseded by NNNN**,
 **Deprecated**. Accepted records are not edited to reflect a change of mind — a new
