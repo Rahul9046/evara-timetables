@@ -2066,6 +2066,10 @@ it; the baseline is the same test binary doing nothing, and is subtracted.
 - **Windows only.** Reading the equivalent on macOS CI needs a job that runs the ignored cases
   and watches the process. M11 did not add one, and §11's rule against a benchmarking subsystem
   is why the measurement is a driver script and six ignored tests rather than a CI target.
+- **The output column is bytes ÷ 10⁶, and §14.3's size column is not.** The long-form student
+  workbook is **8 492 268 bytes**: 8.5 MB here and 8.3 MB in §14.3, which read a figure already
+  printed in KB and divided by 10³. Same file, two conventions, **not** two measurements. Stated
+  because a reader comparing the two tables would otherwise look for a regression that is a unit.
 
 **Peak memory is not the output file's size, and the two are not proportional.** The long-form
 workbook is 8.5 MB on disk and 840 MB of working set; the CSV is three times the file and half

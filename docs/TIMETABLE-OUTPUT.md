@@ -294,6 +294,11 @@ Three things this does and does not say:
 - **A working set is an upper bound on live bytes**, not a measure of them: pages the allocator
   has not returned to the operating system are still resident.
 
+- **8.5 MB here and 8.3 MB in the table above are the same file.** 8 492 268 bytes, under two
+  conventions: this table divides bytes by 10⁶, and §14.3's column was read off a figure already
+  printed in KB and divided by 10³. Nothing about the workbook changed, and the figures are not
+  two measurements.
+
 **It is a real figure and not a comfortable one.** 840 MB for the one case that already needed a
 busy state is the largest number in this document, and it is in the same place as the 2.48 s:
 the 3 000-student long-form workbook, assembled whole before a byte is written. Nothing is
