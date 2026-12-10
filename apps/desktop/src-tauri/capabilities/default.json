@@ -1,7 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Baseline window permissions. Tauri 2 denies everything not listed here, so each capability is added by the phase that needs it rather than up front. Phase 9 (project transfer) added none: the dialog plugin returns a path the user chose and every byte is read and written in Rust, so the window never needs filesystem access of its own.",
+  "description": "Baseline window permissions. Tauri 2 denies everything not listed here, so each capability is added by the phase that needs it rather than up front. Phase 9 (project transfer) added none: the dialog plugin returns a path the user chose and every byte is read and written in Rust, so the window never needs filesystem access of its own. Phase 10 (timetable output) adds core:webview:allow-print, needed on macOS only: there Tauri replaces window.print() with invoke('plugin:webview|print'), and the default webview permission set does not include print, so the call is rejected and a Print button silently does nothing. On Windows window.print() is WebView2's own and needs no capability. The permission enables a print dialog and nothing else.",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-save", "dialog:allow-message"]
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    "dialog:allow-save",
+    "dialog:allow-message",
+    "core:webview:allow-print"
+  ]
 }

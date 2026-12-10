@@ -51,6 +51,7 @@ export type {
   CellContent,
   CellDetail,
   CellLesson,
+  CellLines,
   ChangeCounts,
   ChangeKind,
   Choice,

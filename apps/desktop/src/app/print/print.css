@@ -1,0 +1,626 @@
+/*
+ * The print stylesheet. One file, per-scope modifiers — never one stylesheet per view.
+ *
+ * ## What is measured here, and what is not
+ *
+ * Every rule marked **S0** carries a finding from the M11 Stage 0 print spike, which
+ * rendered eight real `OutputDocument`s into 76 PDFs through Edge/WebView2 158.0.4370.61 —
+ * the same Blink build Evara's own window runs — and read the pages back. Those findings are
+ * about **Blink**. WebKit, which is what macOS prints with, is unverified: see
+ * `docs/prompt-runs/M11-STAGE0-PRINT-FEASIBILITY-REPORT.md` §5 and §9. A rule that is
+ * belt-and-braces on Blink is kept precisely because WebKit is where it may earn its place.
+ *
+ * ## The two traps the spike paid for, written down so they are not paid for twice
+ *
+ * 1. **`:last-of-type` does not mean "the last sheet".** The appendices and the disclosures
+ *    are `<section>` elements too, so `.pvSheet:last-of-type` matched **no** sheet and every
+ *    document ended with a forced break and a page holding only the appendices — page counts
+ *    of 2 where 1 was right and 5 where 4 was right. The last sheet carries an explicit
+ *    class, written by the component, and that is why.
+ * 2. **Blink stops repeating a `thead` taller than about a quarter of the page.** A 50 mm
+ *    header repeated; a 160 mm one did not. So the repeating head is the day row and nothing
+ *    else: the document's own heading lives above the table, never inside it.
+ *
+ * ## The page box is not here
+ *
+ * `@page { size: … }` is written by {@link ./layout.pageRule} into a `<style>` element, with
+ * **literal** values from `OutputDocument.options.page`. The spike drove it from a custom
+ * property on `:root` and Blink honoured it in all 76 PDFs — but custom-property substitution
+ * inside an `@page` descriptor is a narrower guarantee than a literal keyword, and macOS is
+ * unverified, so production spends the guarantee it does not need: `@page { size: A4
+ * landscape }` is what reaches the engine. The margin lives there too, for the same reason.
+ *
+ * ## Monochrome is information, not decoration
+ *
+ * A clash, a broken run and a non-teaching period are each a **word** as well as a tint
+ * (`.pvFlag`, `.pvBreak`), because a printer that drops backgrounds must not drop the fact.
+ * `print-color-adjust: exact` asks for the tints anyway; the words are what makes the page
+ * correct when the ask is refused.
+ */
+
+/* ------------------------------------------------------------------ the host */
+
+/*
+ * The view is portalled to `document.body`, so hiding the application around it is one
+ * selector rather than a guess about how deep it was mounted. Gated on the class the
+ * component sets, so printing from anywhere else in Evara is unaffected.
+ */
+@media print {
+  body.pvPrintMode > *:not(.pvRoot) {
+    display: none !important;
+  }
+}
+
+/* ------------------------------------------------------------------ tokens */
+
+/*
+ * The print view carries its **own** palette and does not read `styles.css`'s tokens. Those
+ * tokens have a dark-mode variant, and a timetable printed in dark mode would be a sheet of
+ * near-black paper. Paper is white here whatever the screen is.
+ */
+.pvRoot {
+  --pv-ink: #1b1f24;
+  --pv-faint: #5a6372;
+  --pv-rule: #c9ced6;
+  --pv-rule-strong: #8b929d;
+  --pv-break: #eef0f3;
+  --pv-clash-fill: #fdecec;
+  --pv-clash-ink: #8c1d1d;
+  --pv-paper: #ffffff;
+
+  /* The type scale. One place, so it can be argued with rather than hunted for. */
+  --pv-text: 10.5pt;
+  --pv-cell: 8.5pt;
+  --pv-secondary: 7.5pt;
+  --pv-head: 8.5pt;
+
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  overflow: auto;
+  background: #e9ebef;
+  color: var(--pv-ink);
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: var(--pv-text);
+  line-height: 1.3;
+  /* The shell forbids selection; a document a reader may want to quote does not. */
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* ------------------------------------------------------------------ the toolbar */
+
+/*
+ * Screen only. `@media print` removes it, which is the whole of "no application navigation,
+ * interactive controls or editing overlays in printed output" — there is nothing else here to
+ * hide, because the print view mounts outside the editing session and so has no drag
+ * affordances to begin with.
+ */
+.pvBar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 14px;
+  background: var(--pv-paper);
+  border-bottom: 1px solid var(--pv-rule);
+}
+
+.pvBar label {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 0.9em;
+  color: var(--pv-faint);
+}
+
+.pvBar select,
+.pvBar button {
+  font: inherit;
+  padding: 5px 10px;
+  border: 1px solid var(--pv-rule-strong);
+  border-radius: 6px;
+  background: var(--pv-paper);
+  color: var(--pv-ink);
+}
+
+.pvBar button {
+  cursor: pointer;
+}
+
+.pvBar button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.pvBar button.pvPrintButton {
+  background: var(--pv-ink);
+  border-color: var(--pv-ink);
+  color: var(--pv-paper);
+  font-weight: 600;
+}
+
+.pvBar button.pvPrintButton:disabled {
+  background: var(--pv-rule-strong);
+  border-color: var(--pv-rule-strong);
+}
+
+.pvBarNote {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.85em;
+  color: var(--pv-faint);
+}
+
+/* A failure that was actually observed. Never a success, because none is observable. */
+.pvFailure {
+  margin: 0;
+  padding: 10px 14px;
+  background: var(--pv-clash-fill);
+  border-bottom: 2px solid var(--pv-clash-ink);
+  color: var(--pv-clash-ink);
+  font-size: 0.9em;
+}
+
+/* ------------------------------------------------------------------ the sheet of paper */
+
+.pvPaper {
+  max-width: 1100px;
+  margin: 16px auto 32px;
+  padding: 14mm;
+  background: var(--pv-paper);
+  border: 1px solid var(--pv-rule);
+}
+
+/* ------------------------------------------------------------------ the document heading */
+
+.pvHead {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding-bottom: 7px;
+  margin-bottom: 11px;
+  border-bottom: 2px solid var(--pv-ink);
+}
+
+.pvLogo {
+  flex: 0 0 auto;
+  max-height: 18mm;
+  max-width: 40mm;
+  width: auto;
+  height: auto;
+}
+
+.pvHeadText {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pvHead h1 {
+  margin: 0 0 2px;
+  font-size: 1.35em;
+  line-height: 1.2;
+}
+
+.pvHead p {
+  margin: 0;
+  font-size: 0.82em;
+  color: var(--pv-faint);
+}
+
+/* ------------------------------------------------------------------ one entity's sheet */
+
+/*
+ * **S0.** One entity never shares a page with another: 0 pages carrying two entities across
+ * 36 inspected PDFs. Both spellings, because the two engines disagree about which they read.
+ */
+.pvSheet {
+  break-after: page;
+  page-break-after: always;
+}
+
+/*
+ * The explicit last sheet — trap 1 above. Without this the document ends on a forced break
+ * and a page holding only the appendices.
+ */
+.pvSheet--last {
+  break-after: auto;
+  page-break-after: auto;
+}
+
+.pvSheet > h2 {
+  margin: 0 0 2px;
+  font-size: 1.1em;
+}
+
+.pvScopeMeta {
+  margin: 0 0 8px;
+  font-size: 0.82em;
+  color: var(--pv-faint);
+}
+
+/* "Nothing here" and "nothing you asked for" are different sentences and look different. */
+.pvNothing {
+  margin: 0 0 10px;
+  padding: 7px 9px;
+  border: 1px solid var(--pv-rule-strong);
+  border-left-width: 3px;
+  font-size: 0.88em;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+/* ------------------------------------------------------------------ one bell schedule */
+
+/*
+ * A panel **flows**, and that is measured rather than assumed: Stage 0's documents paginated
+ * correctly with no break between panels, and a forced one costs a sheet of paper per bell
+ * schedule.
+ *
+ * So `.pvPanel--last` is a marker this stylesheet deliberately does **not** read. It is in the
+ * markup so that "one panel per page" — the first rung of the proposal's §7.6 fallback ladder —
+ * is a rule added here and nothing else:
+ *
+ *     .pvPanel      { break-after: page; page-break-after: always; }
+ *     .pvPanel--last { break-after: auto; page-break-after: auto; }
+ *
+ * with the exemption spelled as a class for the same reason the sheets' is: a sibling
+ * `<section>` of another class would satisfy `:last-of-type`. Nothing selects it today, and
+ * that is the point — a page break nobody measured a need for is a wasted sheet.
+ */
+.pvPanel {
+  margin-bottom: 11px;
+}
+
+.pvPanel > h3 {
+  margin: 0 0 3px;
+  font-size: 0.92em;
+  font-weight: 600;
+}
+
+/*
+ * A day group is pagination, never filtering. It flows: a group of five days over sixteen
+ * periods legitimately crosses a page boundary, and the repeating head is what makes that
+ * readable — so no `break-inside: avoid` here.
+ */
+.pvDayGroup {
+  margin-bottom: 9px;
+}
+
+.pvDayGroup > h4 {
+  margin: 0 0 3px;
+  font-size: 0.86em;
+  font-weight: 600;
+  color: var(--pv-faint);
+}
+
+/* ------------------------------------------------------------------ the grid */
+
+.pvGrid {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--pv-cell);
+}
+
+/* The caption names the entity and the panel, for a reader who cannot see the headings. */
+.pvGrid > caption {
+  caption-side: top;
+  text-align: left;
+  padding-bottom: 2px;
+  font-size: 0.9em;
+  color: var(--pv-faint);
+}
+
+/* **S0.** The repeating head. Short on purpose — the day row and nothing else (trap 2). */
+.pvGrid > thead {
+  display: table-header-group;
+}
+
+.pvGrid > tfoot {
+  display: table-footer-group;
+}
+
+/*
+ * **S0.** A row never splits. Blink keeps table rows whole whether or not this is declared —
+ * the spike's control page proved it — so on Windows this is redundant. It is kept because
+ * WebKit is unverified and this is the only declaration that could help there.
+ */
+.pvGrid tr {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.pvGrid th,
+.pvGrid td {
+  border: 0.75px solid var(--pv-rule);
+  padding: 2px 3px;
+  vertical-align: top;
+  text-align: left;
+  /*
+   * A long name wraps. It is never clipped, never ellipsised and never scaled away: hiding
+   * timetable content to make a page fit is the one thing a printed timetable must not do.
+   */
+  overflow-wrap: break-word;
+  word-break: break-word;
+  hyphens: auto;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.pvGrid thead th {
+  background: var(--pv-break);
+  text-align: center;
+  font-size: var(--pv-head);
+  border-bottom: 1.5px solid var(--pv-rule-strong);
+}
+
+.pvGrid th.pvPeriod {
+  width: 19mm;
+  font-size: var(--pv-secondary);
+  font-weight: 600;
+  white-space: normal;
+}
+
+.pvGrid thead th.pvPeriod {
+  text-align: left;
+}
+
+.pvGrid th.pvPeriod .pvTime {
+  display: block;
+  font-weight: 400;
+  color: var(--pv-faint);
+}
+
+.pvCell--empty {
+  background: var(--pv-paper);
+}
+
+/* A position the panel does not hold at all — a slot that was never materialised. */
+.pvCell--noSlot {
+  background: repeating-linear-gradient(
+    45deg,
+    var(--pv-paper),
+    var(--pv-paper) 3px,
+    var(--pv-break) 3px,
+    var(--pv-break) 6px
+  );
+  color: var(--pv-faint);
+  font-size: var(--pv-secondary);
+  text-align: center;
+}
+
+/* **S0.** A tint *and* a word, so a monochrome printer keeps the distinction. */
+.pvCell--nonTeaching {
+  background: var(--pv-break);
+  text-align: center;
+  color: var(--pv-faint);
+}
+
+.pvCell--lesson,
+.pvCell--shared {
+  background: var(--pv-paper);
+}
+
+.pvCell--conflict {
+  background: var(--pv-clash-fill);
+  outline: 1.5px solid var(--pv-clash-ink);
+  outline-offset: -1.5px;
+}
+
+.pvCell--brokenRun {
+  border-left: 3px double var(--pv-rule-strong);
+}
+
+/* ------------------------------------------------------------------ in-cell marks */
+
+/*
+ * The text half of every indicator. Bordered rather than tinted, so it survives a printer
+ * that drops backgrounds — which is the case the words are there for.
+ */
+.pvFlag {
+  display: inline-block;
+  padding: 0 3px;
+  margin-bottom: 1px;
+  border: 1px solid currentcolor;
+  border-radius: 2px;
+  font-size: var(--pv-secondary);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.pvCell--conflict .pvFlag {
+  color: var(--pv-clash-ink);
+}
+
+.pvBreak {
+  font-style: italic;
+}
+
+.pvLesson + .pvLesson {
+  margin-top: 2px;
+  padding-top: 2px;
+  border-top: 1px dashed var(--pv-rule-strong);
+}
+
+.pvCaption {
+  display: block;
+  font-weight: 600;
+}
+
+.pvLine {
+  display: block;
+  font-size: var(--pv-secondary);
+  color: var(--pv-faint);
+}
+
+.pvLine--part {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------------------ appendices */
+
+.pvAppendix {
+  margin-top: 11px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.pvAppendix > h3 {
+  margin: 0 0 3px;
+  font-size: 0.95em;
+  border-bottom: 1px solid var(--pv-rule-strong);
+}
+
+.pvAppendix > h4 {
+  margin: 5px 0 2px;
+  font-size: 0.88em;
+}
+
+.pvAppendix ul {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 0.86em;
+}
+
+.pvAppendix li {
+  margin-bottom: 1px;
+}
+
+.pvAppendixNote {
+  margin: 0 0 3px;
+  font-size: 0.86em;
+  color: var(--pv-faint);
+}
+
+/*
+ * The disclosures. Boxed, last, and never suppressible: a mandatory one is prefixed in the
+ * markup as well as styled, so losing this rule loses the emphasis and not the sentence.
+ */
+.pvDisclosures {
+  margin-top: 11px;
+  padding: 7px 9px;
+  border: 1.5px solid var(--pv-ink);
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.pvDisclosures > h3 {
+  margin: 0 0 3px;
+  font-size: 0.82em;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.pvDisclosures p {
+  margin: 0 0 2px;
+  font-size: 0.84em;
+}
+
+.pvDisclosures p:last-child {
+  margin-bottom: 0;
+}
+
+/* ------------------------------------------------------------------ per-scope modifiers */
+
+/*
+ * One stylesheet, modifiers per scope — not a stylesheet per view (§2.9 of the proposal).
+ * The differences are the ones the scopes actually have, and nothing more.
+ */
+
+/*
+ * A master grid holds several lessons in one cell as an ordinary state, so its cells carry
+ * more and its type comes down a little. It is one sheet, so no entity boundary applies.
+ */
+.pvRoot--master {
+  --pv-cell: 8pt;
+  --pv-secondary: 7pt;
+}
+
+.pvRoot--master .pvLesson + .pvLesson {
+  border-top-style: solid;
+}
+
+/*
+ * A room's grid is read for what is in the room, so the room line in each cell is noise —
+ * it is the same room in every cell. The component still renders it; this only de-emphasises
+ * it, because removing it would be the renderer deciding what a cell says.
+ */
+.pvRoot--room .pvLine--room {
+  color: var(--pv-rule-strong);
+}
+
+/*
+ * A student's grid is derived from the roster and from nothing else, so its caveat is the
+ * loudest thing on the sheet after the grid itself.
+ */
+.pvRoot--student .pvDisclosures {
+  border-width: 2px;
+}
+
+/* A section's and a teacher's grids are the standard scale, and say so by having no rule. */
+
+/* ------------------------------------------------------------------ the print rules */
+
+@media print {
+  /*
+   * **S0-adjacent, and measured rather than assumed — including the part that turned out not to
+   * matter.** `styles.css` sets `body { overflow: hidden }`, correct for a desktop shell that
+   * should not rubber-band. An `overflow` other than `visible` establishes a scroll container,
+   * and an engine has no obvious reason to paginate the inside of one, so the expected hazard
+   * was a long document printing as a single clipped page.
+   *
+   * **It does not happen on Blink.** The production page was rendered with the whole of
+   * `styles.css` loaded, with and without this rule, and `long-day` and `ten-day-cycle` each
+   * came out at **2 pages either way**. So this is belt-and-braces exactly as the
+   * `break-inside: avoid` declarations are: redundant on Windows, and the only thing that could
+   * help on WebKit, which is unverified. Removing it would be removing a rule nothing has shown
+   * to be unnecessary on the untested engine.
+   *
+   * The `user-select` release beside it is a plain convenience, so a reader can quote from the
+   * page.
+   */
+  body.pvPrintMode {
+    overflow: visible;
+    height: auto;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  .pvRoot {
+    position: static;
+    overflow: visible;
+    background: var(--pv-paper);
+    /*
+     * A break tint and a clash tint are information, and an engine drops backgrounds by
+     * default. The words beside them are what keeps the page correct when this is refused.
+     */
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .pvBar,
+  .pvFailure {
+    display: none;
+  }
+
+  .pvPaper {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  /*
+   * The last block of the document must not force a break, or the page count gains a sheet
+   * holding nothing. The component marks the last sheet; this is the same statement for the
+   * paper itself.
+   */
+  .pvPaper > :last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+}

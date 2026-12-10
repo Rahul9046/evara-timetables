@@ -990,28 +990,72 @@ wanting a project column would have been a signal the design went wrong.
 
 ---
 
-## Phase 10 — Output · Stages 1–2 ✅ complete · Stages 0, 3–4 open
+## Phase 10 — Output · Stages 0–2 ✅ complete · Stage 3 code complete, **native acceptance open** · Stage 4 open
 
 - Print-oriented HTML + a print stylesheet per view; print and "Save as PDF" through the
   webview's print pipeline. A Rust vector-PDF renderer is a later refinement, not an M1
-  requirement — see [OPEN-DECISIONS.md](OPEN-DECISIONS.md) D10. **Stage 3.**
+  requirement — see [OPEN-DECISIONS.md](OPEN-DECISIONS.md) D10. **Stage 3 — the code exists
+  and is tested; printing has not been observed on either platform.**
 - CSV export per view. ✅ **Stage 2** — and a formatted `.xlsx` beside it, which the proposal
   added.
 - A renderer trait so additional formats drop in without touching the projections. **Declared
   in Stage 1** as `evara_report::output::DocumentRenderer`; ✅ **its two implementations shipped
   in Stage 2**, which is what `lib.rs` asked for before a trait was allowed to exist.
 
-**Closes M1-19** — and M1-19 is **not** closed yet. Stage 2 delivers the export half; the
-printing half is Stages 0 and 3, and nothing about native printing has been run.
+**Closes M1-19** — and M1-19 is **not** closed yet. Stage 2 delivers the export half. Stage 3
+builds the printing half and measures its layout at the engine level, but **nothing about
+native printing has been run**: no dialogue has been opened on either platform, so the half of
+M1-19 that says *"a timetable prints"* is unobserved. Phase 10 and M1-19 both stay open, and so
+does [OPEN-DECISIONS.md](OPEN-DECISIONS.md) D10.
 
 Architecture: [M11-TIMETABLE-OUTPUT-PROPOSAL.md](M11-TIMETABLE-OUTPUT-PROPOSAL.md) —
 **approved**, A1 to A12, with the sequencing qualification recorded in its §20. It adds
 formatted `.xlsx` output and bulk exports to the three lines above, and it corrects two of them:
 the print stylesheet is **one** with per-scope modifiers rather than one per view, and the
 renderer trait covers the two formats Evara renders itself rather than all three. Its §7 is the
-one part worth reading before Stage 3 starts — `window.print()` is **denied on macOS** in this
-repository today, because Tauri reroutes it to a command `core:default` does not permit, and
+one part worth reading about printing: §7.0 separates **engine-level** evidence from **native
+runtime** evidence, §7.7 carries the Windows engine measurements, and §15.5 carries M-1 … M-9
+per platform. `window.print()` **was** denied on macOS in this repository — Tauri reroutes it to
+a command `core:default` does not permit — and Stage 3 added the one permission line that fixes
+it. That the line resolves is proven by the macOS CI build; that a panel appears is **not**, and
 **nothing about native printing has been verified by running it.**
+
+### Stage 0 — Print feasibility spike ✅
+
+Eight real `OutputDocument`s, one renderer, **76 PDFs** through headless Edge at the same
+product version the WebView2 runtime reports. It settled §7.3's two assumptions on Blink,
+produced one decisive negative — a ten-day cycle as one table is 26.3 mm a column and 5.63 pt —
+and found two traps Stage 3 would otherwise have walked into: `:last-of-type` does not mean *the
+last sheet*, and Blink stops repeating a `thead` taller than a quarter of the page. No
+production code; its findings are written into
+[M11-TIMETABLE-OUTPUT-PROPOSAL.md](M11-TIMETABLE-OUTPUT-PROPOSAL.md) §7.3 and §7.7, and
+`spike/m11-stage0-native-print` is kept unmerged as its evidence.
+
+### Stage 3 — Print and PDF · code ✅ · native acceptance ⏸
+
+- `app/print/` — `PrintView.tsx` (the toolbar, the readiness gate and **the one
+  `window.print()` in Evara**), `PrintDocument.tsx`, `layout.ts`, and **one** `print.css` with
+  per-scope modifiers.
+- `core:webview:allow-print`, held by `capabilities.test.ts`, which also pins the
+  `core:webview:*` surface to that single entry.
+- **A long day axis is paginated into tables of at most five days**, balanced, each labelled
+  *"Days 1–5 of 10"* — in the view, over a document composed once across the whole cycle, so no
+  `daysOmitted` disclosure can come from pagination. 10 → 5+5, 7 → 4+3, 6 → 3+3. At A4
+  landscape that is **50.33 mm** a column and **7.5 pt** smallest type, against 26.3 mm and
+  5.63 pt as one table.
+- **No change to `OutputDocument`** — not one field. The proposal's R-11 is closed.
+- **163 frontend tests**, including conservation of every occupied position and every occurrence
+  over 13 scenarios, and 52 production PDFs measured at the engine level.
+- **The view claims no outcome.** There is no completion signal to claim one from: on macOS
+  `wry` returns `Ok(())` when the AppKit selector is absent and discards the panel's delegate;
+  on Windows the call returns before the dialogue opens. A rejection **is** observable and is
+  reported.
+
+Stage 3 ships **no** Download dialogue, no bulk-download workflow and **no entry point** — the
+`Print…` button on the timetable screen is Stage 4's. So the view is complete and unreachable in
+the running application, which is why M-1 … M-6 need
+[M11-TIMETABLE-OUTPUT-PROPOSAL.md](M11-TIMETABLE-OUTPUT-PROPOSAL.md) §7.9 — the minimum native
+check, and how to reach the view before Stage 4 — rather than a click.
 
 ### Stage 1 — Output foundation ✅
 
