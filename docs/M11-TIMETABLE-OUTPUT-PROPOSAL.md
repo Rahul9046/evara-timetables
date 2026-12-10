@@ -2066,6 +2066,11 @@ it; the baseline is the same test binary doing nothing, and is subtracted.
 - **Windows only.** Reading the equivalent on macOS CI needs a job that runs the ignored cases
   and watches the process. M11 did not add one, and §11's rule against a benchmarking subsystem
   is why the measurement is a driver script and six ignored tests rather than a CI target.
+- **The large figures reproduce; the baseline does not, quite.** A second run of three cases
+  gave 845.4 MB, 29.3 MB and a baseline of **3.4 MB against 5.1** — within 0.1% on the large
+  cases, and the baseline moves because a 170 ms process is sampled a handful of times and the
+  poll catches a different moment of start-up. The *above baseline* column therefore carries
+  about ±2 MB of slack: immaterial at 840 MB, a tenth of the figure at 24.6 MB.
 - **The output column is bytes ÷ 10⁶, and §14.3's size column is not.** The long-form student
   workbook is **8 492 268 bytes**: 8.5 MB here and 8.3 MB in §14.3, which read a figure already
   printed in KB and divided by 10³. Same file, two conventions, **not** two measurements. Stated

@@ -292,7 +292,10 @@ Three things this does and does not say:
   500-section, 2 000-occurrence school — is the bound on what the inputs contribute. The rest of
   each student row is the roster, the 3 000-sheet document and the renderer's own buffers.
 - **A working set is an upper bound on live bytes**, not a measure of them: pages the allocator
-  has not returned to the operating system are still resident.
+  has not returned to the operating system are still resident. And the **baseline** moves by
+  about 2 MB between runs — a 170 ms process is sampled only a handful of times — so the *above
+  baseline* column is exact to roughly ±2 MB, which is a tenth of the 24.6 MB row and nothing at
+  all of the 840 MB one. The large figures reproduce within 0.1%.
 
 - **8.5 MB here and 8.3 MB in the table above are the same file.** 8 492 268 bytes, under two
   conventions: this table divides bytes by 10⁶, and §14.3's column was read off a figure already
