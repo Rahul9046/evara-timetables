@@ -719,32 +719,85 @@ fn a_write_with_no_format_is_refused_rather_than_guessed_at() {
 // evaluation's — is left alone and therefore still has to match, which is what stops step 2
 // from being a comparison of two files with their metadata erased.
 
-/// The `evara` binary `cargo` built for this profile.
+/// The name `cargo` gives the CLI's `[[bin]]` on this platform.
+fn cli_file_name() -> String {
+    format!("evara{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// The `evara` binary `cargo` built, found by **searching** rather than by counting levels.
 ///
-/// From this test binary's own path: `target/<profile>/deps/<name>-<hash>` has
-/// `target/<profile>` two levels up, which is where `cargo` puts a member's `[[bin]]`.
-fn cli_binary() -> std::path::PathBuf {
-    let here = std::env::current_exe().expect("a test binary has a path");
-    let profile = here
-        .parent()
-        .and_then(std::path::Path::parent)
-        .expect("target/<profile>/deps/<test>");
-    profile.join(format!("evara{}", std::env::consts::EXE_SUFFIX))
+/// # Why this is a search, which is not over-engineering
+///
+/// `cargo` puts a member's `[[bin]]` in the artifact directory — `target/<profile>/evara` — and
+/// puts *this* test binary somewhere that **depends on the toolchain**:
+///
+/// | `cargo` | this test binary |
+/// | --- | --- |
+/// | 1.99 | `target/<profile>/deps/<name>-<hash>` |
+/// | 1.100 | `target/<profile>/build/<pkg>/<hash>/out/<name>-<hash>` |
+///
+/// 1.100 moved intermediate artifacts under their own build directory and left the uplifted
+/// binaries where they were. So *"two levels up from `current_exe()`"* is `target/<profile>` on
+/// one toolchain and four directories too deep on the other — which is exactly what happened:
+/// green locally on 1.99, three failures on CI's 1.100, with the test's own message naming the
+/// path it had guessed. That is the argument for failing rather than skipping, paid off on its
+/// first run.
+///
+/// Walking the ancestors answers both layouts and any third one, because the question being
+/// asked is *"which directory above me holds the binary?"* rather than *"how is the target
+/// directory laid out this month?"*. The first match wins; every candidate is reported on
+/// failure, so a future layout change is one log line to diagnose rather than a guess.
+///
+/// Three things the search gets without reading an environment variable, because it starts
+/// from a path that is already inside all of them: the **target directory**, including a
+/// `CARGO_TARGET_DIR` pointing somewhere else entirely; the **profile**, so a `--release` run
+/// finds the release binary and not a stale debug one; and any future profile name. Parsing
+/// those out of the environment would add a second opinion about where the binary is, and the
+/// second opinion is the one that goes wrong. The platform's **executable suffix** is the one
+/// thing that must be named, and `std::env::consts::EXE_SUFFIX` is it.
+///
+/// `.github/workflows/ci.yml` also builds `evara-cli` before the test step. That is belt and
+/// braces on purpose: the search is what makes the test correct, and the explicit step is what
+/// makes the prerequisite visible to whoever next edits the workflow.
+fn cli_binary() -> Result<std::path::PathBuf, String> {
+    let here =
+        std::env::current_exe().map_err(|error| format!("no path for this test: {error}"))?;
+    let name = cli_file_name();
+    let mut looked = Vec::new();
+    for ancestor in here.ancestors().skip(1) {
+        let candidate = ancestor.join(&name);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+        looked.push(candidate.display().to_string());
+        // The artifact directory is inside `target`, so there is nothing above it to find and
+        // anything matching further up would not be the binary this build produced.
+        if ancestor
+            .file_name()
+            .is_some_and(|component| component == "target")
+        {
+            break;
+        }
+    }
+    Err(looked.join("\n  "))
 }
 
 /// Runs `evara report` with the given arguments, returning its exit code and its output.
 ///
 /// A missing binary **fails** rather than skipping: a skipped equivalence test reads as a
-/// green one, and T-41 is precisely the claim that would then be unsupported. The message says
-/// what to run, because the binary is absent only when this package's tests were run alone.
+/// green one, and T-41 is precisely the claim that would then be unsupported. The message lists
+/// every directory searched, because the binary is absent only when this package's tests were
+/// run alone — and because the one time this failed, the message is what diagnosed it.
 fn run_cli(args: &[&str]) -> (i32, String) {
-    let exe = cli_binary();
-    assert!(
-        exe.is_file(),
-        "T-41 needs the CLI binary at {}. `cargo test --workspace` builds it; running this \
-         package's tests alone does not. Build it with `cargo build -p evara-cli`.",
-        exe.display()
-    );
+    let exe = match cli_binary() {
+        Ok(found) => found,
+        Err(looked) => panic!(
+            "T-41 needs the `{}` binary and found none above this test. `cargo test --workspace` \
+             builds it; running this package's tests alone does not — `cargo build -p evara-cli` \
+             does. Searched:\n  {looked}",
+            cli_file_name()
+        ),
+    };
     let output = std::process::Command::new(&exe)
         .arg("report")
         .args(args)
@@ -854,6 +907,35 @@ fn cli_args<'a>(
         None => args.push("--all"),
     }
     args
+}
+
+#[test]
+fn t41_runs_the_real_cli_and_not_a_test_harness_that_happens_to_be_nearby() {
+    // The search in `cli_binary` looks for a file named exactly `evara{EXE_SUFFIX}`, and under
+    // cargo 1.100's layout there **is** another executable with a similar name — the CLI's own
+    // test harness, at `target/<profile>/build/evara-cli/<hash>/out/evara-<hash>`. It is not
+    // in this test binary's ancestry and it does not match the name, so neither is a
+    // coincidence worth relying on: this asserts that what was found answers as the CLI.
+    //
+    // `report` with no arguments prints its usage and exits 0 — the one invocation that reads
+    // nothing, writes nothing and touches no project.
+    let exe = cli_binary().unwrap_or_else(|looked| panic!("no CLI binary. Searched:\n  {looked}"));
+    assert_eq!(
+        exe.file_name().and_then(|name| name.to_str()),
+        Some(cli_file_name().as_str()),
+        "the located file is the uplifted binary, not a harness with a hashed name"
+    );
+
+    let (code, said) = run_cli(&["--help"]);
+    assert_eq!(code, 0, "`evara report --help` exits 0: {said}");
+    assert!(
+        said.contains("Write a stored timetable out as a spreadsheet"),
+        "the located executable answers as `evara report`, not as something else: {said}"
+    );
+    // And it is the headless reporter, with the four exit codes the record documents.
+    assert!(said.contains("--timetable"), "{said}");
+    assert!(said.contains("Exit codes:"), "{said}");
+    println!("T-41 CLI under test: {}", exe.display());
 }
 
 #[test]

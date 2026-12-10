@@ -93,6 +93,16 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      # T-41 compares the **real** `evara` binary against the desktop command body, so the
+      # binary has to exist before the test runs. `cargo test --workspace` does build it, and
+      # the test finds it by searching its own ancestors rather than assuming a layout -- but
+      # the prerequisite is left implicit by both of those, and an implicit prerequisite is how
+      # three tests came to fail on a toolchain whose target layout had moved. One cheap step
+      # says it out loud; on a warm build it is seconds, because the next step compiles the
+      # same crate anyway.
+      - name: Build the CLI that T-41 compares against
+        run: cargo build -p evara-cli --locked
+
       - name: Rust tests
         run: cargo test --workspace --all-features
 
