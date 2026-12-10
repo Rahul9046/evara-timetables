@@ -745,8 +745,26 @@ fn cli_file_name() -> String {
 ///
 /// Walking the ancestors answers both layouts and any third one, because the question being
 /// asked is *"which directory above me holds the binary?"* rather than *"how is the target
-/// directory laid out this month?"*. The first match wins; every candidate is reported on
-/// failure, so a future layout change is one log line to diagnose rather than a guess.
+/// directory laid out this month?"*. Every candidate is reported on failure, so a future layout
+/// change is one log line to diagnose rather than a guess.
+///
+/// # Why the **highest** match wins and not the first
+///
+/// Because the first can be stale, and was. On 1.99 `cargo` writes the binary into
+/// `target/<profile>/deps/` and **uplifts** a copy to `target/<profile>/`, normally the same
+/// build. 1.100 does not use `deps/` at all — so a target directory both toolchains have
+/// touched holds a current `target/debug/evara` beside a `deps/evara` left from whenever 1.99
+/// last ran. Measured here while verifying the layout fix: the uplifted binary 9 543 168 bytes
+/// at 21:19, the `deps` copy 9 572 352 bytes at 11:54, different digests. Taking the first
+/// match while climbing picks the **older** one — and a T-41 that compares today's command
+/// against yesterday's CLI is worse than one that fails, because it claims an equivalence it
+/// did not test.
+///
+/// So every match is collected and the one closest to the target root wins:
+/// `target/<profile>/evara` is above `target/<profile>/deps/evara`, and it is the artifact
+/// `cargo build` promises. The climb stops at the target root, recognised by `CACHEDIR.TAG` —
+/// which `cargo` writes there — or by the directory being named `target`, so nothing outside
+/// the build tree can ever be a candidate.
 ///
 /// Three things the search gets without reading an environment variable, because it starts
 /// from a path that is already inside all of them: the **target directory**, including a
@@ -764,22 +782,27 @@ fn cli_binary() -> Result<std::path::PathBuf, String> {
         std::env::current_exe().map_err(|error| format!("no path for this test: {error}"))?;
     let name = cli_file_name();
     let mut looked = Vec::new();
+    let mut found: Option<std::path::PathBuf> = None;
     for ancestor in here.ancestors().skip(1) {
         let candidate = ancestor.join(&name);
         if candidate.is_file() {
-            return Ok(candidate);
+            // Overwritten rather than returned: each iteration is a *higher* directory, and
+            // the uplifted artifact sits above any intermediate copy of it.
+            found = Some(candidate);
+        } else {
+            looked.push(candidate.display().to_string());
         }
-        looked.push(candidate.display().to_string());
-        // The artifact directory is inside `target`, so there is nothing above it to find and
-        // anything matching further up would not be the binary this build produced.
-        if ancestor
-            .file_name()
-            .is_some_and(|component| component == "target")
-        {
+        // The target root. Nothing above it belongs to this build, so the climb ends here
+        // whether or not anything was found.
+        let is_target_root = ancestor.join("CACHEDIR.TAG").is_file()
+            || ancestor
+                .file_name()
+                .is_some_and(|component| component == "target");
+        if is_target_root {
             break;
         }
     }
-    Err(looked.join("\n  "))
+    found.ok_or_else(|| looked.join("\n  "))
 }
 
 /// Runs `evara report` with the given arguments, returning its exit code and its output.
@@ -924,6 +947,17 @@ fn t41_runs_the_real_cli_and_not_a_test_harness_that_happens_to_be_nearby() {
         exe.file_name().and_then(|name| name.to_str()),
         Some(cli_file_name().as_str()),
         "the located file is the uplifted binary, not a harness with a hashed name"
+    );
+
+    // And it is the **uplifted** artifact rather than an intermediate copy of an older build:
+    // `deps/` holds one on cargo 1.99, 1.100 does not use `deps/` at all, and a target
+    // directory both have touched holds a stale one. See `cli_binary`.
+    assert!(
+        !exe.components().any(|component| {
+            matches!(component, std::path::Component::Normal(name) if name == "deps")
+        }),
+        "the located binary is the uplifted artifact, not the copy in deps/: {}",
+        exe.display()
     );
 
     let (code, said) = run_cli(&["--help"]);
