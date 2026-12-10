@@ -28,8 +28,16 @@ where that distinction decides the plan.
 | **ASSUMPTION** | believed, with a reason, and **not** yet proven — each one has a named way to settle it |
 
 Where a figure is quoted it is either a measurement already in the record (with its source) or
-marked as a target to be measured. No new measurement is claimed in this document, because no
-code was written for it.
+marked as a target to be measured. That sentence was written before any stage ran; **Stages 1,
+2, 3 and the Stage 0 spike have since added measurements of their own**, each with its method
+named where it is quoted.
+
+Two further distinctions were added as the stages ran, and both are load-bearing:
+
+| | Means |
+| --- | --- |
+| **engine level** | measured by rendering the real markup and stylesheet through the print engine and reading the output back. Evidence about layout. §7.0 |
+| **native runtime** | observed in a real application window with a real print dialogue. Evidence about the platform. **Nothing in this repository has it** |
 
 ---
 
@@ -64,6 +72,12 @@ Seven findings shape the plan, and three of them change it materially.
    it routes to a real `NSPrintOperation` panel in `wry`. This is **VERIFIED from the vendored
    source of the exact versions this repository pins**, and it is the single most useful thing
    this inspection found. (§7)
+
+   **Stage 3 added the line**, and it is held by `capabilities.test.ts`. What it bought is
+   still **unobserved**: that the panel appears is M-1, that removing the line makes Print do
+   nothing is M-2, and neither has been run. The permission does **resolve** on macOS — an
+   unresolvable one fails `tauri_build`, and CI builds `evara-desktop` on `macos-latest` — and
+   resolving is not appearing. (§7.0, §15.5)
 
 4. **Bulk student output is quadratic today, and that is a real blocker rather than a
    performance note.** `projection::in_scope` answers *"is this student in this lesson?"* with a
@@ -828,6 +842,32 @@ This is the section the brief asks to be most careful in, so every claim below c
 provenance. The versions referred to are the ones this repository pins: `tauri 2.12.1`,
 `wry 0.57.0`, `tao 0.37.1` (`Cargo.lock`).
 
+> **Status after Stage 0 and Stage 3.** The two **ASSUMPTION**s this section carried are
+> **measured on the Windows engine** and **still open on WebKit**. §7.7 is what was measured
+> and §7.8 is what Stage 3 built. Nothing below may be read as saying native printing is
+> verified: §15.5's M-1 … M-6 have **not** been run on either platform, and the distinction
+> that matters is in §7.7's first paragraph.
+
+### 7.0 Two kinds of verification, and why they are not interchangeable
+
+Everything in §7.7 is **engine-level**: the production markup, the production `print.css` and
+the production `@page` rule, rendered by headless Edge/Chromium at the same product version
+the WebView2 runtime reports, with the PDFs read back. That is evidence about **Blink's print
+layout**, and it is the strongest evidence obtainable without a person at a keyboard.
+
+It is **not** evidence about **native runtime** behaviour, which is a different set of
+questions and needs a real window:
+
+| | Answers | Status |
+| --- | --- | --- |
+| **engine-level** | does `@page size` take effect; does a `thead` repeat; does a row split; does one entity share a page; how wide is a column; how small is the type | **measured on Windows** (§7.7). **Not measured on macOS** — WebKit |
+| **native runtime** | does pressing Print open a dialogue; *which* dialogue; is Microsoft Print to PDF / Save as PDF reachable from it; does the dialogue's own paper setting override `@page`; is the resulting paper readable | **not performed on either platform** (§15.5) |
+
+A green CI run on `macos-latest` proves the capability **resolves** — an unresolvable
+permission is a `tauri_build` failure — and proves nothing about a panel appearing. Nothing in
+CI drives a Tauri window; M10 Stage 5's limitation 1 is unchanged, and M11 narrows it by no
+implication.
+
 ### 7.1 Windows / WebView2 — **VERIFIED**
 
 `wry-0.57.0/src/webview2/mod.rs:1796-1802`:
@@ -850,8 +890,21 @@ WebView2's own documentation notes that `ShowPrintUI` behaves as the dialogs ope
 `window.print()` do. The preview is the Edge print preview, which carries a destination list
 including PDF.
 
-**ASSUMPTION remaining:** that the preview's PDF destination, our `@page` rules and our repeated
-`<thead>` combine into the page a school expects. Settled only by §7.5's spike.
+**ASSUMPTION — answered at the engine level, in the affirmative.** That our `@page` rules and
+our repeated `<thead>` combine into the page a school expects is now **measured**: §7.7. What
+remains unanswered is the half of the sentence about the *preview*: which dialogue appears and
+whether its own PDF destination and paper setting behave as expected. That is M-1, M-3 and
+M-4's Windows half, it is five minutes of clicking, and it has not been done.
+
+**Stage 0 sharpened this section in one way worth carrying.** On Windows `window.print()` from
+the page is a native WebView2 call: it does not reach the IPC layer, it is not a command, and
+it needs **no capability at all**. The capability §7.4 adds is a macOS requirement that Windows
+carries along. Also not inherited from any default: `wry` passes
+`--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection` to the WebView2 environment
+(`webview2/mod.rs:300-303`) and Evara passes no `additional_browser_args` of its own.
+`msPdfOOUI` is Edge's out-of-process PDF **viewer** UI rather than its print subsystem, and
+*Microsoft Print to PDF* is an operating-system printer driver reached through the print
+dialogue — but that reasoning is **not a measurement**, and which dialogue appears is M-1.
 
 ### 7.2 macOS / WKWebView — **VERIFIED, and currently broken in this repository**
 
@@ -915,18 +968,31 @@ all (`tauri-2.12.1/src/webview/mod.rs:1626`). It uses `NSPrintInfo::sharedPrintI
 callback — the operation is modal and detached. Consequences: page setup must come from CSS
 `@page`, and the application cannot report that a print succeeded, was cancelled or failed.
 
-### 7.3 The two risks CSS has to carry
+### 7.3 The two risks CSS has to carry — **answered on Blink, open on WebKit**
 
 Because page setup must be CSS on macOS, the `@page` rules do the work on both platforms rather
-than one. Two **ASSUMPTION**s follow, and both are things a spike settles rather than an argument.
+than one. Two **ASSUMPTION**s followed. Both are now measured on one of the two engines:
 
-| Assumption | Why it matters | How it is settled |
+| Assumption | Why it matters | Status |
 | --- | --- | --- |
-| `@page { size: A4 landscape; margin: … }` is honoured by WebKit in a WKWebView print operation | if it is not, orientation becomes the user's problem in the panel on macOS while working on Windows — an inconsistency the brief asks us not to assume away | §7.5 spike, both platforms, A4 and Letter, both orientations |
-| `thead` repeats on every page and a `tr` does not split mid-row in both engines | a timetable broken across a page boundary with no day header is unusable, and this is exactly what D10 flagged | same spike, with a cycle long enough to force three pages |
+| `@page { size: A4 landscape; margin: … }` is honoured in a print operation | if it is not, orientation becomes the user's problem in the panel on macOS while working on Windows — an inconsistency the brief asks us not to assume away | **Blink: HONOURED.** 76 PDFs in Stage 0 and a further **52 against the production view** in Stage 3, every page at exactly the paper and orientation the CSS named, read back from `/MediaBox`; 0 mixed-size documents. **WebKit: NOT VERIFIED** — this is R-1 |
+| `thead` repeats on every page and a `tr` does not split mid-row | a timetable broken across a page boundary with no day header is unusable, and this is exactly what D10 flagged | **Blink: HONOURED.** 82 of 82 multi-page panels in Stage 0 carried the full day header on every page holding one of their rows, and 0 rows were drawn on two pages; reproduced against the production markup in Stage 3 (§7.7). **WebKit: NOT VERIFIED** — this is R-2 |
 
-Chromium's print layout repeats `thead` and honours `@page size`; WebKit's `@page size` support
-has historically been narrower. Neither statement is tested here, so neither is a finding.
+Two Blink behaviours the implementation had to be built around, both from Stage 0's probes:
+
+1. **Blink keeps table rows whole whether or not it is asked.** The identical page with
+   `break-inside: avoid` removed paginated identically. So the declaration is belt-and-braces
+   on Windows, and **WebKit is where it may earn its place**. It is kept, in both spellings.
+2. **Blink stops repeating a `thead` taller than about a quarter of the page.** A 50 mm header
+   (18% of A4 portrait's printable height) repeated; a 160 mm one (58%) did not. So the
+   repeating head is the **day row only** — the document's heading lives above the table, never
+   inside it. A head carrying the title would silently stop appearing on page 2.
+
+**And one measured negative, which changed the design.** A ten-day custom cycle laid out as one
+table on landscape A4 measured **26.3 mm** a column with secondary lines at **5.63 pt**. That is
+below any size a teacher can read off a sheet carried around all week. §7.7's grouping is the
+answer and it is a layout change rather than a model change — the first rung of §7.6's ladder,
+applied to the column axis.
 
 ### 7.4 Recommendation
 
@@ -957,19 +1023,109 @@ answers five questions and writes them into this document before Stage 1 starts:
 5. Does a 10-day custom cycle fit a landscape A4 page at a legible size, and if not, does
    per-panel or per-day pagination read acceptably?
 
-**This is manual, on both platforms, and cannot be automated** — §15.5 keeps it in the manual
-column and §19 carries the risk if it is deferred.
+**Corrected by the spike that ran.** This section claimed the five questions were manual and
+could not be automated. **Four of the five were automated on Windows**, and two of those
+produced findings a manual pass would probably have missed: question 5's negative answer (the
+26.3 mm column and the 5.63 pt type, §7.3) and the `thead` height limit (§7.3's second
+behaviour). What is genuinely manual is the part that needs a **native dialogue** — question 1
+in full, and the dialogue halves of questions 2 and 3. §7.0 is the distinction; §15.5 keeps
+those in the manual column and §19 carries the risk.
 
 ### 7.6 If the spike fails
 
-Compared honestly, smallest first.
+Compared honestly, smallest first. **Verdicts updated after Stage 0 and Stage 3.**
 
 | Option | Cost | Licence | Verdict |
 | --- | --- | --- | --- |
-| **Narrow the promise.** Print what a browser does paginate well: one panel per page, day headers repeated per panel rather than per page | none; a layout change | — | **First response.** Most of D10's risk is about *one long table*, and a timetable does not have to be one |
-| **Open the print HTML in the user's browser** via `tauri-plugin-opener`, where Ctrl/Cmd+P and Save as PDF are the platform's own | one official plugin (Apache-2.0 OR MIT), a temporary file to clean up, and a second place output can come from | permissive | **Second.** Honest and offline, but it is a second output mechanism and the brief warns against those |
+| **Narrow the promise.** Print what a browser does paginate well: one panel per page, day headers repeated per panel rather than per page | none; a layout change | — | **Adopted, in part.** One entity per page works and is measured (§7.7). What the measurement **added** is that a long day axis also needs **five days per table** — the same rung applied to the column axis instead of the row axis (§7.7, §7.8) |
+| **Open the print HTML in the user's browser** via `tauri-plugin-opener`, where Ctrl/Cmd+P and Save as PDF are the platform's own | one official plugin (Apache-2.0 OR MIT), a temporary file to clean up, and a second place output can come from | permissive | **Not taken, and deliberately not taken merely because macOS is untested.** It stays the response if macOS actually fails M-4 or M-5. Introducing it on suspicion would be a second output mechanism bought with no evidence |
 | **Rust vector PDF** (`printpdf`, MIT) | a real renderer: layout, pagination, font embedding, metrics. Weeks, and a font licence question | MIT, but transitive font/PDF crates are where `OPEN-DECISIONS.md` R7 says GPL risk lives | **Not M11.** D10's later refinement, and the trait in §5.5 is where it lands |
 | `PrintToPdf` via WebView2's host API | Windows only, and reaching `ICoreWebView2_7` from Tauri needs `unsafe` | — | **Refused.** `unsafe_code` is forbidden workspace-wide, and a Windows-only path is half a feature |
+
+### 7.7 What was measured — Windows engine level
+
+**Stage 0** (`docs/prompt-runs/M11-STAGE0-PRINT-FEASIBILITY-REPORT.md`) rendered eight real
+`OutputDocument`s into **76 PDFs** through headless Edge **158.0.4370.61**, the same product
+version the *Microsoft Edge WebView2 Runtime* reports on the measuring machine — which is what
+makes those numbers evidence about Evara's own window rather than about a browser, because on
+Windows the print path *is* `window.print()` in WebView2.
+
+**Stage 3** repeated a subset against the **production** `PrintView` markup, the **production**
+`print.css` and the **production** `@page` rule: **13 scenarios × 4 page setups = 52 PDFs**.
+
+| What | Result |
+| --- | --- |
+| documents produced | **52 of 52**, 0 errors |
+| paper and orientation | **correct in all 52**, read back from `/MediaBox`; **0** documents with mixed page sizes |
+| repeated day header across a page boundary | **REPEATED.** A one-panel, five-day, sixteen-period table crossing a page carried the day-header row on **both** pages — so the header on page 2 can only be a repeat |
+| period rows drawn on two pages | **0**, at A4 landscape and Letter landscape |
+| pages carrying two entities | **0.** A four-teacher document is **4 pages at all four page setups** |
+| day columns per table, 10-day cycle | **5**, never 10 — the grouping takes effect in the engine |
+| day-column pitch, 10-day cycle | **50.33 mm** A4 landscape · **46.84 mm** Letter landscape · **32.98 mm** A4 portrait · **34.14 mm** Letter portrait |
+| smallest type on the page | **7.5 pt** (**7.0 pt** under the master-grid modifier); day headers **8.5 pt** |
+| monochrome cues as words | `Clash ×2`, `Broken run`, `3 together`, `Run does not fit` and each break's own name all present as text |
+| every day of a 10-day cycle represented | days 1 … 10 all present, both range labels present, **no** *"not asked for"* sentence anywhere |
+
+**Against the measured negative:** the ten-day cycle on landscape A4 goes from Stage 0's
+**26.3 mm / 5.63 pt** as one table to **50.33 mm / 7.5 pt** as two — a 91% wider column and
+33% larger smallest type, for one extra sheet of paper. It is also better than Stage 0's own
+chunked measurement of 52.1 mm / **7.13 pt**, because production declares its type scale in
+points rather than pixels and drops the spike's `wide-cycle` shrink entirely.
+
+**7.5 pt is an improvement and not a demonstration of comfortable reading.** Whether a teacher
+can read it off paper is M-6 and is a person looking at a printed sheet.
+
+**macOS: none of the above.** No figure in this section is a WebKit figure.
+
+### 7.8 What Stage 3 built
+
+| Piece | Where | Note |
+| --- | --- | --- |
+| the print view | `apps/desktop/src/app/print/PrintView.tsx` | the toolbar, the readiness gate, and **the one `window.print()` call site in Evara** |
+| the document | `apps/desktop/src/app/print/PrintDocument.tsx` | `OutputDocument` → markup. Reads `cell.rows`, `cell.kind`, `lesson.lines`, `isImpossible` and `disclosures[].message`; composes none of them |
+| the four page decisions | `apps/desktop/src/app/print/layout.ts` | the `@page` rule, the day grouping, a cell's class and word, and the position lookup. Nothing else is decided anywhere in the print path |
+| one stylesheet, per-scope modifiers | `apps/desktop/src/app/print/print.css` | `.pvRoot--master`, `--room`, `--student`; teacher and section are the standard scale and say so by having no rule |
+| the capability | `apps/desktop/src-tauri/capabilities/default.json` | `core:webview:allow-print`, with its reason in the file's own description and held by `capabilities.test.ts` |
+
+Five implementation decisions, each with the measurement behind it:
+
+1. **The `@page` rule carries literal keywords.** `@page { size: A4 landscape; margin: 12mm
+   10mm 14mm 10mm; }`, written into a `<style>` element from `options.page`. Stage 0 drove it
+   from `var(--page-size)` on `:root` and Blink honoured that in all 76 PDFs, so the
+   custom-property form **is** evidenced — on Blink. Production does not spend that guarantee:
+   substituting a custom property inside an `@page` descriptor is narrower than a keyword, and
+   a page that came out Letter portrait because a descriptor failed to substitute would be a
+   wrong document rather than a visibly broken one.
+2. **The repeating `thead` is one row**, carrying the day axis and nothing else. §7.3's second
+   behaviour is why, and a test asserts the head holds no document heading.
+3. **The last sheet carries an explicit class.** `.pvSheet:last-of-type` was the obvious
+   spelling and it is **wrong**: the appendices and the disclosures are `<section>` elements
+   too, so it matched **no** sheet and every document ended with a forced break and a page
+   holding only the appendices — Stage 0 measured page counts of 2 where 1 was right and 5
+   where 4 was right. A test asserts exactly one `.pvSheet--last` and that no sheet before it
+   carries it.
+4. **A long day axis is paginated into groups of at most five**, balanced so no table is an
+   orphan column: 10 → 5+5, 7 → 4+3, 6 → 3+3, 16 → 4×4. This is **pagination, not filtering**
+   — the document is composed **once** over the whole cycle and the split happens in the view,
+   so `options.dayOrdinals` is untouched and no `daysOmitted` disclosure can arise from it.
+   Narrowing `day_ordinals` to days 1–5 and composing a second document would disclose *"days
+   omitted"*, which is false for page 1 of a two-page set. The **column** axis is split and the
+   **row** axis never is: a `rowSpan` lives inside one column, so no span can be cut by a
+   column boundary. No `daysPerPage` option was added; §10's note that it *could* belong in
+   `OutputOptions` stands unspent.
+5. **The view asserts nothing about the outcome.** §7.2's `respondsToSelector` fallback, the
+   discarded AppKit delegate and Windows's immediate `undefined` return mean *printed*,
+   *saved*, *opened* and *cancelled* are each unknowable. A **rejection** is observable and is
+   reported, naming macOS — because `window.print()` only returns a promise on the shimmed
+   path, so a rejection can come from nowhere else.
+
+**The threshold of five is conservative on purpose.** 5 days (52.1 mm) and 10 days (26.3 mm)
+are the only two widths that were ever measured, the first accepted and the second rejected.
+Everything between is an interpolation, so the rule is that **no printed table is narrower than
+the width that was measured and accepted**. The cost is named rather than hidden: a six-day
+rotation prints as 3 + 3 on two sheets where one table at about 43 mm would very probably have
+been fine. That is the trade Stage 3 was told to make — prefer larger readable text, even where
+it costs pages — and it is the decision ADR 0067 records.
 
 ---
 
@@ -1282,7 +1438,19 @@ Notes that are decisions rather than layout:
 - **Page setup appears for `.xlsx` only** and is hidden for `.csv`, where it means nothing.
 - Everything has a default; the dialogue is usable without touching anything below **Format**.
 
-### 11.4 The Print flow
+### 11.4 The Print flow — **built in Stage 3**
+
+> **As shipped.** The view, the toolbar, the readiness gate and the one `window.print()` exist
+> (`app/print/`). What does **not** exist yet is the **way in**: the `Print…` button on the
+> timetable screen and the list row belong to Stage 4, so nothing in the running application
+> currently renders this view. §7.8, and the Stage 3 completion report's §15 explains how to
+> reach it for the native checks in the meantime.
+>
+> Two departures from the wireframe below, both deliberate. The toolbar's `[Page setup ▾]` is
+> two labelled `<select>`s — Paper and Orientation — because two native controls are reachable
+> by Tab with no popover to build. And the note under them says in words that the paper is a
+> **request** the system can override, which the wireframe did not.
+
 
 ```
 Print… ──► a dedicated print view fills the window
@@ -1802,7 +1970,7 @@ asserted by cell.
 | # | Test | Asserts |
 | --- | --- | --- |
 | T-29 | one document → CSV and XLSX | the set of `(entity, day, period, activity_id)` tuples is **identical** between the two |
-| T-30 | the same document → the print view's props | the React test renders from the same `OutputDocument` JSON and produces the same tuples. This is what makes "the view, the CSV, the workbook and the page agree" a test rather than a claim |
+| T-30 | the same document → the print view's props ✅ | the React test renders the document and the `(scope kind, entity, day, period, activity)` tuples **on the paper** equal the tuples **in the document**, over all 13 scenarios. With T-29 already asserting that the two Rust renderers agree with the same document, this is what makes "the view, the CSV, the workbook and the page agree" a test rather than a claim. Read off `data-day` / `data-period` / `data-activity` attributes rather than off display text — a caption in a narrow column is drawn as several wrapped strings, and Stage 0 paid for learning that a text-containment check cannot answer the question |
 | T-31 | `ScopeGrid` → `OutputSheet` | one `OutputCell` per `TimetableCell`, same order, same content kind. `compose` adds nothing and loses nothing |
 
 ### 15.3 Command layer and CLI
@@ -1829,30 +1997,57 @@ asserted by cell.
 | T-44 | format switching | page setup appears for `.xlsx` and is absent for `.csv` |
 | T-45 | the size and shape notice | §8.3's threshold crossing changes the notice; the `aria-live` region announces it |
 | T-46 | the disclosure notice | shown when a selected entity is in `shared` |
-| T-47 | the print view | no navigation, no buttons, no editing affordance in the printed DOM; `@media print` hides the toolbar |
-| T-48 | a `window.print()` rejection | the specific failure message, and **no success message** |
+| T-47 | the print view ✅ | no navigation, no buttons, no editing affordance in the printed DOM; `@media print` hides the toolbar — and the application around it, via the one `body.pvPrintMode > *:not(.pvRoot)` selector the portal makes possible |
+| T-48 | a `window.print()` rejection ✅ | the specific failure message naming the platform it can only come from, and **no success message**. Extended: no claim after a call that returned `undefined` either, and the words *printed* and *saved* are asserted to occur **once each**, inside the sentence that negates them |
 | T-49 | `ipc/report.test.ts` | the command names and argument keys, as `ipc/transfer.test.ts` does |
-| T-50 | the print view's table semantics | `<th scope>` and `<caption>` survive; a conflict is marked by text as well as by class |
+| T-50 | the print view's table semantics ✅ | `<th scope>` on every day column and period row and a `<caption>` naming the entity, the panel and the day range; a clash, a shared cell, a broken run and a break each marked by **text** as well as by class |
+
+**Added by Stage 3**, beyond the four the stage owed. `print/layout.test.ts` (22),
+`print/PrintDocument.test.tsx` (108) and `print/PrintView.test.tsx` (33) — 163 in all:
+
+| What | Asserts |
+| --- | --- |
+| **conservation**, over 13 scenarios | every occupied position reaches the paper exactly once; so does every occurrence; and each lands at the `(entity, day, period, activity)` the document gave it. The print consumer's half of T-2, and what makes T-30 a test |
+| the five scopes | master, teacher, section, room and student each render, headed with the entity, with the right root modifier |
+| individual and bulk | one sheet or many, in the document's order; exactly one `.pvSheet--last`; the appendices and disclosures **outside** every sheet — which is why `:last-of-type` failed |
+| spans and continuations | `rowSpan` comes from `cell.rows`; a continuation emits **no** cell; row widths stay correct either side of a span; a span survives inside its day group |
+| clashes, shared cells, broken runs | every occupant rendered; a master grid's three-in-a-cell is `shared` and **not** a clash; the words `Clash ×2`, `3 together`, `Broken run` present |
+| the three kinds of nothing | an empty teaching cell, a non-teaching period, and a position the panel does not hold — three appearances, never one |
+| empty and filtered-out sheets | two different sentences, from `isEmpty` and `omittedLessonCount`; a partly filtered sheet says how many are missing |
+| disclosures | every one rendered; mandatory ones prefixed **in the markup**; a sheet's own carried on the sheet as well as in the document block; verbatim, never re-worded |
+| unscheduled | `isImpossible` read and never derived; an unrecognised cause reported as unrecognised and **not** as impossible |
+| long cycles | 10 → two tables of five, each labelled; every day present once, in order; the period axis never split; **no `daysOmitted` disclosure from pagination** and `options.dayOrdinals` untouched |
+| the stylesheet, read off disk | the declarations that hide the toolbar, break per sheet, reset the last, avoid breaking inside rows and cells, repeat the header group and ask for exact colours — and that `text-overflow` appears nowhere, because clipping a cell would drop a lesson |
+| paper and orientation | the `@page` rule from the document, and from the two controls; the document itself is never written |
+| readiness and duplicates | no print before fonts, images and layout settle; a logo that errors does not block; an image that reports neither way does not block for ever; **two presses in one tick call `window.print()` once** |
+| the host | the body class set and released; the view portalled to `document.body`; Back prints nothing |
 
 ### 15.5 Manual, and **not** claimed as verified
 
-Deliberately separated, per the brief, and **manual GUI testing stays deferred**.
+Deliberately separated, per the brief, and **manual GUI testing stays deferred**. The status
+column is as of Stage 3, and §7.0 is the distinction every row in it turns on.
 
-| # | Check | Platform |
-| --- | --- | --- |
-| M-1 | Print reaches a dialog **with** `core:webview:allow-print` | Windows, macOS |
-| M-2 | Print does nothing **without** it | macOS — confirms §7.2's diagnosis rather than assuming it |
-| M-3 | Save as PDF produces a correct multi-page document | Windows (WebView2 preview), macOS (AppKit panel) |
-| M-4 | `@page` size and orientation are honoured | both |
-| M-5 | `thead` repeats; rows do not split | both |
-| M-6 | a 10-day custom cycle is legible on landscape A4 | both |
-| M-7 | a bulk workbook opens in Excel, LibreOffice and Numbers; merges, widths, wrapping and print setup survive | both |
-| M-8 | a monochrome print is readable: conflicts and breaks distinguishable | both |
-| M-9 | a real printer | both |
+| # | Check | Windows | macOS |
+| --- | --- | --- | --- |
+| M-1 | Print reaches a dialog **with** `core:webview:allow-print` | **NOT VERIFIED** (native runtime). The capability is irrelevant here — §7.1 — so what M-1 asks on Windows is only *"does the dialogue open, and which one"* | **NOT VERIFIED** (native runtime). Needs a Mac |
+| M-2 | Print does nothing **without** it | **not applicable.** Windows never routes through the command, so removing the capability changes nothing. Recording it as passed would record the wrong thing | **NOT VERIFIED.** This is the one that confirms §7.2(b)'s diagnosis rather than reasoning to it |
+| M-3 | Save as PDF produces a correct multi-page document | **NOT VERIFIED through the dialogue.** Correct multi-page output is measured at the engine level in all 52 production PDFs (§7.7); the gap is the dialogue, not the layout | **NOT VERIFIED** |
+| M-4 | `@page` size and orientation are honoured | **engine level: HONOURED**, 52 of 52 (§7.7). **Native runtime: NOT VERIFIED** — in particular whether the dialogue's own paper setting silently overrides `@page` | **NOT VERIFIED.** This is R-1, and it is the single most important thing still open |
+| M-5 | `thead` repeats; rows do not split | **engine level: HONOURED** (§7.7). **Native runtime: NOT VERIFIED** | **NOT VERIFIED.** This is R-2 |
+| M-6 | a 10-day custom cycle is legible on landscape A4 | **measured, not judged.** 5 columns at 50.33 mm with 7.5 pt secondary text (§7.7). Whether that **reads** is a person looking at paper, and has not been done | **NOT VERIFIED** |
+| M-7 | a bulk workbook opens in Excel, LibreOffice and Numbers; merges, widths, wrapping and print setup survive | Stage 2's; **NOT VERIFIED** | **NOT VERIFIED** |
+| M-8 | a monochrome print is readable: conflicts and breaks distinguishable | **the cues are words on the paper** — asserted in the PDFs (§7.7) and in the DOM. Whether the page **reads** well is **NOT VERIFIED** | **NOT VERIFIED** |
+| M-9 | a real printer | **NOT VERIFIED**; needs hardware, out of scope | **NOT VERIFIED** |
 
 **No statement anywhere in this repository may say native printing is verified until M-1 to M-5
-have been run and recorded.** M10 Stage 5's limitation 1 — nothing in CI drives a real Tauri
-window — is unchanged by M11, and M11 must not narrow it by implication.
+have been run and recorded.** Stage 3 is **implementation-complete with its native runtime
+acceptance pending**, and those are different things. M10 Stage 5's limitation 1 — nothing in
+CI drives a real Tauri window — is unchanged by M11, and M11 must not narrow it by implication.
+
+The minimum exercise that clears the Windows rows is in
+`docs/prompt-runs/M11-STAGE3-COMPLETION-REPORT.md` §15; it is a few minutes of clicking and it
+needs no hardware, because Windows ships the *Microsoft Print to PDF* driver as standard and
+macOS's panel carries **PDF ▸ Save as PDF**.
 
 ---
 
@@ -2024,18 +2219,44 @@ writing a second). `OutputOptions::bulk_shape` is a third, for A5's override.
 Exit: both formats, individually and in bulk, from the window and from the CLI, with measured
 figures and a recorded gate decision. ✅
 
-### Stage 3 — Print and PDF
+### Stage 3 — Print and PDF · ✅ **implementation complete**, ⏸ **native acceptance pending**
 
-- `print.css`: `@page`, `@media print`, the monochrome rules, breaks per panel and per entity.
-  **One stylesheet with per-scope modifiers**, not one per view (§2.9).
-- `PrintView.tsx` over `OutputDocument`; branding; the header and footer blocks.
-- `core:webview:allow-print` in `capabilities/default.json`, commented.
-- `window.print()`, one call site.
-- T-47, T-48, T-50; M-1 … M-6 run and **recorded**.
-- The platform compatibility assessment written up, replacing §7's assumptions with observations.
+The two halves are deliberately separated, because conflating them is exactly what A4's
+approval forbids.
 
-Exit: a timetable prints and saves as PDF on both platforms, or §7.6's fallback is chosen with the
-spike's evidence behind it.
+**Built and green:**
+
+- ✅ `print.css`: `@media print`, the monochrome rules, the per-entity page boundary, the
+  repeating head, both spellings of `break-inside`. **One stylesheet with per-scope
+  modifiers**, not one per view (§2.9). The `@page` box is written from `options.page` as
+  literal keywords — §7.8 decision 1.
+- ✅ `PrintView.tsx` over `OutputDocument`, with `PrintDocument.tsx` and `layout.ts`; the
+  school's logo from the bytes the document carries; the heading, the provenance line, the two
+  appendices and the disclosure block.
+- ✅ `core:webview:allow-print` in `capabilities/default.json`, with its reason in the file,
+  held by `capabilities.test.ts` — which also pins the `core:webview:*` surface to that one
+  entry, so a second is a decision rather than a drive-by (R-8's mitigation, made mechanical).
+- ✅ `window.print()`, **one call site**, behind a readiness gate and a re-entrancy guard.
+- ✅ T-30, T-47, T-48, T-50, and the regression coverage the Stage 3 brief listed: **163 tests
+  across three files**, including conservation of every occupied position and every occurrence
+  over 13 scenarios.
+- ✅ §7 rewritten: §7.0's two kinds of verification, §7.7's Windows engine measurements, §7.8's
+  implementation decisions. §7.1's and §7.3's **ASSUMPTION**s replaced by observations about
+  Blink, and §7.5's *"cannot be automated"* corrected.
+- ✅ **No change to `OutputDocument`** — R-11 closed, §10's answer unchanged by the production
+  implementation.
+
+**Not done, and not claimable:**
+
+- ⏸ **M-1 … M-6 have not been run on either platform.** Stage 3's original exit criterion said
+  *"run and recorded"*; it is **not met**, and the criterion is not being redefined. §15.5
+  carries the status per platform and `M11-STAGE3-COMPLETION-REPORT.md` §15 carries the
+  instructions.
+- ⏸ No native-runtime claim is made anywhere. macOS has **no** engine-level figure either.
+
+Exit, restated honestly: **the code is complete and the acceptance is open.** The stage closes
+when M-1 … M-5 are recorded on both platforms, or when a measured platform failure selects a
+rung of §7.6 — which, if it happens, is documented and proposed before it is implemented.
 
 ### Stage 4 — Desktop integration and closure
 
@@ -2064,7 +2285,10 @@ splitting the spike from the stage.
 
 ## 17. Proposed ADRs
 
-Numbering continues from 0059.
+Numbering continues from 0059. **None is written yet**: Stage 4 owns the whole set, so that the
+eight land together and in order rather than leaving a gap in the sequence. 0067 was added by
+Stage 3 — the decision is recorded substantively in §7.8 and in
+`docs/prompt-runs/M11-STAGE3-COMPLETION-REPORT.md`, and the record itself is owed.
 
 | # | Title | Decides, and what it rejects |
 | --- | --- | --- |
@@ -2075,6 +2299,7 @@ Numbering continues from 0059.
 | **0064** | *Printing goes through the platform's own pipeline, and macOS needs a permission* | D10 upheld for M11, with the `core:webview:allow-print` finding, the `respondsToSelector` silent fallback, and the fact that page setup must be CSS because macOS exposes no programmatic orientation. Rejects: a Rust PDF renderer in M11; `PrintToPdf` via `unsafe` FFI (§7) |
 | **0065** | *A destination claim is a general-purpose device, not part of the transfer protocol* | `DestinationClaim` is reused from `evara-project` by the command layer; `evara-report` returns bytes and writes nothing. Rejects: a fourth implementation of the claim; and moving it into a new crate to avoid an edge that does not exist (§10.1) |
 | **0066** | *An exported timetable discloses what it does not contain* | Unscheduled occurrences, conflicts, broken runs, cross-campus commitments and the roster-derived caveat are required sections, not options. Rejects: a clean-looking document that omits them; and an option to suppress the cross-campus sentence (§4.4, §9.3) |
+| **0067** | *A long day axis is paginated, never narrowed* | A day axis wider than five is laid out as several tables of at most five columns, balanced, each naming its range — in the **view**, over a document composed once across the whole cycle. Rejects: one table with the type shrunk to fit (**measured** at 26.3 mm and 5.63 pt, §7.3); composing a second document with `day_ordinals` narrowed, which would disclose `daysOmitted` falsely for page 1 of a set; splitting the **row** axis, which would cut a `rowSpan`; and a configurable `daysPerPage`, which is not needed to derive the split from the axis length. Records the cost: a six-day rotation prints as 3 + 3 (§7.8) |
 
 **Amendments rather than new records:** `OPEN-DECISIONS.md` D10 (its risk statement, per §2.9) and
 R5 (its grid-rendering row extended with output figures); `ROADMAP.md` Phase 10's "a print
@@ -2103,11 +2328,11 @@ judgement.
 | Spreadsheet content is safe | T-12 **and** T-13's mutation check, in both formats |
 | No existing file is ever overwritten | T-33, including the zero-length case |
 | A failed or refused output leaves nothing behind | T-32, T-34, T-35 (T-42 withdrawn) |
-| A timetable prints | M-1, M-3 on both platforms, **recorded** |
-| Save as PDF works | M-3, both platforms, recorded |
-| A4 and orientation are honoured | M-4, or the limitation documented with the spike's evidence |
-| Repeated headers and sane pagination | M-5, M-6, or §7.6's narrowed promise documented |
-| Printed output carries no application chrome | T-47 |
+| A timetable prints | M-1, M-3 on both platforms, **recorded**. ⏸ **open** — not run on either platform (§15.5) |
+| Save as PDF works | M-3, both platforms, recorded. ⏸ **open** — correct multi-page output is measured at the engine level (§7.7); the dialogue is not |
+| A4 and orientation are honoured | M-4, or the limitation documented with the spike's evidence. ⏸ **open on native runtime**; ✅ measured on the Windows engine, 52 of 52 (§7.7); ⏸ nothing on WebKit |
+| Repeated headers and sane pagination | M-5, M-6, or §7.6's narrowed promise documented. ⏸ **open on native runtime**; ✅ measured on the Windows engine (§7.7); the narrowed promise **is** documented — §7.8's five-day grouping, with its cost named |
+| Printed output carries no application chrome | T-47. ✅ asserted: nothing interactive inside `.pvPaper`, and the toolbar is outside it |
 | Reachable by a user, and distinguishable from the archive export | T-43 … T-46; §11.1's three-way vocabulary |
 | Reachable headlessly | T-38 … T-41 |
 | Works offline | no network code path exists; `cargo deny` sources clean |
@@ -2127,16 +2352,16 @@ is Phase 9's treatment of M1-17/M1-18: the interpretation is recorded, not assum
 
 | # | Risk | Likelihood | Impact | Mitigation |
 | --- | --- | --- | --- | --- |
-| **R-1** | **WebKit does not honour `@page size`/orientation**, so macOS differs from Windows | medium | orientation becomes the user's problem in the panel on macOS | Stage 0 settles it. Fallback: a landscape-biased layout that reads acceptably either way, and the panel's own orientation control documented as the macOS route |
-| **R-2** | **Pagination and repeated headers do not survive** — D10's original fear | medium | a long timetable prints unusably | Stage 0. Fallback ladder in §7.6, cheapest first: one panel per page before any new dependency |
-| **R-3** | A school's master grid of 2 000 lessons is **unprintable at any page size** | high — and not really a risk, a fact | the master grid is a screen artefact, not a page one | Printing defaults to a *per-entity* document; the master grid prints as one page per day, and the dialogue says so. Not a surprise discovered at the printer |
+| **R-1** | **WebKit does not honour `@page size`/orientation**, so macOS differs from Windows | medium | orientation becomes the user's problem in the panel on macOS | **Blink: closed with numbers.** 52 production PDFs, every page at the paper and orientation the CSS named, 0 mixed-size documents (§7.7) — and the rule ships as **literal keywords** rather than a custom property, so it spends the narrowest guarantee it can (§7.8). **WebKit: open, and untouched by any of that.** Native runtime on *both* platforms is also open: the dialogue can override paper and Evara cannot read what it chose. Fallback unchanged — §7.6's second rung, reached only on a measured failure |
+| **R-2** | **Pagination and repeated headers do not survive** — D10's original fear | medium | a long timetable prints unusably | **Blink: closed with numbers.** The day header repeated across a page boundary in a single long table, 0 rows were drawn on two pages, and 0 pages carried two entities (§7.7). Both spellings of `break-inside` ship anyway, because Blink keeps rows whole unasked and **WebKit is where the declaration may earn its place**. **WebKit: open.** Fallback ladder in §7.6, cheapest first |
+| **R-3** | A school's master grid of 2 000 lessons is **unprintable at any page size** | high — and not really a risk, a fact | the master grid is a screen artefact, not a page one | **Answered with numbers rather than conceded.** A master grid *is* printable: Stage 0's three-panel ten-day master came out in 4 pages at A4 landscape. What it is not is **legible at full detail over a long cycle as one table** — 26.3 mm a column, 5.63 pt — and that is now fixed by layout, not by withholding the grid: five day columns a table, 50.33 mm, 7.5 pt (§7.7). The master grid also has its own type modifier, measured at 7.0 pt. **Remaining:** whether 7.0–7.5 pt actually **reads** on paper is M-6 and M-8, and a person has not looked. Printing still defaults to a per-entity document |
 | **R-4** | **The bulk student case is slow even after §14.2** | medium | a 10-minute export | **Closed. Measured on both platforms: 2.5 s** for 3 000 students as a workbook on Windows and **1.76 – 2.94 s** on macOS, 571 ms and **341 – 496 ms** as a CSV — against a 10 s target. Not a 10-minute export and not close to one. It is the one supported case above §14.4's 1.5 s threshold, and **A13 is approved**: it ships synchronous, behind a busy state |
 | **R-5** | **Excel disagrees with LibreOffice or Numbers** about merges, widths or print setup | medium | a workbook that looks wrong in the school's actual tool | M-7, all three readers. Print setup is documented as **advisory** rather than implied to be fixed |
 | **R-6** | `Scheduling::load` is still unmeasured (R5's open figure) and is now on a bulk export's critical path | medium | a bulk export's cost is dominated by a figure nobody has | **Closed on both platforms: 7.1 ms** on Windows and **4.57 – 5.83 ms** on macOS at 500 sections and 2 000 occurrences, release (`evara_db::scheduling::tests::assembling_the_realistic_upper_end_is_measured`). It is 9% of the gate's case and 0.3% of the hardest one, so no export's cost is dominated by it. R5's load row is answered |
 | **R-7** | The **CSV column contract** turns out wrong after schools use it | medium | either a breaking change or a bad format kept forever | append-only from the start, documented as such, `view_entity_id`/`activity_id`/`section_id`/`timeslot_id` present so a consumer never keys on a name. The contract is a document — [CSV-OUTPUT-FORMAT.md](CSV-OUTPUT-FORMAT.md) — and **a test compares the document against the code**, so the two cannot drift. 53 columns as shipped: §6.1's 35, then an appended block for the three record types with no grid position |
-| **R-8** | Adding `core:webview:allow-print` **widens the window's capability surface** | low | a page could invoke print | the page is ours, `script-src 'self'` admits no third-party script, and the capability enables a print dialog and nothing else. Recorded in ADR 0064 rather than adopted silently |
+| **R-8** | Adding `core:webview:allow-print` **widens the window's capability surface** | low | a page could invoke print | the page is ours, `script-src 'self'` admits no third-party script, and the capability enables a print dialog and nothing else. **Made mechanical in Stage 3:** `capabilities.test.ts` asserts `core:webview:allow-print` is the **only** `core:webview:*` entry and that no `fs`, `shell`, `http`, `os`, `process` or `updater` capability is granted to the window, so a second one has to be argued for rather than drifting in. The permission identifier is validated by `tauri_build` itself — a wrong one is a build failure, which is also what makes a green macOS CI run evidence that it **resolves**. To be recorded in ADR 0064 |
 | **R-9** | `CellLines` on `ProjectedLesson` grows the IPC payload for every existing screen | low | ~0.2–0.4 MB at the upper end | **Settled in Stage 1: 283 KB at the upper end, 144 bytes per lesson, 12.6% of the payload** (§14.1). Inside the estimate and inside the threshold, so `lines` is unconditional and no flag was added. A budget test holds the ceiling |
-| **R-11** | **Stage 0 is deferred to before Stage 3**, so Stage 1's document model was built without §7.3's answers | medium | a page-break vocabulary the document model does not carry, discovered in Stage 3 | Accepted at approval, with the position stated: a page-break field added in Stage 3 reaches two consumers (the two renderers) rather than four, because Stage 1's document has no renderer depending on its shape. If the spike fails harder than that, §7.6's ladder is the response and its first rung — one panel per page — is a layout change, not a model change |
+| ~~**R-11**~~ | ~~**Stage 0 is deferred to before Stage 3**, so Stage 1's document model was built without §7.3's answers~~ | — | — | **Closed, and better than it feared: `OutputDocument` needed no change at all.** Not one field was added, renamed or widened — by Stage 0's analysis (§10) and then by the production implementation, which is the stronger statement. The three page-boundary decisions a printed timetable needs are all page layout: one entity a page is `break-after` plus a class on the last sheet; five days a table is a slice of `panel.days`; a group's *"Days 1–5 of 10"* label is composed in the view from the slice bounds. None reads a scheduling fact, resolves a span or makes a judgement. The one thing that would have been a model change — narrowing `day_ordinals` to paginate — is the trap §7.8 decision 4 refuses, because it would disclose `daysOmitted` falsely |
 | **R-10** | **A printed timetable is mistaken for a teacher's whole week** when they work at two campuses | medium | a real scheduling mistake in a real school | §9.3's disclosure is mandatory and unsuppressible; T-22 asserts it |
 
 ### Alternatives considered and rejected
