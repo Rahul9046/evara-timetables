@@ -12,10 +12,19 @@ and understand exactly why a change is or is not allowed.
   scheduling concepts and constraints, not vendor-specific behaviour.
 - **Apache-2.0.** No paid services, no mandatory external dependencies.
 
-> **Status: in development.** Phases 0–9 of Milestone 1 are implemented — a project is
-> created, set up, validated, generated, viewed, edited by hand, repaired, and moved between
-> installations as a portable file. Output (printing and reports) and packaging are not. See
-> [docs/ROADMAP.md](docs/ROADMAP.md) for where each phase stands and
+> **Status: in development.** Phases 0–10 of Milestone 1 are implemented — a project is
+> created, set up, validated, generated, viewed, edited by hand, repaired, moved between
+> installations as a portable file, and **written out as a CSV, an Excel workbook or a printed
+> page**. Packaging is not.
+>
+> One limitation is worth knowing before you rely on printing: Evara prints through the
+> operating system's own dialogue, the page layout is measured, and **nobody has yet pressed
+> Print in a real Evara window on either Windows or macOS** — so that half of Phase 10 is
+> implementation-complete with its acceptance pending.
+> [docs/TIMETABLE-OUTPUT.md](docs/TIMETABLE-OUTPUT.md) §8 says exactly which claims are
+> verified and which are not.
+>
+> See [docs/ROADMAP.md](docs/ROADMAP.md) for where each phase stands and
 > [docs/OPEN-DECISIONS.md](docs/OPEN-DECISIONS.md) for what is still undecided.
 
 ## Stack

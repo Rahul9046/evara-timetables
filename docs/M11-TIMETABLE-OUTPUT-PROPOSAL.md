@@ -1439,7 +1439,37 @@ completes it.
 Both actions open with the **current scope and entity preselected**, so the common case —
 "print what I am looking at" — is two clicks and no configuration.
 
-### 11.3 The Download dialogue
+### 11.3 The Download dialogue — **built in Stage 4**
+
+> **As shipped**, `apps/desktop/src/app/timetables/DownloadTimetable.tsx`, with everything it
+> works out in `download.ts`. Five departures from the wireframe below, each with its reason:
+>
+> 1. **It takes an identifier and reads the timetable itself.** The wireframe implies the open
+>    screen hands it a view. It does not: the dialogue calls `timetable_open` for the identifier
+>    it was given, so the school, cycle, term, revision, entities, days, bell schedules and
+>    shared-entity list are **the selected version's own**. Handing it the open screen's view
+>    would export the wrong timetable the first time somebody pressed Download on another row,
+>    and that failure writes a file that looks right.
+> 2. **No size estimate.** The wireframe shows *"About 1.2 MB"*. §14.3's figures are per-fixture
+>    and the implied bytes-per-entity rate varies threefold across entity kinds, so a megabyte
+>    number computed from them would be a guess wearing a measurement. The notice states the
+>    **shape** and the **count** instead, and for the expensive override quotes §14.3's own
+>    measured figure as an anchor.
+> 3. **The threshold is carried, not restated.** `ReportFormatView.bulk_shape_limit` is
+>    `SHEET_PER_ENTITY_LIMIT`. A hardcoded 60 in TypeScript would be the rule implemented twice.
+>    One additive field, no new command.
+> 4. **The layout override is offered as a control**, not only as a notice — `Choose for me` /
+>    `A worksheet for each` / `One long table` — because §8.3 says the user may override in
+>    either direction and a notice is not a way to do that.
+> 5. **No Replace, and no `SetupError` variant for a taken name.** §12.2 left *"one additional
+>    variant is cheaper than parsing a message"* as a Stage 4 call. The call is **no**: the
+>    dialogue stays open on any failure and shows the backend's own sentence, which already names
+>    the remedy, so there is nothing to branch on. The button then reads **Try another name…**.
+>
+> And one thing the wireframe did not say: while a write is in flight **Close is unavailable**,
+> and the busy line says the write cannot be stopped part-way. A13 ships this synchronous, so
+> there is nothing to cancel — and a Close that appeared to stop one would be §10.4's lie.
+
 
 A `<dialog>` via the existing `Modal` in `ui/Shell.tsx`, which is what School Setup and both
 transfer screens already use.
@@ -2040,13 +2070,13 @@ asserted by cell.
 
 | # | Test | Asserts |
 | --- | --- | --- |
-| T-43 | the Download dialogue | every control labelled; Tab reaches each; Escape closes; focus returns to the opener |
-| T-44 | format switching | page setup appears for `.xlsx` and is absent for `.csv` |
-| T-45 | the size and shape notice | §8.3's threshold crossing changes the notice; the `aria-live` region announces it |
-| T-46 | the disclosure notice | shown when a selected entity is in `shared` |
+| T-43 | the Download dialogue ✅ | every control labelled and every question a `fieldset` with a legend; Tab reaches each; Escape closes and is **refused while a write is in flight**, with the reason; the opener keeps the keyboard. Plus: a timetable with no grid is explained rather than offered |
+| T-44 | format switching ✅ | page setup is **present for `.xlsx` and absent for `.csv`** — absent rather than disabled, because a disabled control still says the setting applies. The free-period option is the CSV's only. A selection that still means something survives the switch, and the **request** carries the neutral value for an option the chosen format does not read |
+| T-45 | the bulk workbook shape notice ✅ | a worksheet each at **60**, one long table at **61**, from the limit the backend carried rather than a number restated here; a crossing updates the notice; the `aria-live="polite"` region announces it; the override is offered, reported as the user's choice rather than the threshold's, and sent as `sheets` / `long`; no notice at all for a CSV; and *"nothing is left out"* under either shape |
+| T-46 | the cross-campus disclosure notice ✅ | shown when a **selected** entity is in `shared`, naming the entity, the other school and the consequence; marked *Important*; dropped when the selection no longer names it; and no control exists that could hide it — asserted by scanning every label in the dialogue |
 | T-47 | the print view ✅ | no navigation, no buttons, no editing affordance in the printed DOM; `@media print` hides the toolbar — and the application around it, via the one `body.pvPrintMode > *:not(.pvRoot)` selector the portal makes possible |
 | T-48 | a `window.print()` rejection ✅ | the specific failure message naming the platform it can only come from, and **no success message**. Extended: no claim after a call that returned `undefined` either, and the words *printed* and *saved* are asserted to occur **once each**, inside the sentence that negates them |
-| T-49 | `ipc/report.test.ts` | the command names and argument keys, as `ipc/transfer.test.ts` does |
+| T-49 | `ipc/report.test.ts` ✅ | the command names and argument keys, the three-command surface, and the request defaults pinned against the Rust ones. **Extended in Stage 4** for `bulkShapeLimit` — 60 for the workbook, `null` for the row stream — and for the wrapper holding no format list of its own |
 | T-50 | the print view's table semantics ✅ | `<th scope>` on every day column and period row and a `<caption>` naming the entity, the panel and the day range; a clash, a shared cell, a broken run and a break each marked by **text** as well as by class |
 
 **Added by Stage 3**, beyond the four the stage owed. `print/layout.test.ts` (22),
@@ -2306,19 +2336,59 @@ rung of §7.6 — which, if it happens, is documented and proposed before it is 
 
 ### Stage 4 — Desktop integration and closure
 
-- The Download dialogue and the Print action on the timetable screen and the list row.
-- Bulk from the list row (§11.5).
-- **No session and no progress**: §14.4's gate is closed and A13 approved, so what Stage 4 owes
-  instead is a responsive busy state, duplicate-request prevention, rendering and file writing
-  off the interface thread, and completion and error feedback.
-- T-43 … T-46, T-49.
-- `docs/TIMETABLE-OUTPUT.md` — what shipped, as `TIMETABLE-VIEWS.md` is for M8.
-- `docs/CSV-OUTPUT-FORMAT.md` — the column contract, its stability promise, and the one-room and
-  omitted-empty-cell limitations stated by name.
-- The ADRs of §17; `ROADMAP.md` Phase 10 closed; `OPEN-DECISIONS.md` D10 and R5 amended;
-  `TIMETABLE-VIEWS.md` §16's "No print, PDF or CSV" row struck; `README.md`'s status line
-  updated; `CLAUDE.md` given its output bullet.
-- M1-19 closed, or the gap named (§18).
+- ✅ The Download dialogue and the Print action **on the timetable screen and on every list
+  row**. `DownloadTimetable.tsx` + `download.ts` + `printing.ts`; both actions carry the row's
+  or the screen's own identifier, and the dialogue reads that version itself (§11.3).
+- ✅ Bulk from the list row (§11.5) — and bulk is the **default** for every view but the master
+  grid, which is what makes it the ordinary request rather than a feature.
+- ✅ **No session and no progress**, and the four things A13 owes instead:
+  - a responsive busy state — *Preparing the document…* then *Writing the file…*;
+  - duplicate-request prevention **synchronously**, by a ref taken before the first `await`,
+    because `phase` has not re-rendered when the second click arrives;
+  - **rendering and file writing off the interface thread** — which required the one backend
+    change this stage made, and §14.6 is why;
+  - completion and error feedback, from `ReportWriteView`'s own counts.
+- ✅ T-43 … T-46, and T-49 extended for the carried threshold. **1 667** frontend tests, 124 new.
+- ✅ `docs/TIMETABLE-OUTPUT.md` — what shipped, as `TIMETABLE-VIEWS.md` is for M8.
+- ✅ `docs/CSV-OUTPUT-FORMAT.md` — already accurate from Stage 2 and test-pinned against
+  `csv::COLUMNS`; Stage 4 added where the file comes from.
+- ✅ **ADRs 0060 – 0067 written**, in order, and indexed.
+- ✅ `ROADMAP.md`, `OPEN-DECISIONS.md` D10 and R5, `TIMETABLE-VIEWS.md` §16, `README.md` and
+  `CLAUDE.md` updated.
+- ⏸ **Phase 10 is implementation-complete with its acceptance pending**, and M1-19 and D10 are
+  **not** closed. §18's matrix says which criterion is in which state and what the remaining gap
+  is. The gap is one thing: **nobody has pressed Print in a real Evara window.**
+
+#### 14.6 — the one backend change, and why it was not optional
+
+A13 asks for a responsive busy state, and a busy state that cannot paint is not one.
+
+`tauri-macros-2.7.1/src/command/wrapper.rs` decides an `ExecutionContext` per command, and the
+macro's own name for each outcome settles what the attribute does:
+
+| Declaration | `ExecutionContext` | macro's `kind` | What runs the body |
+| --- | --- | --- | --- |
+| `#[tauri::command]` on a sync `fn` | `Blocking` | `"sync"` | `body_blocking` calls it **inline**; there is no `spawn` in the generated body |
+| `#[tauri::command(async)]` on a sync `fn` | `Async` | `"sync_threadpool"` | `body_async` wraps it in `respond_async_serialized`, which is `async_runtime::spawn` |
+
+The inline case runs on whichever thread delivers the IPC message, and on desktop
+`ipc/protocol.rs`'s `message_handler` is a handler the runtime calls, reaching
+`Webview::on_message` with nothing in between. So all three report commands were composing and
+rendering **on the thread that also services the window**, and the bulk-student case at its
+measured 2.5 s was 2.5 s of frozen interface.
+
+**Awaiting the promise does not fix that.** `invoke` returns a promise either way; what the
+promise waits on is Rust that has already taken the thread.
+
+`(async)` is the whole fix. Same signature, same name, same arguments, same return type — the
+contracts §12.2 specifies are untouched — and no session, no progress event, no cancellation and
+no thread of our own. The `pub(crate) fn` seams stay, so the tests still reach the bodies
+directly.
+
+**Releasing the lock before rendering was already true and is a different property.** That stops
+a slow export blocking other *commands* (`ARCHITECTURE.md` §3.3); this stops it blocking the
+*window*. Both are wanted and neither implies the other — which is why §12.2's note that the
+lock is released was not, on its own, the answer to A13.
 
 ### Why no stage is earlier than it looks
 
@@ -2331,8 +2401,12 @@ splitting the spike from the stage.
 
 ## 17. Proposed ADRs
 
-Numbering continues from 0059. **None is written yet**: Stage 4 owns the whole set, so that the
-eight land together and in order rather than leaving a gap in the sequence. 0067 was added by
+Numbering continues from 0059. **All eight are written and accepted**, in order, in Stage 4 —
+`docs/adr/0060` … `0067`, indexed in `docs/adr/README.md`. One carries a qualified status:
+**0064 is accepted with its native runtime acceptance open**, exactly as A4 was approved.
+
+The original note, kept because it records why they landed together: Stage 4 owned the whole set
+so that the eight arrived in order rather than leaving a gap in the sequence. 0067 was added by
 Stage 3 — the decision is recorded substantively in §7.8, and the record itself is owed.
 
 | # | Title | Decides, and what it rejects |
@@ -2355,34 +2429,49 @@ stylesheet per view" (§2.9); `TIMETABLE-VIEWS.md` §16's limitations table.
 ## 18. Phase 10 acceptance criteria
 
 Proposed, in the shape Phase 9's table takes, so closure is an evidence table rather than a
-judgement.
+judgement. **Assessed at the end of Stage 4**, with four states and no fifth:
 
-| Criterion | Evidence required |
+| State | Means |
 | --- | --- |
-| Every supported view exports to CSV | T-1, T-23, T-29 over all five scope kinds; the column contract documented |
-| Every supported view exports to Excel | T-1, T-16, T-29; read back with `calamine`, asserted by cell |
-| CSV and Excel agree with the on-screen grid | T-29, T-30, T-31 — the same `(entity, day, period, activity)` tuples in all three |
-| Nothing is silently omitted | T-2's conservation property, per fixture, per format; T-8, T-20 |
-| Breaks, multi-period runs, clashes and broken runs are represented | T-6, T-7, T-8, T-11 |
-| Weekly and custom cycles both work, and nothing reads a weekday | T-3, including the grep for weekday text |
-| Multi-campus output is panelled, never merged | T-4, T-5 |
-| A document cannot contain another school's data | structural (§9.1); asserted over `shared-teacher-across-schools` in T-22 |
-| A student's timetable is roster-derived and says so | T-26, T-27 |
-| Bulk output covers every selected entity | T-23; both shapes of §8.3; no silent cap |
-| A bulk export cannot mix timetable states | structural (§8.5): one projection per document |
-| Spreadsheet content is safe | T-12 **and** T-13's mutation check, in both formats |
-| No existing file is ever overwritten | T-33, including the zero-length case |
-| A failed or refused output leaves nothing behind | T-32, T-34, T-35 (T-42 withdrawn) |
-| A timetable prints | M-1, M-3 on both platforms, **recorded**. ⏸ **open** — not run on either platform (§15.5) |
-| Save as PDF works | M-3, both platforms, recorded. ⏸ **open** — correct multi-page output is measured at the engine level (§7.7); the dialogue is not |
-| A4 and orientation are honoured | M-4, or the limitation documented with the spike's evidence. ⏸ **open on native runtime**; ✅ measured on the Windows engine, 52 of 52 (§7.7); ⏸ nothing on WebKit |
-| Repeated headers and sane pagination | M-5, M-6, or §7.6's narrowed promise documented. ⏸ **open on native runtime**; ✅ measured on the Windows engine (§7.7); the narrowed promise **is** documented — §7.8's five-day grouping, with its cost named |
-| Printed output carries no application chrome | T-47. ✅ asserted: nothing interactive inside `.pvPaper`, and the toolbar is outside it |
-| Reachable by a user, and distinguishable from the archive export | T-43 … T-46; §11.1's three-way vocabulary |
-| Reachable headlessly | T-38 … T-41 |
-| Works offline | no network code path exists; `cargo deny` sources clean |
-| A renderer trait exists with more than one implementation | `DocumentRenderer`, CSV and XLSX — which is what `lib.rs:40-46` asked for |
-| `npm run check` green | CI |
+| ✅ **Satisfied** | the evidence named exists and is green |
+| ◐ **Partially verified** | some of it exists; what is missing is named |
+| ⏸ **Pending runtime verification** | the code is complete and nobody has run it in a real window |
+| ✗ **Not satisfied** | not built, or built and failing |
+
+**22 satisfied, 2 partially verified, 4 pending runtime verification, 0 not satisfied** — and the four pending
+are the same single gap seen from four angles: *nobody has pressed Print in a real Evara window
+on either platform.* The per-criterion state is in the right-hand column of the table below.
+
+| Criterion | State | Evidence |
+| --- | --- | --- |
+| Every supported view exports to CSV | ✅ | T-1 over all 24 fixtures, T-23, T-29 at all five scope kinds; the contract is [CSV-OUTPUT-FORMAT.md](CSV-OUTPUT-FORMAT.md), test-pinned against `csv::COLUMNS` |
+| Every supported view exports to Excel | ✅ | T-1, T-16, T-29; read back with `calamine` and asserted by cell, never as a byte snapshot |
+| CSV and Excel agree with the on-screen grid | ✅ | T-29 (the two renderers), T-30 (the printed page), T-31 (`ScopeGrid` → `OutputSheet`) — the same `(entity, day, period, activity)` tuples in all three, and `CellLines` is the one caption ([ADR 0061](adr/0061-a-cells-caption-has-one-implementation.md)) |
+| Nothing is silently omitted | ✅ | T-2's conservation property per fixture per format; T-8, T-20; and the print consumer's own three conservation properties over 13 scenarios |
+| Breaks, multi-period runs, clashes and broken runs are represented | ✅ | T-6, T-7, T-8, T-11, and the same four in the printed page |
+| Weekly and custom cycles both work, and nothing reads a weekday | ✅ | T-3, including the grep for weekday text; the print view's day grouping is by axis position, never by weekday |
+| Multi-campus output is panelled, never merged | ✅ | T-4, T-5; [ADR 0063](adr/0063-a-campus-is-an-axis-not-a-scope.md); the dialogue's Campus control is a schedule filter and appears only where there are two |
+| A document cannot contain another school's data | ✅ | structural (§9.1) — a `Problem` is one school; asserted over `shared-teacher-across-schools` in T-22 |
+| A student's timetable is roster-derived and says so | ✅ | T-26, T-27; the dialogue warns when no enrolment records exist, and never shows a group's timetable in a student's place |
+| Bulk output covers every selected entity | ✅ | T-23; both shapes of §8.3; T-45's threshold boundaries at 60 and 61; no code path truncates |
+| A bulk export cannot mix timetable states | ✅ | structural (§8.5) — one `Assembly`, one `LabelSet`, one projection, one document, no lock held across it |
+| Spreadsheet content is safe | ✅ | T-12 **and** T-13's mutation check, in both formats, asserted against the **parsed** output |
+| No existing file is ever overwritten | ✅ | T-33 including the zero-length case; [ADR 0065](adr/0065-a-destination-claim-is-a-general-purpose-device.md); the dialogue offers *another name* and never Replace |
+| A failed or refused output leaves nothing behind | ✅ | T-32, T-34, T-35 (T-42 withdrawn with A13) |
+| Printed output carries no application chrome | ✅ | T-47 — nothing interactive inside `.pvPaper`, the toolbar outside it, and `@media print` hiding the toolbar and the application around it |
+| Reachable by a user, and distinguishable from the archive export | ✅ | T-43 … T-46 and both call sites; §11.1's three-way vocabulary, with *export* and *campus* reserved for the archive |
+| Reachable headlessly | ✅ | T-38 … T-41; `evara report` with four exit codes, read-only on the project |
+| Works offline | ✅ | no network code path exists; `cargo deny` sources clean; printing is the platform's own, needing no service |
+| A renderer trait exists with more than one implementation | ✅ | `DocumentRenderer` with CSV and XLSX, which is what `lib.rs:40-46` asked for; the printed page is a third **consumer**, not a third implementation ([ADR 0060](adr/0060-an-output-document-is-composed-once-and-rendered-many-times.md)) |
+| The interface stays responsive during output | ✅ | §16's §14.6 — all three commands are `#[tauri::command(async)]`, read out of the macro source rather than assumed; the lock is released before rendering; duplicate requests refused synchronously; busy states for both phases |
+| Mandatory disclosures cannot be suppressed | ✅ | [ADR 0066](adr/0066-an-exported-timetable-discloses-what-it-does-not-contain.md); T-46 and a test that scans every dialogue label for a control that could hide one |
+| `npm run check` green | ✅ | exit 0 — fmt, clippy, the full Rust suite, `types:check`, `tsc`, **1 667** frontend tests |
+| The workbook opens correctly in Excel, LibreOffice and Numbers | ◐ | **M-7 not run.** The file is asserted by reading it back with `calamine`, which is a library and not a copy of Excel. §6.3 documents print setup as advisory rather than fixed |
+| A monochrome print is readable | ◐ | the cues are **words on the paper** — asserted in the DOM and in 52 PDFs. Whether the page *reads* well is **M-8**, which needs a person and has not been run |
+| A timetable prints | ⏸ | M-1, M-3 **not run on either platform.** No dialogue has been opened. On Windows that is five minutes of clicking (§7.9); on macOS it needs a Mac |
+| Save as PDF works | ⏸ | M-3 **not run.** Correct multi-page output is measured at the engine level in all 52 production PDFs (§7.7); the **dialogue** is not, and Save as PDF is reached through it |
+| A4 and orientation are honoured | ⏸ | **Engine level: ✅** 52 of 52, read from `/MediaBox` (§7.7). **Native runtime: not run** on either platform — in particular whether the dialogue's own paper setting overrides `@page`. **WebKit: nothing at all.** This is R-1 |
+| Repeated headers and sane pagination | ⏸ | **Engine level: ✅** the day header repeated across a page boundary in a single long table, 0 rows on two pages, 4 pages for 4 entities (§7.7). **Native runtime: not run.** The narrowed promise **is** documented — §7.8's five-day grouping with its cost named. This is R-2 |
 
 **M1-19 — "print and export timetable views"** (`README.md`'s wording) closes when the export rows
 are green and M-1, M-3 are recorded as passing. If the §7.5 spike forces §7.6's first or second
@@ -2390,6 +2479,37 @@ option, M1-19 still closes — a timetable still prints and still saves as PDF �
 what changed. If printing cannot be made to work on either platform at all, M1-19 does **not**
 close on the export rows alone, and that must be said rather than interpreted away. The precedent
 is Phase 9's treatment of M1-17/M1-18: the interpretation is recorded, not assumed.
+
+### 18.1 Where that leaves Phase 10, M1-19 and D10 — assessed, not interpreted
+
+**Phase 10 is implementation-complete with its acceptance pending.** Every line of code the
+milestone called for exists, is tested and is reachable by a user. Nothing is half-built and
+nothing was descoped.
+
+| | State | Why, in one line |
+| --- | --- | --- |
+| **Phase 10** | **implementation-complete, acceptance pending** | 22 of 28 criteria satisfied, 2 partial, 4 pending; none failing |
+| **M1-19** | **NOT closed** | its export half is green; its *print* half says *"a timetable prints"*, and nobody has seen one |
+| **D10** | **NOT closed** | D10's own risk is *"webview printing may not survive contact with multi-page printing with repeated headers"*. That survived on **Blink, measured**; WebKit is untested and no dialogue has been opened |
+| **R5** | one figure still open | `Scheduling::load` is closed (7.1 ms / 4.57 – 5.83 ms); **peak memory for output is unmeasured** |
+
+**The remaining gap is one thing, and it is small.** Press Print in a real Evara window and
+look at the result. On Windows that is the seven-step checklist in §7.9 — five minutes, no
+hardware, because *Microsoft Print to PDF* ships as standard. On macOS it is the same checklist
+plus M-2, and it needs a Mac, which this repository does not have and will not buy.
+
+**The minimum to close each:**
+
+- **M1-19** — §7.9 run and recorded on **both** platforms. Nothing else.
+- **D10** — the same, plus the judgement that the result is acceptable. If macOS fails M-4 or
+  M-5, §7.6's second rung is the documented response and D10 closes on *that* route instead,
+  with the finding proposed before it is built.
+- **Phase 10** — M1-19 and D10, plus M-7 (three spreadsheet readers) and M-8 (a monochrome
+  print, judged) for the two partial rows.
+
+**What must not happen** is any of these being closed on the strength of green CI, 52 headless
+PDFs, or 1 667 passing tests. None of them opens a print dialogue, and the whole value of this
+feature is in what the dialogue does.
 
 ---
 

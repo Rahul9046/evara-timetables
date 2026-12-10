@@ -309,6 +309,27 @@ disagree about whether a placement is legal, the product is broken.
   row. The view **groups** already-resolved lessons and resolves nothing: no span, no clash, no
   end time, no weekday, and never a judgement about whether a cause is impossible.
   [TIMETABLE-VIEWS.md](docs/TIMETABLE-VIEWS.md).
+- **A timetable goes out as one composed document, and a renderer never decides anything.**
+  `evara_report::output::compose` makes every judgement **once** — the merge height of a cell,
+  whether two lessons in it are a clash or an ordinary shared cell, whether an unplaced
+  occurrence is impossible, which sentences a reader must see — and the CSV, the workbook and the
+  printed page all **read** the result. `DocumentRenderer` is declared over the formats Evara
+  renders itself and the printed page is a **third consumer**, because the thing that paginates
+  it is the webview; a trait spanning all three would describe the print format least accurately
+  of the three. `CellLines` is the one caption, composed in Rust and read by the on-screen grid
+  too, so the screen and the printout cannot disagree about what a lesson is called. A **bulk**
+  request is always **one file** — never a file per entity and never a ZIP — which is what
+  removes generated filenames entirely, and both workbook shapes carry every selected entity so
+  no selection is ever truncated. Printing is the **platform's** own pipeline: one
+  `core:webview:allow-print`, **one `window.print()` call site**, page setup as CSS `@page`
+  because macOS exposes no programmatic route, and **no claim about the outcome** — neither
+  platform gives a completion signal, so *printed*, *saved*, *opened* and *cancelled* are each
+  unknowable and none is ever said. A long day axis is **paginated** into balanced groups of at
+  most five columns in the view, never by narrowing `day_ordinals`, because a narrowed document
+  would disclose *"days omitted"* falsely for page 1 of a set. **Native printing is not
+  verified** on either platform and nothing in this repository may say it is.
+  [adr/0060](docs/adr/0060-an-output-document-is-composed-once-and-rendered-many-times.md)–[0067](docs/adr/0067-a-long-day-axis-is-paginated-never-narrowed.md),
+  [TIMETABLE-OUTPUT.md](docs/TIMETABLE-OUTPUT.md), [CSV-OUTPUT-FORMAT.md](docs/CSV-OUTPUT-FORMAT.md).
 - **A report renders the rule's own sentence, and a label is never a scheduling input.**
   `explain()` belongs to the evaluator that produced the violation, so `evara-report` **calls**
   it rather than composing wording that would drift from the check
@@ -500,3 +521,4 @@ that into a red build rather than a wrong timetable.
 | `cargo run -p evara-cli -- import <archive.evara> --to <path.evaraproj> [--replace]` | Read an archive into a project file. Refuses an occupied destination without `--replace`, and **never deletes the project it replaced** |
 | `cargo run -p evara-cli -- report --project <path> --list` | What timetables a project holds, with the identifiers `--timetable` takes |
 | `cargo run -p evara-cli -- report --project <path> --timetable <id> --view teacher --all --format xlsx --to <file>` | Write a stored timetable out as a spreadsheet. Read-only on the project; **claims the destination**, so an existing file is refused rather than overwritten; exits 1 when the document reports something a reader must see |
+| `npm run dev` → a timetable → **Download…** / **Print…** | The same output from the interface: the open timetable's action row and every list row. [TIMETABLE-OUTPUT.md](docs/TIMETABLE-OUTPUT.md) |

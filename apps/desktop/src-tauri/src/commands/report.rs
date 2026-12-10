@@ -75,6 +75,16 @@ pub struct ReportFormatView {
     pub blurb: String,
     /// Whether page setup applies. False for a row stream, which has no page.
     pub has_page_setup: bool,
+    /// Above how many selected entities this format changes shape, where it has shapes.
+    ///
+    /// [`evara_report::output::SHEET_PER_ENTITY_LIMIT`], carried across so the dialogue's
+    /// *"38 teachers, one worksheet each"* notice is written from the **same number** the
+    /// renderer lays the workbook out by. A second copy of it in TypeScript is a rule
+    /// implemented twice, and the one that drifts is always the one that is only a sentence.
+    ///
+    /// `None` for a row stream: a CSV has one shape, so there is no threshold to cross and a
+    /// dialogue that showed one would be describing a decision nothing makes.
+    pub bulk_shape_limit: Option<usize>,
 }
 
 /// The IPC face of [`OutputOptions`].
@@ -196,12 +206,44 @@ pub struct ReportWriteView {
 // =======================================================================================
 // The commands
 // =======================================================================================
+//
+// ## Why every command here is `#[tauri::command(async)]`
+//
+// **Read out of `tauri-macros-2.7.1/src/command/wrapper.rs`, not assumed.** The attribute
+// decides an `ExecutionContext`, and the macro's own name for each outcome is the clearest
+// statement of what it does:
+//
+// | Declaration | `ExecutionContext` | the macro's `kind` | What runs it |
+// | --- | --- | --- | --- |
+// | `#[tauri::command]` on a sync `fn` | `Blocking` | `"sync"` | `body_blocking` calls the function **inline**, with no `spawn` anywhere in the generated body |
+// | `#[tauri::command(async)]` on a sync `fn` | `Async` | `"sync_threadpool"` | `body_async` wraps it in `resolver.respond_async_serialized(…)`, which is `crate::async_runtime::spawn` (`tauri-2.12.1/src/ipc/mod.rs:329,375`) |
+//
+// The inline case runs on whichever thread delivers the IPC message, and on desktop that is
+// the event loop's — `ipc/protocol.rs`'s `message_handler` is a `WebviewIpcHandler` the
+// runtime calls, and it reaches `Webview::on_message` with nothing in between. So a
+// **synchronous** report command composes and renders on the thread that also services the
+// window, and a 3 000-student workbook at its measured 2.5 s is 2.5 s of frozen interface.
+//
+// That is **not** fixed by the frontend awaiting a promise: `invoke` returns a promise either
+// way, and what the promise is waiting on is Rust that has already taken over the thread.
+// A13 asks for a responsive busy state, and a busy state that cannot paint is not one.
+//
+// `(async)` is the whole fix. It changes no signature, no name, no argument and no return
+// type — `report_formats`, `timetable_report_document` and `timetable_report_write` have
+// exactly the contract §12.2 specifies — and it needs no session, no progress event, no
+// cancellation and no thread of our own, which is what A13 forbids. The three bodies below
+// stay `pub(crate) fn` seams so the tests still reach them directly.
+//
+// The lock is released before the expensive part regardless: `read` returns owned values and
+// drops the guard, which is `ARCHITECTURE.md` §3.3's division. That was already true and is
+// a separate property from this one — releasing the lock stops a slow export blocking *other
+// commands*; moving off the thread stops it blocking *the window*.
 
 /// What this build can write.
 ///
 /// A command rather than a constant in the interface, so a format added in Rust appears in the
 /// dialogue without a second edit — and `OutputFormat::all` stays the one list.
-#[tauri::command]
+#[tauri::command(async)]
 #[allow(
     clippy::unnecessary_wraps,
     reason = "a command's signature stays Result"
@@ -232,6 +274,10 @@ pub fn report_formats() -> SetupResult<Vec<ReportFormatView>> {
                 // A CSV is a row stream and has no page, so a dialogue that offered paper and
                 // orientation for one would be offering a setting that does nothing.
                 has_page_setup: matches!(format, OutputFormat::Xlsx),
+                bulk_shape_limit: match format {
+                    OutputFormat::Xlsx => Some(evara_report::output::SHEET_PER_ENTITY_LIMIT),
+                    OutputFormat::Csv => None,
+                },
             }
         })
         .collect())
@@ -247,7 +293,7 @@ pub fn report_formats() -> SetupResult<Vec<ReportFormatView>> {
 /// [`SetupError::NotFound`] where the timetable or its cycle is gone; [`SetupError::Invalid`]
 /// where the request names something this timetable does not offer, or where the problem cannot
 /// be compiled at all.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn timetable_report_document(
     state: State<'_, AppState>,
     id: Uuid,
@@ -285,7 +331,7 @@ pub(crate) fn report_document(
 /// [`SetupError::NotFound`] for a timetable that is gone; [`SetupError::Failed`] for a write
 /// failure and for a destination that is already occupied — with the sentence the backend
 /// chose, which a screen phrases an offer around rather than re-wording.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn timetable_report_write(
     state: State<'_, AppState>,
     id: Uuid,

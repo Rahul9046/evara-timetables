@@ -112,7 +112,7 @@ for transactions, awkward across UI sessions). **Recommendation:** in-memory inv
 commands for M1, designed so a persisted log can back it later. `change_log` already
 captures the data-level history.
 
-### D10 — PDF generation
+### D10 — PDF generation — *decided for M1 in M11; **acceptance still open***
 
 Webview print-to-PDF (free, zero dependencies, uses the print stylesheet we need anyway,
 but gives limited control over pagination and page headers) vs. a Rust renderer
@@ -120,6 +120,29 @@ but gives limited control over pagination and page headers) vs. a Rust renderer
 M1, a renderer later behind `evara-report`'s renderer trait. Flagged because
 multi-page timetable printing with repeated headers is a common hard requirement in this
 product category and webview printing may not survive contact with it.
+
+**Decided as recommended**, recorded as
+[adr/0064](adr/0064-printing-goes-through-the-platforms-own-pipeline.md): the platform's own
+pipeline, one `core:webview:allow-print` permission, one `window.print()` call site, page setup
+as CSS `@page` because macOS exposes no programmatic route, and **no claim about the outcome**
+because neither platform gives a completion signal. No Rust PDF renderer, no `unsafe`, no new
+dependency.
+
+**This record's own risk — "may not survive contact with it" — survived on one engine and is
+untested on the other.** Measured over the production markup and stylesheet through the same
+Blink build the Windows webview runs, 52 PDFs: paper and orientation correct in all 52, the day
+header **repeated across a page boundary** in a single long table, 0 rows drawn on two pages, 4
+pages for 4 entities at all four page setups. One measured negative changed the design — a
+ten-day cycle as one table is 26.3 mm a column and 5.63 pt, so a long day axis is paginated into
+balanced groups of at most five days ([adr/0067](adr/0067-a-long-day-axis-is-paginated-never-narrowed.md)),
+which measures 50.33 mm and 7.5 pt.
+
+**D10 is not closed, and the reason is one sentence: nobody has pressed Print in a real Evara
+window, on either platform.** Nothing on WebKit at all, not even engine level. The minimum to
+close it is the seven-step checklist in M11's §7.9 — five minutes on Windows, no hardware, since
+*Microsoft Print to PDF* ships as standard — plus the same on a Mac, plus the judgement that the
+result is acceptable. If macOS fails, §7.6's second rung (opening the print HTML in the user's
+browser) is the documented response, and it was deliberately **not** adopted on suspicion.
 
 ### D11 — macOS distribution
 
@@ -936,9 +959,22 @@ lessons stacked inside them, which is why pagination rather than virtualisation 
 one is ever needed. [TIMETABLE-VIEWS.md](TIMETABLE-VIEWS.md) §9, reproducible from
 `evara-report`'s `projection::budget` with `--nocapture`.
 
-**One of the three figures this risk names is still unmeasured**: load time. M4's loader is a fixed
-statement count per load independent of school size, which is a strong argument and not a
-measurement, and M8 did not turn it into one.
+**Load time is measured too, in M11 Stage 2, and it was the last of the three.** `Scheduling::load`
+at 500 sections and 2 000 occurrences is **7.1 ms** on Windows and **4.57 – 5.83 ms** on macOS;
+`labels` 0.9 ms; `AssemblyReport::of` 7.6 ms. At four times `medium`'s size it is still
+single-digit milliseconds, which is M4's fixed-statement-count argument turned into a number.
+So **all three figures this risk names — load, solve and grid rendering — are now measured.**
+
+**Output's own figures, added by M11** (release, both platforms, byte-identical files): one
+teacher as a workbook 1.4 ms / 9 KB; **every teacher 65 ms / 276 KB**; every class section
+65 ms / 282 KB; **every student as one long-form workbook 2.48 s / 8.3 MB**, and as a CSV
+571 ms / 25.9 MB. The whole pipeline for the gate's case is ≈ 77 ms against a 1.5 s threshold.
+The bulk-student case is the one above it and ships synchronous behind a busy state, approved as
+**A13**.
+
+**What this risk still does not have is a peak-memory figure for output.** Only the solver's
+5.0 MiB working set is measured. An 8.3 MB workbook is assembled in memory before it is written,
+so the figure is bounded by something and nobody has read it.
 
 One note on the fixture half of the mitigation: the upper-end school is built in the test that
 measures it rather than added to M2's catalogue, whose largest fixture is `medium` at 500.

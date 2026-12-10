@@ -973,3 +973,174 @@
   margin-bottom: 10px;
   font-size: 13px;
 }
+
+/* ---- Download and Print, from the list and from the open timetable ------- */
+
+/*
+ * A list row's three actions. Wrapping rather than scrolling: the column is narrow on a small
+ * window and an action that is off the edge of a table nobody scrolls sideways is an action
+ * that is not there.
+ */
+.ttRowActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/*
+ * The Download dialogue. Taller than the transfer dialogues because it asks more: it is the
+ * one place in the application where every option of a document is chosen, and a scroll inside
+ * the dialogue is better than a dialogue taller than the window.
+ */
+dialog.confirm.ttDownload {
+  max-width: 660px;
+  max-height: min(88vh, 960px);
+  overflow-y: auto;
+}
+
+.ttDownloadWhat {
+  margin: 0 0 4px;
+}
+
+/*
+ * Each question is a `fieldset`, which is what gives the whole group one `disabled` while a
+ * write is in flight — a loop setting `disabled` on each control would be the same thing done
+ * by hand and one control short.
+ */
+.ttDownloadGroup {
+  margin: 0 0 12px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.ttDownloadGroup:disabled {
+  opacity: 0.6;
+}
+
+.ttDownloadGroup > legend {
+  padding: 0 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ttDownloadField {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  margin-bottom: 7px;
+  font-size: 13px;
+}
+
+.ttDownloadField > span:first-child {
+  flex: 0 0 7.5rem;
+  color: var(--text-muted);
+}
+
+.ttDownloadField select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ttDownloadCheck {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin-bottom: 5px;
+  font-size: 13px;
+}
+
+.ttDownloadCheck input {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.ttDownloadWho {
+  display: flex;
+  flex-direction: column;
+}
+
+.ttDownloadIndent {
+  margin-left: 22px;
+}
+
+/* The multi-select, bounded so a 3 000-student roster scrolls rather than filling the screen. */
+.ttDownloadChooser {
+  max-height: 11rem;
+  overflow-y: auto;
+  padding: 7px 9px;
+  margin: 2px 0 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.ttDownloadFormats {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ttDownloadFormat {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 13px;
+}
+
+.ttDownloadNote {
+  margin: 2px 0 6px;
+  font-size: 12px;
+}
+
+/*
+ * The two notices §11.3 requires, in a live region. Bordered rather than tinted alone, because
+ * the shape notice is information a user acts on and the cross-campus one is a disclosure.
+ */
+.ttDownloadNotices:empty {
+  display: none;
+}
+
+.ttDownloadNotice {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--info-bg);
+  font-size: 12.5px;
+}
+
+.ttDownloadNotice[data-notice="shared"] {
+  border-left-color: var(--warn, orange);
+  background: var(--warn-bg);
+}
+
+/*
+ * The busy line shares the dialogue footer with the two buttons, which is a flex row, so it
+ * takes a line of its own above them rather than squeezing them.
+ */
+.ttDownloadBusy {
+  flex: 1 1 100%;
+  order: -1;
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.ttDownloadDone {
+  margin-top: 10px;
+}
+
+.ttDownloadCaveats {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.ttDownloadCaveats li {
+  margin-bottom: 3px;
+}
