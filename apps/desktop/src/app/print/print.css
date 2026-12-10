@@ -255,6 +255,22 @@
 
 /* ------------------------------------------------------------------ one bell schedule */
 
+/*
+ * A panel **flows**, and that is measured rather than assumed: Stage 0's documents paginated
+ * correctly with no break between panels, and a forced one costs a sheet of paper per bell
+ * schedule.
+ *
+ * So `.pvPanel--last` is a marker this stylesheet deliberately does **not** read. It is in the
+ * markup so that "one panel per page" — the first rung of the proposal's §7.6 fallback ladder —
+ * is a rule added here and nothing else:
+ *
+ *     .pvPanel      { break-after: page; page-break-after: always; }
+ *     .pvPanel--last { break-after: auto; page-break-after: auto; }
+ *
+ * with the exemption spelled as a class for the same reason the sheets' is: a sibling
+ * `<section>` of another class would satisfy `:last-of-type`. Nothing selects it today, and
+ * that is the point — a page break nobody measured a need for is a wasted sheet.
+ */
 .pvPanel {
   margin-bottom: 11px;
 }

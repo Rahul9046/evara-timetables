@@ -617,6 +617,39 @@ describe("the table's semantics", () => {
     expect(first?.textContent).toContain("08:00–08:50");
   });
 
+  it("makes each panel its own addressable section, marking the last of its sheet", () => {
+    // Panels flow by default — Stage 0 measured that they paginate correctly with no break
+    // between them, and a forced break per panel costs a sheet per bell schedule. But "one
+    // panel per page" is §7.6's first fallback rung, so the markup carries what a stylesheet
+    // rule would need: a section per panel, its schedule, and a class on the last of each
+    // sheet. `:last-of-type` could not express that exemption — a sibling `<section>` of
+    // another class would match it, which is the trap the sheets already pay for.
+    render(<PrintDocument document={tenDayCycle()} />);
+    const panels = Array.from(document.querySelectorAll<HTMLElement>(".pvSheet > .pvPanel"));
+    expect(panels).toHaveLength(2);
+    expect(panels.map((one) => one.dataset.scheduleId)).toEqual([
+      id("schedule", 1),
+      id("schedule", 2),
+    ]);
+    expect(panels[0]?.classList.contains("pvPanel--last")).toBe(false);
+    expect(panels[1]?.classList.contains("pvPanel--last")).toBe(true);
+  });
+
+  it("marks the only panel of a single-panel sheet as its last", () => {
+    render(<PrintDocument document={teacherSingle()} />);
+    expect(document.querySelectorAll(".pvPanel--last")).toHaveLength(1);
+  });
+
+  it("marks the last panel of every sheet of a bulk document, not only the document's", () => {
+    render(<PrintDocument document={teachersBulk()} />);
+    // Four sheets, one panel each, so four last-panels — a per-document marker would give one
+    // and break the first three entities' boundaries if the rule were ever enabled.
+    expect(document.querySelectorAll(".pvPanel--last")).toHaveLength(4);
+    for (const sheet of Array.from(document.querySelectorAll<HTMLElement>(".pvSheet"))) {
+      expect(sheet.querySelectorAll(".pvPanel--last")).toHaveLength(1);
+    }
+  });
+
   it("renders one panel per bell schedule and never a merged axis", () => {
     // Two campuses on two bell schedules hold different slots over the same minutes, so their
     // period rows do not align. ADR 0033.

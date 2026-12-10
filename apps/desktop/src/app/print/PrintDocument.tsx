@@ -257,13 +257,30 @@ function Grid(props: {
  * names its own range, because a page showing days 6–10 with no note is a page a reader will
  * mistake for the whole cycle — and it is **not** a narrowed document: nothing here touches
  * `options.dayOrdinals`, so no `daysOmitted` disclosure can arise from pagination.
+ *
+ * ## Why a panel carries a last-of-sheet marker it does not currently use
+ *
+ * Panels **flow** by default, and that is measured rather than assumed: Stage 0's documents
+ * paginated correctly with no break between them, and a forced break per panel would cost a
+ * sheet of paper per bell schedule for no reason.
+ *
+ * But *"one panel per page"* is the first rung of the proposal's §7.6 fallback ladder, and if
+ * it is ever selected it must be **one stylesheet rule** rather than a change here — with the
+ * last panel of each sheet exempt. `:last-of-type` cannot express that exemption safely, which
+ * is the trap the sheets already pay for: a sibling `<section>` of another class would match
+ * it. So the marker is in the markup now, where it costs nothing, rather than being the thing
+ * somebody has to add under pressure.
  */
-function Panel(props: { panel: OutputPanel; entityName: string }) {
-  const { panel, entityName } = props;
+function Panel(props: { panel: OutputPanel; entityName: string; isLast: boolean }) {
+  const { panel, entityName, isLast } = props;
   const groups = dayGroups(panel.days);
 
   return (
-    <section className="pvPanel">
+    <section
+      className={`pvPanel${isLast ? " pvPanel--last" : ""}`}
+      data-schedule-id={panel.scheduleId}
+      data-last-panel={isLast ? "true" : undefined}
+    >
       <h3>
         {panel.scheduleName}
         {panel.campusName === null ? "" : ` · ${panel.campusName}`}
@@ -489,8 +506,13 @@ function Sheet(props: { sheet: OutputSheet; isLast: boolean }) {
           it is their timetable **here**. */}
       <Disclosures disclosures={sheet.disclosures} title="About this sheet" />
 
-      {sheet.panels.map((panel) => (
-        <Panel key={panel.scheduleId} panel={panel} entityName={sheet.scope.name} />
+      {sheet.panels.map((panel, at) => (
+        <Panel
+          key={panel.scheduleId}
+          panel={panel}
+          entityName={sheet.scope.name}
+          isLast={at === sheet.panels.length - 1}
+        />
       ))}
 
       <Appendix
