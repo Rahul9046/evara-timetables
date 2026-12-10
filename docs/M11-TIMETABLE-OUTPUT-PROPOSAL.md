@@ -1044,7 +1044,8 @@ Compared honestly, smallest first. **Verdicts updated after Stage 0 and Stage 3.
 
 ### 7.7 What was measured — Windows engine level
 
-**Stage 0** (`docs/prompt-runs/M11-STAGE0-PRINT-FEASIBILITY-REPORT.md`) rendered eight real
+**Stage 0** (whose report is kept as a local prompt-run artefact, not in the repository, with
+the spike branch `spike/m11-stage0-native-print` as its committed evidence) rendered eight real
 `OutputDocument`s into **76 PDFs** through headless Edge **158.0.4370.61**, the same product
 version the *Microsoft Edge WebView2 Runtime* reports on the measuring machine — which is what
 makes those numbers evidence about Evara's own window rather than about a browser, because on
@@ -1126,6 +1127,52 @@ the width that was measured and accepted**. The cost is named rather than hidden
 rotation prints as 3 + 3 on two sheets where one table at about 43 mm would very probably have
 been fine. That is the trade Stage 3 was told to make — prefer larger readable text, even where
 it costs pages — and it is the decision ADR 0067 records.
+
+### 7.9 The minimum native check, and how to reach the view before Stage 4
+
+Stage 3 adds **no entry point** — the `Print…` button is Stage 4's — so the view has to be
+reached before M-1 … M-6 can be run. These instructions live here, in the repository, rather
+than only in a prompt-run report, because they are the only thing between Stage 3 and its
+acceptance.
+
+**After Stage 4:** open a saved timetable, press **Print…**, and work through the checklist.
+
+**Before Stage 4:** render it from the start screen with a temporary, dev-gated branch in
+`App.tsx` —
+
+```tsx
+{import.meta.env.DEV && printing !== null && (
+  <PrintView document={printing} onClose={() => setPrinting(null)} />
+)}
+```
+
+— with `const [printing, setPrinting] = useState<OutputDocument | null>(null)` and a button
+that sets it. The quickest document is a fixture: `import { tenDayCycle } from
+"./print/fixtures"`, which is synthetic and is exactly the ten-day case M-6 asks about. For a
+**real** document, call `reportDocument(id, { ...defaultReportRequest("teacher"), format: null
+})` from `ipc/report.ts` against an open campus file. Then `npm run dev`. **Revert the patch
+afterwards** — development navigation is deliberately not part of this branch.
+
+**The checklist.** No hardware is needed: Windows ships *Microsoft Print to PDF* as a standard
+feature and macOS's panel carries **PDF ▸ Save as PDF**.
+
+| Step | Document | Look for |
+| --- | --- | --- |
+| 1 | `teacherSingle` | **M-1.** Press **Print…**. Does a dialogue appear at all, and is it Edge's print preview or the Windows print dialogue? On macOS, does the AppKit panel appear? |
+| 2 | the same dialogue | **M-4.** Does it already show **A4** and **Landscape**, or has it defaulted to Letter/portrait and overridden the CSS? The answer decides whether the interface needs to say more about paper |
+| 3 | the same dialogue | **M-3.** Choose *Microsoft Print to PDF* or **PDF ▸ Save as PDF**, save, open it: one page, the whole 5 × 5 grid, the break row visible, nothing clipped |
+| 4 | `longDay` | **M-5.** Expect 2 pages. On page 2, is the row of day headers repeated at the top? Is any period row cut in half across the boundary? |
+| 5 | `tenDayCycle` | **M-6.** Two tables of five, each headed *"Days 1–5 of 10"* / *"Days 6–10 of 10"*, 50 mm columns, 7.5 pt secondary lines. **Is it readable?** §7.7 gives the numbers; this is the human judgement on them |
+| 6 | `pinnedCells` | **M-8.** Print greyscale, or save as PDF and view in greyscale. Can you still tell a break from an empty cell, and find the `Clash ×2` cell? |
+| 7 | `teachersBulk` | **one entity a page.** Exactly 4 pages, one teacher each, no teacher spilling onto another's page |
+
+**macOS only — M-2.** Remove `"core:webview:allow-print"` from `capabilities/default.json`,
+restart `npm run dev`, and press Print. It should do **nothing to the printer** and the view
+should show its failure message rather than falling silent; the webview console should show the
+rejected `plugin:webview|print`. Put the line back — `capabilities.test.ts` fails until you do.
+
+**If step 2 fails on macOS**, §7.6's second rung is the response, and §9 of the Stage 3 brief
+binds: document the finding and propose the fallback **before** implementing it.
 
 ---
 
@@ -2044,8 +2091,8 @@ have been run and recorded.** Stage 3 is **implementation-complete with its nati
 acceptance pending**, and those are different things. M10 Stage 5's limitation 1 — nothing in
 CI drives a real Tauri window — is unchanged by M11, and M11 must not narrow it by implication.
 
-The minimum exercise that clears the Windows rows is in
-`docs/prompt-runs/M11-STAGE3-COMPLETION-REPORT.md` §15; it is a few minutes of clicking and it
+The minimum exercise that clears the Windows rows is **§7.9** of this document; it is a few
+minutes of clicking and it
 needs no hardware, because Windows ships the *Microsoft Print to PDF* driver as standard and
 macOS's panel carries **PDF ▸ Save as PDF**.
 
@@ -2250,8 +2297,7 @@ approval forbids.
 
 - ⏸ **M-1 … M-6 have not been run on either platform.** Stage 3's original exit criterion said
   *"run and recorded"*; it is **not met**, and the criterion is not being redefined. §15.5
-  carries the status per platform and `M11-STAGE3-COMPLETION-REPORT.md` §15 carries the
-  instructions.
+  carries the status per platform and §7.9 carries the instructions.
 - ⏸ No native-runtime claim is made anywhere. macOS has **no** engine-level figure either.
 
 Exit, restated honestly: **the code is complete and the acceptance is open.** The stage closes
@@ -2287,8 +2333,7 @@ splitting the spike from the stage.
 
 Numbering continues from 0059. **None is written yet**: Stage 4 owns the whole set, so that the
 eight land together and in order rather than leaving a gap in the sequence. 0067 was added by
-Stage 3 — the decision is recorded substantively in §7.8 and in
-`docs/prompt-runs/M11-STAGE3-COMPLETION-REPORT.md`, and the record itself is owed.
+Stage 3 — the decision is recorded substantively in §7.8, and the record itself is owed.
 
 | # | Title | Decides, and what it rejects |
 | --- | --- | --- |

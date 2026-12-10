@@ -1027,9 +1027,9 @@ product version the WebView2 runtime reports. It settled §7.3's two assumptions
 produced one decisive negative — a ten-day cycle as one table is 26.3 mm a column and 5.63 pt —
 and found two traps Stage 3 would otherwise have walked into: `:last-of-type` does not mean *the
 last sheet*, and Blink stops repeating a `thead` taller than a quarter of the page. No
-production code; the report is
-[M11-STAGE0-PRINT-FEASIBILITY-REPORT.md](prompt-runs/M11-STAGE0-PRINT-FEASIBILITY-REPORT.md),
-and `spike/m11-stage0-native-print` is kept unmerged as its evidence.
+production code; its findings are written into
+[M11-TIMETABLE-OUTPUT-PROPOSAL.md](M11-TIMETABLE-OUTPUT-PROPOSAL.md) §7.3 and §7.7, and
+`spike/m11-stage0-native-print` is kept unmerged as its evidence.
 
 ### Stage 3 — Print and PDF · code ✅ · native acceptance ⏸
 
@@ -1053,9 +1053,9 @@ and `spike/m11-stage0-native-print` is kept unmerged as its evidence.
 
 Stage 3 ships **no** Download dialogue, no bulk-download workflow and **no entry point** — the
 `Print…` button on the timetable screen is Stage 4's. So the view is complete and unreachable in
-the running application, which is why M-1 … M-6 need the instructions in
-[M11-STAGE3-COMPLETION-REPORT.md](prompt-runs/M11-STAGE3-COMPLETION-REPORT.md) §15 rather than a
-click.
+the running application, which is why M-1 … M-6 need
+[M11-TIMETABLE-OUTPUT-PROPOSAL.md](M11-TIMETABLE-OUTPUT-PROPOSAL.md) §7.9 — the minimum native
+check, and how to reach the view before Stage 4 — rather than a click.
 
 ### Stage 1 — Output foundation ✅
 
