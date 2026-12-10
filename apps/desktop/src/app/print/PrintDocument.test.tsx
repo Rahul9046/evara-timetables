@@ -425,7 +425,7 @@ describe("a sheet with nothing on it", () => {
     );
     const partial = document.querySelector<HTMLElement>('[data-state="partial"]');
     expect(partial?.textContent).toContain("3 lessons");
-    expect(partial?.textContent).toContain("are not shown below");
+    expect(partial?.textContent).toContain("are not shown in the grid below");
   });
 
   it("says so plainly when a document has no grids in it at all", () => {

@@ -496,8 +496,8 @@ function Sheet(props: { sheet: OutputSheet; isLast: boolean }) {
         </p>
       ) : sheet.omittedLessonCount > 0 ? (
         <p className="pvNothing" data-state="partial">
-          {lessons(sheet.omittedLessonCount)} of this {noun}&rsquo;s are outside what this
-          document was asked for and are not shown below.
+          {lessons(sheet.omittedLessonCount)} are outside what this document was asked for and
+          are not shown in the grid below.
         </p>
       ) : null}
 
