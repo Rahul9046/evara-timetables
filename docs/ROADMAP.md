@@ -1179,6 +1179,21 @@ which is **A13** in the proposal's §20, open for approval rather than decided.
 
 **Closes the milestone.**
 
+> **Stage 1 — a packaging and distribution proposal — is written and awaiting approval:**
+> [M12-PACKAGING-DISTRIBUTION-PROPOSAL.md](M12-PACKAGING-DISTRIBUTION-PROPOSAL.md), against
+> `develop` at `6bb64ee`. **Nothing is implemented.** It audits the twenty bundle-configuration
+> items (eleven already correct, four needing a change, three needing verification against a built
+> artefact, two needing a product decision), designs both platforms' installers, and proposes one
+> cohesive implementation PR followed by the consolidated acceptance session — which is **the same
+> session** as M11's outstanding native checklist, carried forward unweakened.
+>
+> Two of its findings correct assumptions in the bullets above. The licence manifest needs
+> `cargo-about` for Rust but **not** `license-checker` for npm: only five third-party npm packages
+> reach the bundle, against 244 Rust crates, so a script over the committed lockfile is more
+> reviewable than a dependency. And **"reproducible release build" is not claimed** — §6.6 explains
+> why the controls do not exist and substitutes artefact enumeration and commit traceability, which
+> are checkable. Signing stays **D11**, still unowned, now priced.
+
 ### Prerequisites, after the M11 stabilisation pass
 
 What was checked rather than assumed, so Phase 11 starts from facts. **Nothing here is
