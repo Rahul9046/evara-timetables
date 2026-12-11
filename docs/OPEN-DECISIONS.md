@@ -191,6 +191,27 @@ known that were not:
   application whose Print button nobody has pressed produces a trusted wrapper around an unexamined
   claim.
 
+**Acted on in M12 Stage 2, and the decision is still not taken.** Unsigned Windows and macOS
+installers now exist, which is what makes this decision answerable from evidence rather than from
+estimates. Three things it added:
+
+- **No signing configuration was added, deliberately.** `hardenedRuntime` already defaults to
+  `true` and is inert without an identity, so the macOS bundler never invokes `codesign`. Ad-hoc
+  signing (`macOS.signingIdentity: "-"`) was **not** configured either: Tauri is candid that it
+  *"does not prevent MacOS from requiring users to whitelist the installation"*, Evara needs no
+  entitlements, and it would have been a precaution against an imagined failure. It is held in
+  reserve as the first remedy if the universal bundle turns out not to launch.
+- **What the unsigned artefacts actually report is recorded rather than asserted.** The macOS
+  packaging job runs `codesign -dvvv`, `codesign --verify --deep --strict` and `spctl -a -vvv`
+  and prints the output; none of it is a gate, because the artefact is unsigned by choice and a
+  refusal is the expected answer.
+- **The user-facing consequence is written down for the audience that will meet it.**
+  [INSTALLATION.md](INSTALLATION.md) §6 explains SmartScreen and Gatekeeper, gives Apple's own
+  System Settings route verbatim, says plainly that **signing would not remove the SmartScreen
+  warning on day one** because reputation accrues to the certificate, and refuses to suggest
+  disabling either protection system. The release notes the workflow drafts carry the same
+  warning above the download table.
+
 ### D12 — Student clash semantics when membership is not modelled ✅ RESOLVED 2026-10-21 (M1)
 
 **Three answers, not two: `Overlaps`, `Disjoint`, `Indeterminate`.**
@@ -1105,6 +1126,29 @@ notice file is still owed; the inventory behind it now exists.** Four findings:
   one without a genuine requirement is what `CLAUDE.md` forbids. `cargo deny check licenses` stays
   exactly as it is — it enforces policy and emits no notice, which is what this entry has said
   since Phase 0.
+
+**Discharged in M12 Stage 2 as far as generation goes; the gate it adds is live.**
+`THIRD-PARTY-NOTICES.md` is generated from the dependency graph by
+`scripts/third-party-notices.mjs`, committed, installed beside the application on both
+platforms, attached to every release, and drift-checked in both `ci.yml` and `package.yml` — with
+`--require-full`, so the check can never pass because a tool was missing. `cargo deny` is
+untouched. Four things the implementation established that the entry above could not:
+
+- **Deduplicating licence texts would have deleted required attribution.** 31 Apache-2.0
+  sections collapse to 21 distinct texts and 31 MIT sections to 30 — because what differs
+  between two MIT copies *is* the copyright line. The document therefore carries every distinct
+  text (about 526 KB), grouped on the text itself and never on the SPDX id.
+- **The licence election for a dual-licensed crate is committed, not incidental.** It is the
+  *ordering* of `accepted` in `about.toml`, Apache-2.0 first, so the same crate elects the same
+  licence on every machine. Without that, a notice could cite a licence Evara did not take.
+- **MPL-2.0's §3.2 source-availability obligation has its own section**, naming all five
+  components with their upstream repository and crates.io URL, and stating that Evara modifies
+  none of them.
+- **The crate counts in the entry above are superseded.** `cargo tree --edges normal` traverses
+  *through* proc macros and is host-dependent for a cross-target query. Resolved per target:
+  **244 / 243 / 242**, union **267**, with **268** attributed — one documented over-inclusion
+  (`objc2-core-graphics`, reached only by cross-target feature unification). Over-attribution is
+  reported; under-attribution fails the build.
 
 ### R10 — A database-level SET NULL bypasses the revision contract
 

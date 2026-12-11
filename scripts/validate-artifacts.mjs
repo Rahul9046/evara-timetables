@@ -233,15 +233,31 @@ function readPlistKey(plist, key) {
   return null;
 }
 
-/** Mounts a DMG read-only, lists the .app inside it, and detaches. */
+/**
+ * Mounts a DMG read-only, lists the `.app` inside it, and detaches.
+ *
+ * **`yes` is piped to `hdiutil` deliberately.** A disk image carrying a software licence
+ * agreement makes `hdiutil attach` wait for the agreement to be accepted, and in a workflow
+ * there is nobody to accept it — the attach fails with the unhelpfully terse
+ * `hdiutil: attach canceled`. That is not hypothetical: it is how this function first failed,
+ * on a DMG that still had the EULA A-7 later removed.
+ *
+ * Feeding it an acceptance keeps the validator working **whether or not** the DMG has an
+ * agreement, which is the right dependency direction — a validator that only works on an
+ * artefact configured one particular way would stop being able to detect the other way.
+ */
 function listDmg(file) {
   const attach = spawnSync(
     "hdiutil",
     ["attach", "-nobrowse", "-readonly", "-plist", file],
-    { encoding: "utf8" },
+    { encoding: "utf8", input: "yes\n".repeat(8) },
   );
   if (attach.status !== 0) {
-    return { paths: null, method: `hdiutil attach failed: ${attach.stderr?.trim()}` };
+    return {
+      paths: null,
+      method:
+        `hdiutil attach failed: ${attach.stderr?.trim() || attach.stdout?.trim() || "no output"}`,
+    };
   }
   const mount = /<string>(\/Volumes\/[^<]+)<\/string>/.exec(attach.stdout);
   if (!mount) return { paths: null, method: "hdiutil attach produced no mount point" };
@@ -359,9 +375,34 @@ function peMachine(file) {
  * `capabilities.test.ts` independently pins the source file in ordinary CI, so the source and
  * the compiled result are each checked, by different means, in different jobs.
  */
+/**
+ * The plugin ACLs the application is allowed to carry.
+ *
+ * `tauri-build` collects a plugin's ACL manifest only for a plugin the application actually
+ * registers, and `lib.rs` registers exactly one — `tauri_plugin_dialog`. So the expected set is
+ * Tauri's own core modules plus `dialog`, and **`fs` is absent even though `tauri-plugin-fs` is
+ * linked** (it arrives as a library dependency of the dialog plugin). That absence is the
+ * strongest available statement that the fs commands are not part of the application's surface,
+ * and asserting the set is what keeps it true when somebody adds a plugin.
+ */
+const EXPECTED_ACL_MANIFESTS = [
+  "core",
+  "core:app",
+  "core:event",
+  "core:image",
+  "core:menu",
+  "core:path",
+  "core:resources",
+  "core:tray",
+  "core:webview",
+  "core:window",
+  "dialog",
+];
+
 function capabilitySurface() {
   const sourcePath = join(REPO_ROOT, "apps/desktop/src-tauri/capabilities/default.json");
   const resolvedPath = join(REPO_ROOT, "apps/desktop/src-tauri/gen/schemas/capabilities.json");
+  const manifestsPath = join(REPO_ROOT, "apps/desktop/src-tauri/gen/schemas/acl-manifests.json");
 
   if (!existsSync(resolvedPath)) {
     return {
@@ -411,7 +452,34 @@ function capabilitySurface() {
     );
   }
 
-  return { ok: problems.length === 0, problems, permissions: actual };
+  // ADR 0068 check six: which plugin ACLs the application carries at all.
+  let aclManifests = null;
+  if (!existsSync(manifestsPath)) {
+    problems.push(
+      `${manifestsPath} does not exist. Like capabilities.json it is a tauri-build output, so ` +
+        `this check must run after \`tauri build\` in the same checkout.`,
+    );
+  } else {
+    aclManifests = Object.keys(JSON.parse(readFileSync(manifestsPath, "utf8"))).sort();
+    const expected = [...EXPECTED_ACL_MANIFESTS].sort();
+    const unexpected = aclManifests.filter((m) => !expected.includes(m));
+    const absent = expected.filter((m) => !aclManifests.includes(m));
+    if (unexpected.length > 0) {
+      problems.push(
+        `the application carries ACL manifest(s) for plugin(s) it should not: ` +
+          `${unexpected.join(", ")}. A manifest appears only for a plugin the application ` +
+          `registers, so this means a plugin was added — which is a decision, not a drive-by.`,
+      );
+    }
+    if (absent.length > 0) {
+      problems.push(
+        `expected ACL manifest(s) missing: ${absent.join(", ")}. Either a plugin was removed ` +
+          `or Tauri's core module list changed; either way EXPECTED_ACL_MANIFESTS needs a look.`,
+      );
+    }
+  }
+
+  return { ok: problems.length === 0, problems, permissions: actual, aclManifests };
 }
 
 // --- checksums and manifest ------------------------------------------------------------------
@@ -513,7 +581,9 @@ async function validate(platform, dir, manifestPath) {
   manifest.capability = capability;
   if (capability.ok) {
     console.log("capability surface: unchanged");
-    console.log(`  compiled permissions: ${capability.permissions.join(", ")}\n`);
+    console.log(`  compiled permissions: ${capability.permissions.join(", ")}`);
+    console.log(`  plugin ACLs carried:  ${(capability.aclManifests ?? []).join(", ")}`);
+    console.log(`  (no fs/shell/http/os/process/updater ACL is present — ADR 0068)\n`);
   } else {
     failures += 1;
     console.error("FAIL: capability surface");

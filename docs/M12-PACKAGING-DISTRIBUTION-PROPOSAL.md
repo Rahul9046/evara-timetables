@@ -1217,22 +1217,31 @@ are a human session and what follows from it.
 
 Phase 11's roadmap bullets, made measurable, in the evidence-table shape Phases 9 and 10 used.
 
-| # | Criterion | Satisfied when |
-| --- | --- | --- |
-| P-01 | MSI and NSIS for Windows x64 | both built by the workflow, installed on a clean machine, A-05/A-06 ✅ |
-| P-02 | **Universal** macOS DMG | built, mounts, launches; **`lipo -archs` reports both architectures** (A-01). Intel launch (A-09) recorded — ✅ or ⏸, never assumed |
-| P-03 | Auto-updater off | `createUpdaterArtifacts: false`; no `updater:` permission; `capabilities.test.ts` green; the capability file inside the bundle byte-identical to the repository's (§10.4 step 5) |
-| P-04 | Icons and bundle metadata correct | §2.1's four states all resolved; no ❓ or ✎ left open |
-| P-05 | Third-party licence manifest generated and shipped | step 3's exit criterion, **plus A-17** — present in the *installed* application on both platforms |
-| P-06 | Artefacts attached to a tag | a tag produces a **draft** Release with three installers, `SHA256SUMS.txt`, notices and notes. **No push to any branch publishes anything** |
-| P-07 | Release build in CI | one dispatch and one tag run, both green, on free standard runners. **Not** a reproducibility claim (§6.6) |
-| P-08 | Installed-application smoke test | §11.1–§11.3 complete, every row recorded |
-| P-09 | **M11's native output acceptance** | §11.4 complete. **M-1 and M-3 ✅ on both platforms closes M1-19**; M-4 … M-6 and the judgement closes **D10**; M-7 and M-8 close §18's two ◐ rows |
-| P-10 | Performance characterised, not assumed | §11.5's ladder climbed as far as it goes, with the stopping point and the numbers recorded. **A defect is declared from a window measurement or not at all** |
-| P-11 | No development or user content in any artefact | §10.4 passes, **including on a poisoned artefact** |
-| P-12 | No capability widening | P-03's bundle-level assertion |
-| P-13 | Data safety | **A-12 above all**: uninstall, and the project file in Documents is still there. Plus A-11, A-13, A-14 |
-| P-14 | Documentation | `docs/INSTALLATION.md` exists and step 8's criterion holds; ROADMAP and OPEN-DECISIONS record the outcome |
+> **Assessed at the end of Stage 2.** States: ✅ satisfied · ◐ partly · ⏸ pending (nobody has
+> done it) · ✗ not satisfied. **Stage 2 built the installers and validated their contents; it
+> ran no installer.** So every row whose criterion contains the word *installed*, *launches* or
+> *printed* is ⏸ by construction, and the deferral is a fact about the work rather than a
+> judgement about it. §21 is the implementation record and
+> `prompt-runs/M12-ACCEPTANCE-RECORD.md` is where Stage 3 writes the rest.
+>
+> **Current tally: 6 satisfied, 3 partly, 5 pending, 0 not satisfied.**
+
+| # | Criterion | State | Satisfied when / where it stands |
+| --- | --- | --- | --- |
+| P-01 | MSI and NSIS for Windows x64 | ◐ | **Both are built and validated** — architecture, version, product name, publisher, upgrade code, payload contents, licence and notices present. **Not installed on a clean machine**, so A-05/A-06 are ⏸ |
+| P-02 | **Universal** macOS DMG | ◐ | **Built; `lipo -archs` reports `x86_64 arm64`** on the executable inside the mounted DMG and on the built `.app`; `Info.plist` version, identifier and minimum system version asserted; the DMG mounts in CI. **Nothing has launched it** — A-08 and A-09 are ⏸, and A-01 is not evidence for either |
+| P-03 | Auto-updater off | ✅ | `createUpdaterArtifacts: false`; no `updater:` permission in the compiled capability set; `capabilities.test.ts` green; the validation job refuses any `.sig` or `updater` path in a payload. **The original wording of this row was not implementable** — see §21.3 |
+| P-04 | Icons and bundle metadata correct | ✅ | §2.1's twenty items all resolved: publisher and copyright set, `version` removed, upgrade code pinned, resources added, source maps off. No ❓ or ✎ left open |
+| P-05 | Third-party licence manifest generated and shipped | ✅ | generated from the dependency graph, drift-checked in two workflows, and **asserted present inside the artefact** on both platforms (A-17). §21.2 |
+| P-06 | Artefacts attached to a tag | ⏸ | the tag path is implemented and its cheap half is exercised, but **no tag has been pushed** — doing so would consume `v0.1.0`, which needs approval. §21.4 |
+| P-07 | Release build in CI | ◐ | the packaging workflow runs green on free standard runners and produces real installers, so the **build** half is satisfied; the **tag** half is ⏸ with P-06. **Not** a reproducibility claim (§6.6) |
+| P-08 | Installed-application smoke test | ⏸ | §11.1–§11.3. Nobody has installed anything |
+| P-09 | **M11's native output acceptance** | ⏸ | §11.4. **Nobody has pressed Print.** M1-19 and D10 stay open |
+| P-10 | Performance characterised, not assumed | ⏸ | §11.5's ladder has not been climbed. **No defect is declared from M11's standalone figures** |
+| P-11 | No development or user content in any artefact | ✅ | the rules are unit-tested over 27 cases including a real poisoned payload, then applied to the extracted installers. The spike directories' absence is now established **against the artefact**, which is what M11's handoff asked for |
+| P-12 | No capability widening | ✅ | the compiled capability set equals the committed source, checked in the build that produced the artefact; `capabilities.test.ts` pins the source independently |
+| P-13 | Data safety | ⏸ | **A-12 above all**: uninstall, and the project file in Documents is still there. Structurally safe and untested |
+| P-14 | Documentation | ✅ | `docs/INSTALLATION.md` exists, written for administrators rather than developers; README links it; ROADMAP and OPEN-DECISIONS record the outcome |
 
 **Phase 11 closes when P-01 … P-14 are satisfied *or* explicitly deferred with a reason.**
 It does **not** close on a green packaging workflow. And P-09 is the one that may stay open through
@@ -1318,6 +1327,17 @@ to a line count.
 | `docs/ROADMAP.md`, `docs/OPEN-DECISIONS.md`, `README.md`, `CLAUDE.md` | the outcome, the commands table row, and D11/R7's resolution or continued deferral |
 | `docs/prompt-runs/M12-ACCEPTANCE-RECORD.md` | **new** — §11.6 |
 
+**Six files the list above did not anticipate**, added during Stage 2 and each with its reason:
+
+| File | Why it was not foreseen |
+| --- | --- |
+| `scripts/validate-artifacts.mjs` | **the biggest omission.** §10.4 specified seven validation steps and §15 made them a numbered deliverable, but §19 never listed the script that performs them |
+| `scripts/notices-native.md` | §8.5 said the notice would cover "vendored native components" without saying where that prose would live. It cannot be generated — `cargo about` reports `libsqlite3-sys` as MIT and is silent about the C it compiles — so it is hand-written and version-substituted |
+| `apps/desktop/src-tauri/tauri.macos.conf.json` | foreseen as a *possibility* in the row above; A-7's evidence turned it into a file |
+| `.github/workflows/ci.yml` | departure **S-2**, which §19 explicitly listed under *deliberately not touched* |
+| `docs/adr/0068-…md` and `docs/adr/README.md` | departure **S-1** produced a substantive architectural decision, and §15 of the brief says to record one when it arises |
+| `docs/prompt-runs/M12-STAGE2-COMPLETION-REPORT.md` | the report itself |
+
 **Deliberately not touched in Stage 2:** `.github/workflows/ci.yml` · `deny.toml` · any `Cargo.toml`
 · `Cargo.lock` · `package-lock.json` · `capabilities/default.json` · any migration · any crate's
 source except the one doc comment above. **No existing licence or security gate is weakened.**
@@ -1402,3 +1422,160 @@ capabilities/default.json, src/lib.rs}` · `apps/desktop/src/app/capabilities.te
 `docs/{ROADMAP.md, OPEN-DECISIONS.md, M11-TIMETABLE-OUTPUT-PROPOSAL.md}` ·
 `docs/prompt-runs/M11-FINAL-STABILIZATION-REPORT.md` · `directories` 6.0.0 vendored source ·
 `cargo tree` and `cargo deny list` output, as quoted.
+
+---
+
+## 21. Stage 2 implementation record
+
+**Added 2026-12-11, after implementation.** Stage 1 above is the specification as approved; this
+section is what was built, what it cost, and the five places implementation contradicted the
+specification. Where the two disagree, **this section is authoritative** and the superseded text
+is left standing rather than quietly rewritten.
+
+Stage 2 is **packaging-complete, not acceptance-complete.** It produced installers and validated
+their contents. **It installed nothing, launched nothing and printed nothing.** §16 is the
+criterion-by-criterion state and `prompt-runs/M12-ACCEPTANCE-RECORD.md` is Stage 3's record.
+
+### 21.1 The approved decisions, as implemented
+
+| # | Decision | As built |
+| --- | --- | --- |
+| **A-1** | `bundle.publisher` | `"Evara Timetables"`. Verified in the MSI's own property table (`Manufacturer`) by the validation job, not inferred from the config |
+| **A-2** | `bundle.copyright` | `© 2026 Evara Timetables contributors. Licensed under the Apache License, Version 2.0.` Reaches the Windows file properties and `NSHumanReadableCopyright`; the macOS job prints the `Info.plist` so it is readable in the log |
+| **A-3** | One version source | `version` removed from `tauri.conf.json`. `scripts/check-version.mjs` refuses its return, refuses a crate that pins its own version, checks the three npm manifests and validates a release tag. **19 self-test cases**, positive and negative. The resolution is then confirmed **against the artefacts** rather than assumed: the MSI's `ProductVersion` and the `.app`'s `CFBundleShortVersionString` are both asserted to equal `0.1.0` |
+| **A-4** | No production source maps | `sourcemap: false`. `dist/` fell from 3.3 MB to 0.68 MB; no `.map` file and no `sourceMappingURL` remains, and the validation rules refuse a `.map` in a payload so it cannot come back unnoticed |
+| **A-5** | Both Windows installers, modes unchanged | NSIS per-user, MSI per-machine. Neither `installMode` set. [INSTALLATION.md](INSTALLATION.md) §1 explains which is which to the person choosing |
+| **A-6** | `downloadBootstrapper` kept | unchanged. The offline prerequisite is §2 of the installation guide, with Microsoft's own standalone installer as the operator step |
+| **A-7** | DMG licence agreement | **suppressed on macOS, decided from the artefact.** The brief required looking before deciding, and the first macOS build answered in its own words — `Adding EULA resources… Successfully added the EULA license`. So `tauri.macos.conf.json` unsets `licenseFile` (RFC 7386 merge: `null` removes a key), which is the smallest platform-specific change. Apache-2.0 is a grant, not a contract a user accepts, and it was an extra click in front of a file the user had already chosen to download. Nothing is lost: `bundle.resources` installs `LICENSE` at `Contents/Resources/LICENSE`, where the validator asserts it. **Windows licence behaviour is untouched**, and the `udifderez` step stays so the decision keeps being checked rather than assumed to have stuck |
+| **A-8** | Uninstall preserves everything | nothing moved. The settings database stays at `%APPDATA%\Evara\Evara Timetables\data\`; the stale doc comment in `settings.rs` was corrected to the real macOS path, `app.Evara.Evara-Timetables`, with the behaviour untouched. The distinction the NSIS checkbox actually draws — WebView2 cache, not Evara's settings — is documented in three places and **is still an argument rather than a test** until A-12 and A-13 are run |
+| **A-9** | Unsigned, no purchase | no signing identity, and **no ad-hoc signing either** — `signingIdentity: "-"` buys no removed warning and would have been a precaution against an imagined failure. Held in reserve if the universal bundle does not launch. `codesign` and `spctl` output is **recorded, never asserted** |
+| — | WiX upgrade code | pinned to `b9677359-3e60-5ef4-abf2-14bfd38cd41b`, which `tauri inspect wix-upgrade-code` reports as both the derived value *and* the override, so identity is preserved exactly. Asserted against the MSI's `UpgradeCode` property |
+| — | `bundle.resources` | `LICENSE` and `THIRD-PARTY-NOTICES.md`, in the **map** form. The array form routes a `../` source to `_up_/_up_/…` inside the bundle — `tauri-utils`' `resource_relpath` is explicit about it — so the map form is what puts them at a sane path |
+
+### 21.2 What measuring the dependency graph actually found
+
+The brief required the Stage 1 counts to be re-verified rather than carried forward. They moved,
+twice, and both corrections matter.
+
+**Stage 1's "244 crates" was unique crate *names* from `cargo tree --edges normal`.** Two things
+are wrong with that as a measure of what ships:
+
+- `cargo tree --edges normal` follows normal edges **through a proc macro**. `indexmap 1.9.3` and
+  `hashbrown 0.12.3` reach Evara only as
+  `… → schemars → tauri-utils → tauri-codegen → tauri-macros (proc-macro) → tauri`, so they run
+  on the build machine and are in no shipped binary.
+- A cross-target query is **host-dependent**. Asked on Windows for `x86_64-apple-darwin` it
+  answers **246**, including `windows-sys`, `windows-link` and `winapi-util` — Windows crates in
+  a macOS graph, arriving through feature unification across the host's build-dependency tree.
+  Asked on Linux: **243**.
+
+That second point was not an academic observation. The first implementation printed per-target
+counts into the generated notice, and the drift check failed in CI on exactly that line — a
+committed file cannot contain a figure that depends on who generated it. `generate` now calls
+`cargo tree` zero times.
+
+**Resolved per target by `cargo-about`** — which resolves platform *and* features for the target
+it is asked about:
+
+| Shipping target | Third-party crates |
+| --- | --- |
+| `x86_64-pc-windows-msvc` | **244** |
+| `x86_64-apple-darwin` | **243** |
+| `aarch64-apple-darwin` | **242** |
+| union of the three | **267** |
+| attributed in the notice | **268** |
+
+The figures reconcile exactly: `cargo tree` on a Windows host reports 246, which is 244 plus the
+two proc-macro-only crates. And the notice's 268 exceeds the union by one — `objc2-core-graphics`,
+reached through `objc2-ui-kit`, which is `tao`'s **iOS** path, and present only because the notice
+is generated by a single invocation carrying all three targets, which unifies features across
+them. Generating from three per-target runs would give the exact set at the cost of merging three
+renderings and their deduplicated licence texts; **attributing one crate too many is the better
+trade**, so over-attribution is reported and under-attribution fails the build.
+
+**Three further findings from building the notice:**
+
+- **Deduplicating licence texts would have deleted required attribution.** 31 Apache-2.0 sections
+  collapse to 21 distinct texts and 31 MIT sections to 30 — because what differs between two MIT
+  copies *is* the copyright line. Grouping is therefore on the **text**, never the SPDX id, and
+  the document is ≈526 KB as a direct consequence.
+- **`license-checker` was not needed and is not used.** Five third-party npm packages reach the
+  bundle. A script over the already-committed lockfile is the better artefact, and §9's rule
+  against a dependency without a requirement applies directly. Two npm details only surfaced by
+  reading the packages: `@tauri-apps/api` ships **two** licence files and now contributes both,
+  and `@tauri-apps/plugin-dialog` ships only an SPDX metadata document, so it is listed as
+  declaring a licence whose text the document already carries.
+- **The vendored engine is SQLite 3.54.1**, read from the header `libsqlite3-sys 0.39.1` actually
+  compiles, with its source id. No generator reports it — `cargo about` sees the MIT wrapper and
+  not the ~9 MB of public-domain C — which is why `scripts/notices-native.md` exists.
+
+### 21.2a Two things the artefacts raised that nobody had asked about
+
+Both are **reported, not changed**: each is a product decision, and neither is a defect.
+
+#### The shipped executable is `evara-desktop.exe`, not `Evara Timetables.exe`
+
+Tauri renames the main binary **only** when `mainBinaryName` is set in the config (`tauri-cli`'s
+`rename_app` is an `if let Some(main_binary_name) … else { Ok(bin_path) }`). Evara does not set
+it, so the binary keeps its Cargo name while the product, both installers, the install directory
+and the Start Menu entry are all *Evara Timetables*. The practical effect is that a user who
+opens Task Manager, or looks inside `%LOCALAPPDATA%\Evara Timetables`, sees `evara-desktop.exe`
+under a shortcut that says Evara Timetables.
+
+It is **not wrong** — nothing is broken and nothing is misattributed — it is merely scruffier
+than the rest of the metadata M12 tidied. Setting `mainBinaryName: "Evara Timetables"` would fix
+it and would also put a space in an executable name and move `${MAINBINARYNAME}` through the NSIS
+template and the WiX shortcut wiring, none of which anybody has exercised. **The brief did not
+ask for it, so it was not done.** ❓ A decision for whoever owns A-1 and A-2, which are the same
+kind of question.
+
+Found because the first validation run failed on it: the rules asserted the name the product
+*has* rather than the name the file *carries*. The rules now accept either, name both in the
+failure message, and — since a rule being wrong about a name is the likeliest cause of this check
+failing — print the payload they were looking at.
+
+#### A-1's chosen value doubles the MSI's registry key
+
+`bundle.publisher: "Evara Timetables"` is the value the brief approved and is what shipped. One
+consequence surfaced while verifying the MSI against its own template: WiX writes install
+metadata to `HKMU\Software\{{manufacturer}}\{{product_name}}`, so with the publisher equal to the
+product name the key is `Software\Evara Timetables\Evara Timetables`.
+
+Harmless — nothing reads it but the installer — and worth knowing because Evara's **own** settings
+directory uses a different organisation name: `directories::ProjectDirs::from("app", "Evara",
+"Evara Timetables")` gives `%APPDATA%\Evara\Evara Timetables\`. So *Evara* is the organisation in
+one place and *Evara Timetables* in the other.
+
+❓ If the owner would rather these agree, `publisher: "Evara"` gives `Software\Evara\Evara
+Timetables` and matches the settings path. **It was not changed**, because §3 of the brief named
+the value and a publisher string is exactly the kind of thing that should not drift from what was
+approved on an engineer's aesthetic judgement.
+
+### 21.3 Six departures from the specification
+
+| # | Departure | Why |
+| --- | --- | --- |
+| **S-1** | **§10.4 step 5 is superseded.** It asked for the capability JSON *inside the bundle* to be byte-identical to `capabilities/default.json`. **There is no such file** — Tauri 2 resolves the ACL at build time and `generate_context!` compiles it in. The equivalent that is verifiable is `gen/schemas/capabilities.json`, a build output of the same build, compared against the committed source | Recorded as [ADR 0068](adr/0068-the-compiled-capability-surface-is-what-ships.md), with the rejected alternatives — above all grepping the binary, which would fail on a correct build because `tauri-plugin-fs` is *linked* (via the dialog plugin) while none of its commands is *granted* |
+| **S-2** | **`ci.yml` was modified**, which §14 discourages. Four steps added to the `static` job: `cargo-about`, the version check, the notice drift check (`--require-full`) and the artefact-rule self-test | It is the only workflow that runs on every pull request; `package.yml` runs on a dispatch or a tag. Without them a dependency bump would not fail until somebody packaged a release, which is the wrong place to learn the notice no longer describes the binary. Added to the job that **already** installs a cargo tool by exactly this mechanism — no job, matrix, secret or permission added |
+| **S-3** | **The packaging workflow carries a temporary `push` trigger** on `feat/m12-packaging` | §7 required the workflow to be verifiable before merge. `workflow_dispatch` is only dispatchable once the file is on the **default** branch, which is `main`, and this repository integrates through `develop` — so the dispatch path is unreachable from a feature branch. A `push` trigger has no such rule. Scoped to one branch, which is deleted on merge; **remove the trigger when the PR lands** |
+| **S-4** | **The notice drift check has two modes**, where §6 implies one | *"Do not silently skip notice verification when a tool is unavailable"* and *"keep ordinary developer verification practical"* pull in opposite directions when the tool is a 30 MB download. The resolution is a **loud** two-mode check: full byte comparison with `cargo-about`, a structural cross-check against cargo's own graph and the lockfile without it, the mode named in every line of output, and `--require-full` making the weak path an error — which is what both workflows pass |
+| **S-5** | **The version checker is self-testing rather than a vitest suite** | §5 required positive and negative tests. The only vitest project is `apps/desktop`, whose `include` is `src/**/*.test.{ts,tsx}`; reaching a root-level script would have meant either widening that glob across the Vite root or adding a second test project and a lockfile change. `--self-test` over a pure checker gives 20 table-driven cases, including every negative, with no new dependency. The same pattern gives the artefact rules 30 cases |
+| **S-6** | **Artefact validation is a *step inside* each platform job, not a job of its own** | §6.3 sketched a separate `validate` job. It cannot be one: the capability check compares `gen/schemas/capabilities.json`, a **build output** of the build that produced the artefact, so it needs the same runner and the same checkout; and the macOS inspection needs `lipo`, `hdiutil`, `codesign` and `plutil`, so it needs a Mac. A separate job would have to re-download the artefacts and could still not do either check — while re-running the rules it had already run, which §7's *"avoid duplicate builds and unnecessary executions"* rules out. The brief's four verification targets are therefore met by: CI, the Windows job, the macOS job, and the validation **step** in each — plus the release job's independent `sha256sum -c` over the published set |
+
+### 21.4 What was verified, and what was not
+
+| | |
+| --- | --- |
+| **Preflight gates** | ✅ green: version consistency and its 19 self-tests, the notice drift check in **full** mode, per-target completeness, the artefact rules and their 27 cases including a real poisoned payload, and `cargo deny check licenses bans sources advisories` |
+| **Ordinary CI** | ✅ green, including the four new steps in the `static` job |
+| **Windows installers** | built and validated — see §21.5 |
+| **macOS universal DMG** | built and validated — see §21.5 |
+| **The release path** | **⏸ not exercised.** Its cheap half — tag-versus-version validation — is exercised by `check-version.mjs`'s self-tests, and the job itself has never run, because triggering it means pushing `v0.1.0` and **consuming the intended first release tag is not Stage 2's decision to take.** The job is `--draft` and gated on `is_release`; nothing automatic can publish |
+| **Installation, launch, printing, uninstall** | **⏸ nothing.** This is Stage 3, and the acceptance record marks every such row pending rather than passed |
+| **Reproducibility** | **not claimed** (§6.6). Artefact enumeration and commit traceability are what the build manifest provides instead |
+
+### 21.5 Artefact results
+
+Recorded in `prompt-runs/M12-STAGE2-COMPLETION-REPORT.md` §7–§12: exact filenames, sizes,
+SHA-256 digests, the architecture and signature inspection, the DMG's licence-agreement state
+(which decides **A-7**), the MSI property table, and the workflow run that produced them.

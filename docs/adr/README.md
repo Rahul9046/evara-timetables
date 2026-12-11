@@ -73,6 +73,7 @@ tempted to undo it without knowing why.
 | [0065](0065-a-destination-claim-is-a-general-purpose-device.md) | A destination claim is a general-purpose device rather than part of the transfer protocol | Accepted |
 | [0066](0066-an-exported-timetable-discloses-what-it-does-not-contain.md) | An exported timetable discloses what it does not contain, and the mandatory sentences are unsuppressible | Accepted |
 | [0067](0067-a-long-day-axis-is-paginated-never-narrowed.md) | A long day axis is paginated into balanced groups of at most five days, in the view, never by narrowing the document | Accepted |
+| [0068](0068-the-compiled-capability-surface-is-what-ships.md) | The compiled capability surface is what ships, so packaging verifies that rather than a bundled file that does not exist | Accepted — supersedes M12 proposal §10.4 step 5 |
 
 Statuses: **Proposed** (awaiting a decision), **Accepted**, **Superseded by NNNN**,
 **Deprecated**. Accepted records are not edited to reflect a change of mind — a new

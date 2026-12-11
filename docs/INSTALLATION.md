@@ -47,7 +47,8 @@ people.
 | Installs for | just you | everyone on the machine |
 | Administrator needed | **no** | **yes** |
 | Installs into | `%LOCALAPPDATA%\Evara Timetables` | `C:\Program Files\Evara Timetables` |
-| Start Menu / desktop shortcut | yes | yes |
+| Start Menu entry | yes — you can choose the folder | yes |
+| Desktop shortcut | **only if you tick the box** on the installer's last page | yes, automatically |
 | Deployable by Group Policy / Intune | awkwardly | **yes — this is its purpose** |
 
 ---
@@ -121,8 +122,10 @@ is what code signing does, and these builds are not signed.
    PC"* or *"Microsoft Defender SmartScreen prevented an unrecognised app from starting"*.
    This is expected — see [§6](#6-about-those-security-warnings).
    Click **More info**, then **Run anyway**.
-3. Follow the installer. No administrator password is requested.
-4. Evara appears in the Start Menu and on the desktop.
+3. Follow the installer. No administrator password is requested. You can choose the Start Menu
+   folder, and the last page offers a **desktop shortcut** — tick it if you want one, because
+   this installer does not create one otherwise.
+4. Evara appears in the Start Menu.
 
 ### The `.msi`, for a managed or shared machine
 
@@ -131,7 +134,8 @@ is what code signing does, and these builds are not signed.
 2. SmartScreen may warn, as above.
 3. **Windows will ask for administrator permission.** This is correct: this installer writes to
    `C:\Program Files` and installs for every user on the machine.
-4. Follow the installer.
+4. Follow the installer. This one creates the Start Menu entry **and** a desktop shortcut for
+   every user, without asking.
 
 For silent deployment:
 
@@ -261,9 +265,14 @@ copies, because the two install to different places. On macOS, replace the app i
 | Windows | **Settings ▸ Apps ▸ Installed apps**, find *Evara Timetables*, **Uninstall** |
 | macOS | Drag **Evara Timetables** from Applications to the Trash |
 
-**Your project files are never deleted by uninstalling.** This is structural rather than a
-promise: the uninstaller removes only what it installed, and a project file is never in the
-installation folder.
+**Uninstalling should never delete your project files**, and the reason is structural rather
+than a policy: the uninstaller removes only what it installed, and a project file is never in the
+installation folder — it is wherever you saved it.
+
+That is an argument from how the installers are built, and it has **not yet been confirmed by
+somebody uninstalling on a real machine** — see §10. It is the first thing that pass will check.
+In the meantime, the advice that costs nothing: **keep a `.evara` export of anything you care
+about**, the same way you would keep a copy of an important spreadsheet.
 
 #### What the Windows "delete application data" checkbox actually does
 

@@ -50,9 +50,17 @@ on:
 permissions:
   contents: read
 
+# Supersede a branch run, never a tag run — the same shape `ci.yml` uses, and for the same
+# reason read from the other direction.
+#
+# The group keys on `github.ref`, so a tag already has a group of its own and can never be
+# superseded by anything. What the expression protects against is the opposite mistake: with an
+# unconditional `false`, two pushes to one branch **serialise** — the second waits out the
+# first, which on this workflow is two release builds and most of an hour. Observed, not
+# theorised: it is what happened on the second and third pushes of this branch.
 concurrency:
   group: package-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -199,6 +207,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: package-windows
+          # Save the cache even when a later step fails. Observed cost of the default: the
+          # first Windows job failed in *validation*, after a clean release build, so the build
+          # cache was discarded and the next run recompiled the whole workspace from cold. Every
+          # failure this workflow has had has been after the compile, which is exactly the case
+          # this setting exists for. `CARGO_INCREMENTAL=0`, so what is cached is finished
+          # artefacts rather than incremental state.
+          cache-on-failure: true
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -323,6 +338,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: package-macos-universal
+          # Save the cache even when a later step fails. Observed cost of the default: the
+          # first Windows job failed in *validation*, after a clean release build, so the build
+          # cache was discarded and the next run recompiled the whole workspace from cold. Every
+          # failure this workflow has had has been after the compile, which is exactly the case
+          # this setting exists for. `CARGO_INCREMENTAL=0`, so what is cached is finished
+          # artefacts rather than incremental state.
+          cache-on-failure: true
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -414,15 +436,40 @@ jobs:
       # A-7: inspect the DMG's software-licence-agreement state before deciding whether to
       # suppress it. `udifderez` lists the resource fork a `--eula` adds (`LPic`, `TEXT`,
       # `STR#`); an empty result means the DMG opens without a click-through.
+      # A-7's standing check. Three outcomes, never two: an SLA was found, none was found, or
+      # the tool could not tell. The first version of this step collapsed the last two and
+      # reported "no SLA" for a DMG that demonstrably had one — the bundler had just logged
+      # `Adding EULA resources` — which is exactly the kind of false green this repository is
+      # not allowed to print. `udifderez` output is now shown rather than swallowed, and the
+      # bundler's own `--eula` argument is the corroborating evidence.
       - name: Does the DMG carry a licence agreement?
         run: |
           DMG="dist-artifacts/Evara-Timetables_${{ needs.preflight.outputs.version }}_macos-universal.dmg"
-          echo "--- hdiutil udifderez (SLA resources) ---"
-          if hdiutil udifderez "$DMG" 2>/dev/null | grep -E "'(LPic|TEXT|STR#|RTF )'" ; then
-            echo "RESULT: the DMG carries a software licence agreement (click-through on open)."
+
+          echo "--- hdiutil udifderez (raw resource fork) ---"
+          set +e
+          REZ=$(hdiutil udifderez "$DMG" 2>&1)
+          REZ_STATUS=$?
+          set -e
+          echo "$REZ" | head -40
+          echo "--- udifderez exit status: $REZ_STATUS ---"
+
+          if [ "$REZ_STATUS" -ne 0 ]; then
+            echo "RESULT: UNDETERMINED — udifderez could not read a resource fork."
+            echo "        That is also what a DMG with no resource fork looks like, so this is"
+            echo "        reported as undetermined rather than as an absence."
+          elif echo "$REZ" | grep -qE "LPic|'TEXT'|'STR#'|'RTF '"; then
+            echo "RESULT: the DMG CARRIES a software licence agreement (click-through on open)."
           else
-            echo "RESULT: no SLA resource found — the DMG opens without a click-through."
+            echo "RESULT: no SLA resource in the fork udifderez returned."
           fi
+
+          echo "--- corroboration: did the bundler pass --eula? ---"
+          echo "A-7 removed licenseFile on macOS via tauri.macos.conf.json, so the"
+          echo "bundle_dmg.sh invocation logged by the build step above should contain no"
+          echo "'--eula' argument and no 'Adding EULA resources' line. That log is the"
+          echo "primary evidence; this step is the standing cross-check."
+
           echo "--- hdiutil imageinfo (format and checksum) ---"
           hdiutil imageinfo "$DMG" | sed -n '1,30p'
 
