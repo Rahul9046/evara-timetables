@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Evara Timetables",
-  "version": "0.1.0",
   "identifier": "app.evara.timetables",
   "build": {
     "frontendDist": "../dist",
@@ -36,13 +35,21 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "copyright": "Licensed under the Apache License, Version 2.0",
+    "publisher": "Evara Timetables",
+    "copyright": "© 2026 Evara Timetables contributors. Licensed under the Apache License, Version 2.0.",
     "category": "Education",
     "shortDescription": "Local-first school timetabling",
     "longDescription": "Open-source, local-first desktop school timetabling. Build constraint-based timetables entirely on your own machine.",
     "licenseFile": "../../../LICENSE",
+    "resources": {
+      "../../../LICENSE": "LICENSE",
+      "../../../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md"
+    },
     "windows": {
-      "webviewInstallMode": { "type": "downloadBootstrapper" }
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "wix": {
+        "upgradeCode": "b9677359-3e60-5ef4-abf2-14bfd38cd41b"
+      }
     },
     "macOS": {
       "minimumSystemVersion": "11.0"

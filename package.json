@@ -20,7 +20,13 @@
     "rust:build": "cargo build --workspace",
     "types:generate": "cargo run -q -p evara-desktop --features ts --bin evara-typegen",
     "types:check": "cargo run -q -p evara-desktop --features ts --bin evara-typegen -- --check",
-    "check": "npm run rust:fmt && npm run rust:lint && npm run rust:test && npm run types:check && npm run typecheck && npm run test:web",
+    "version:check": "node scripts/check-version.mjs && node scripts/check-version.mjs --self-test",
+    "notices:generate": "node scripts/third-party-notices.mjs --generate",
+    "notices:check": "node scripts/third-party-notices.mjs --check",
+    "notices:check:full": "node scripts/third-party-notices.mjs --check --require-full",
+    "notices:verify-counts": "node scripts/third-party-notices.mjs --verify-counts",
+    "artifacts:self-test": "node scripts/validate-artifacts.mjs --self-test",
+    "check": "npm run version:check && npm run notices:check && npm run artifacts:self-test && npm run rust:fmt && npm run rust:lint && npm run rust:test && npm run types:check && npm run typecheck && npm run test:web",
     "review:package": "node scripts/prompt-report.mjs"
   },
   "engines": {

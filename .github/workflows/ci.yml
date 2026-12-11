@@ -67,6 +67,49 @@ jobs:
       - name: Licence and advisory policy
         run: cargo deny check licenses bans sources advisories
 
+      # M12 added two cheap gates to `npm run check`, and they belong here too: this is the
+      # only workflow that runs on every pull request, and `package.yml` runs on a dispatch or
+      # a tag. Without these, a dependency bump would not fail until somebody packaged a
+      # release — which is the wrong place to discover that THIRD-PARTY-NOTICES.md no longer
+      # describes the binary.
+      #
+      # Added to *this* job rather than a new one because it already installs a cargo tool by
+      # exactly this mechanism, already resolves the dependency graph, and runs in about a
+      # minute. No job, matrix, secret or permission is added.
+      - name: Install cargo-about (pinned — the notice generator)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+
+      - name: Install Node for the repository checks
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install npm dependencies
+        # The notice check reads each production package's own licence text out of
+        # `node_modules`, so the install is a prerequisite rather than a convenience.
+        run: npm ci
+
+      - name: One authoritative application version
+        # Refuses a version reintroduced into `tauri.conf.json`, a crate that pins its own
+        # version, and an npm manifest that disagrees. M12 A-3.
+        run: npm run version:check
+
+      - name: Third-party notices are current
+        # `--require-full` rather than plain `--check`: the script has a weaker structural
+        # fallback for a developer machine with no cargo-about, and CI must never take it.
+        run: npm run notices:check:full
+
+      - name: Third-party notices attribute every shipped crate
+        run: npm run notices:verify-counts
+
+      - name: Artefact validation rules
+        # The rules `package.yml` applies to real installers, including the poisoned-artefact
+        # negative test. No artefact is built here; the rules are unit-tested.
+        run: node scripts/validate-artifacts.mjs --self-test
+
   # The real matrix: the platforms Evara ships on.
   test:
     name: Test (${{ matrix.os }})

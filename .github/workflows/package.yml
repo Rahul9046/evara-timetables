@@ -1,0 +1,539 @@
+# Packaging — installers, and nothing else.
+#
+# Deliberately a second workflow rather than jobs added to `ci.yml`, for three reasons that are
+# all about keeping the ordinary signal clean:
+#
+#   - a packaging build is the **release** profile (`lto = "thin"`, `codegen-units = 1`) and on
+#     macOS it compiles the whole workspace **twice**, once per architecture. Attached to every
+#     push that would be tens of minutes nobody asked for on every documentation commit;
+#   - the release half needs `contents: write`. `ci.yml` needs nothing beyond `read`, and the
+#     smallest token that works should stay the token it has;
+#   - a packaging failure must not read as a test failure. `gh pr checks` already renders a
+#     cancelled job as a failure in this repository — which is why `ci.yml` carries its
+#     `concurrency` expression — and mixing two kinds of signal is how a real regression gets
+#     ignored.
+#
+# Only GitHub-hosted **standard** runners, which are free for public repositories. Larger
+# runners (`macos-*-large`, `macos-*-intel`) are billed per minute *including* in public
+# repositories, so the macOS job stays on `macos-latest` and cross-compiles the Intel slice
+# rather than renting an Intel machine.
+
+name: Package
+
+on:
+  # The acceptance-build path. Manual only: nothing about this workflow is automatic.
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or SHA to build. Defaults to the branch this is dispatched from."
+        required: false
+        type: string
+
+  # The release path, and the ONLY trigger that can produce a GitHub Release. A push to a
+  # branch — `develop` or `main` included — produces nothing here.
+  push:
+    tags: ["v*.*.*"]
+    # Pre-merge verification of this workflow itself.
+    #
+    # `workflow_dispatch` is only dispatchable once the workflow file exists on the
+    # **default** branch, which is `main`; this repository integrates through `develop`, so
+    # the dispatch path cannot be exercised from a feature branch at all. A `push` trigger
+    # has no such rule — GitHub runs the workflow definition from the ref being pushed — so
+    # this is the mechanism that lets M12 Stage 2 prove the workflow builds real installers
+    # before anybody merges it, without pushing to a protected branch.
+    #
+    # Scoped to the one branch, and the branch is deleted on merge, so this becomes dead on
+    # the day the PR lands. Remove it then; `M12-STAGE2-COMPLETION-REPORT.md` records that.
+    branches: ["feat/m12-packaging"]
+
+# Read-only by default. The draft-release job raises it for itself and no other job.
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: short
+  # The pinned notice generator. Changing this changes THIRD-PARTY-NOTICES.md, so it is a
+  # deliberate edit rather than a floating version.
+  CARGO_ABOUT_VERSION: "0.9.3"
+
+jobs:
+  # --------------------------------------------------------------------------------------------
+  # Everything cheap, before anything expensive. A tag that disagrees with the application
+  # version fails here in under a minute rather than after two platform builds.
+  # --------------------------------------------------------------------------------------------
+  preflight:
+    name: Preflight — version, notices, validation rules
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      ref: ${{ steps.resolve.outputs.ref }}
+      sha: ${{ steps.commit.outputs.sha }}
+      is_release: ${{ steps.resolve.outputs.is_release }}
+    steps:
+      - name: Resolve what is being built
+        id: resolve
+        run: |
+          REF="${{ inputs.ref }}"
+          if [ -z "$REF" ]; then REF="${{ github.ref }}"; fi
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ steps.resolve.outputs.ref }}
+
+      - name: Record the exact commit being packaged
+        id: commit
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Packaging $(git rev-parse HEAD) from ${{ steps.resolve.outputs.ref }}"
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Install Linux build dependencies
+        # Needed only so `cargo metadata` / `cargo tree` can resolve the Tauri crate's graph on
+        # Linux. Nothing Linux is built or shipped.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: preflight
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install npm dependencies
+        # `npm ci` from the committed lockfile — never `npm install`, which could resolve
+        # something the lockfile does not name.
+        run: npm ci
+
+      # The version authority, checked before anything is built. In a tag run the script reads
+      # GITHUB_REF_NAME and refuses a tag that does not equal `v<version>`.
+      - name: Version consistency
+        id: version
+        run: |
+          node scripts/check-version.mjs --self-test
+          node scripts/check-version.mjs
+          VERSION=$(node -e "const t=require('node:fs').readFileSync('Cargo.toml','utf8');const s=t.split('[workspace.package]')[1];console.log(/version\s*=\s*\"([^\"]+)\"/.exec(s)[1])")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Application version: $VERSION"
+
+      - name: Install cargo-about (pinned)
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+        with:
+          tool: cargo-about@${{ env.CARGO_ABOUT_VERSION }}
+
+      # `--require-full` makes the weaker structural fallback an error here. The notice check
+      # must never pass because a tool was missing.
+      - name: Third-party notices are current
+        run: node scripts/third-party-notices.mjs --check --require-full
+
+      - name: Third-party notices attribute every shipped crate
+        run: node scripts/third-party-notices.mjs --verify-counts
+
+      # The rules the platform jobs will apply to the real artefacts, including the poisoned
+      # artefact that must be rejected. Exercised once, cheaply, before any build.
+      - name: Artefact validation rules (with the poisoned-artefact negative test)
+        run: node scripts/validate-artifacts.mjs --self-test
+
+      - name: Licence and advisory policy
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+        with:
+          tool: cargo-deny
+
+      - name: cargo deny
+        run: cargo deny check licenses bans sources advisories
+
+      - name: Upload the notices for the release job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: third-party-notices
+          path: THIRD-PARTY-NOTICES.md
+          retention-days: 14
+          if-no-files-found: error
+
+  # --------------------------------------------------------------------------------------------
+  # Windows x86-64 — MSI (per-machine) and NSIS (per-user).
+  # --------------------------------------------------------------------------------------------
+  windows:
+    name: Windows x64 installers
+    needs: preflight
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+
+      - name: Record the build environment
+        shell: bash
+        run: |
+          echo "runner os:    $RUNNER_OS"
+          echo "runner arch:  $RUNNER_ARCH"
+          echo "image:        ${ImageOS:-unknown}"
+          echo "commit:       $(git rev-parse HEAD)"
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Record toolchain versions
+        shell: bash
+        run: |
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: package-windows
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      # One command produces both installers: `bundle.targets` names msi and nsis, and the
+      # bundler intersects that list with the host platform, so `dmg` and `app` are dropped
+      # here without an error and without a per-platform config file.
+      #
+      # `tauri build` runs `beforeBuildCommand` itself, so this also type-checks and builds the
+      # production frontend — with `sourcemap: false` since M12 A-4.
+      - name: Build the installers
+        # `src-tauri` is a workspace member, so the Tauri CLI must be run from the directory
+        # that contains it — the same way `npm run build --workspace=@evara/desktop` does.
+        working-directory: apps/desktop
+        run: npx --no-install tauri build --ci --verbose
+
+      - name: Collect the artefacts under distribution names
+        id: collect
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.preflight.outputs.version }}"
+          OUT="dist-artifacts"
+          mkdir -p "$OUT"
+
+          # Found rather than assumed: `src-tauri` is a workspace member, so Cargo's target
+          # directory is the **workspace root** `target/`, not one under `apps/desktop`. A
+          # `find` over `target/` is correct under either layout and does not have to be
+          # revisited if Cargo's changes.
+          MSI=$(find target -type f -path '*/release/bundle/msi/*.msi' | head -1 || true)
+          EXE=$(find target -type f -path '*/release/bundle/nsis/*-setup.exe' | head -1 || true)
+
+          # An expected artefact that is missing is a failure, loudly. Without this the
+          # validation job would pass over an empty directory.
+          if [ -z "$MSI" ]; then
+            echo "::error::No MSI was produced."
+            find target -type d -name bundle -exec ls -R {} \; || true
+            exit 1
+          fi
+          if [ -z "$EXE" ]; then
+            echo "::error::No NSIS installer was produced."
+            find target -type d -name bundle -exec ls -R {} \; || true
+            exit 1
+          fi
+
+          cp "$MSI" "$OUT/Evara-Timetables_${VERSION}_windows-x64.msi"
+          cp "$EXE" "$OUT/Evara-Timetables_${VERSION}_windows-x64.exe"
+
+          echo "Tauri produced:"
+          echo "  $MSI"
+          echo "  $EXE"
+          echo "Published as:"
+          ls -l "$OUT"
+
+      - name: Validate the artefacts
+        run: node scripts/validate-artifacts.mjs --platform windows --dir dist-artifacts --manifest dist-artifacts/build-manifest-windows.json
+
+      - name: Checksums
+        run: node scripts/validate-artifacts.mjs --checksums --dir dist-artifacts
+
+      - name: Summarise
+        shell: bash
+        run: |
+          {
+            echo "### Windows x64"
+            echo ""
+            echo '```'
+            cat dist-artifacts/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-x64-installers
+          path: dist-artifacts/*
+          retention-days: 14
+          if-no-files-found: error
+
+  # --------------------------------------------------------------------------------------------
+  # macOS universal — one .app carrying both architectures, inside a DMG.
+  # --------------------------------------------------------------------------------------------
+  macos:
+    name: macOS universal DMG
+    needs: preflight
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+
+      - name: Record the build environment
+        run: |
+          echo "runner os:    $RUNNER_OS"
+          echo "runner arch:  $RUNNER_ARCH"
+          echo "image:        ${ImageOS:-unknown}"
+          echo "commit:       $(git rev-parse HEAD)"
+          sw_vers
+          xcodebuild -version || true
+
+      - name: Install Rust with both Apple targets
+        # `rust-toolchain.toml` pins the channel and declares no targets, so the Intel target is
+        # added here rather than there: a Windows contributor should not download an
+        # `x86_64-apple-darwin` std they will never link.
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustup target list --installed
+
+      - name: Record toolchain versions
+        run: |
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: package-macos-universal
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      # `--target universal-apple-darwin` makes the CLI build the workspace once per triple and
+      # join the two binaries with `lipo -create`. Both targets must already be installed,
+      # which the step above does. No signing identity is configured, deliberately: the first
+      # artefacts are unsigned (M12 A-9, D11 open), so `hardenedRuntime` is inert and
+      # `codesign` is never invoked by the bundler.
+      - name: Build the universal application and DMG
+        working-directory: apps/desktop
+        run: npx --no-install tauri build --ci --verbose --target universal-apple-darwin
+
+      - name: Collect the artefacts under distribution names
+        id: collect
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.preflight.outputs.version }}"
+          OUT="dist-artifacts"
+          mkdir -p "$OUT"
+
+          # Found rather than assumed — see the Windows job for why `target/` is the workspace
+          # root's. The universal build nests one level deeper, under the target triple.
+          DMG=$(find target -type f -path '*/universal-apple-darwin/release/bundle/dmg/*.dmg' | head -1 || true)
+          if [ -z "$DMG" ]; then
+            echo "::error::No DMG was produced."
+            find target -type d -name bundle -exec ls -R {} \; || true
+            exit 1
+          fi
+
+          APP=$(find target -type d -path '*/universal-apple-darwin/release/bundle/macos/*.app' -maxdepth 7 | head -1 || true)
+          if [ -z "$APP" ]; then
+            echo "::error::No .app bundle was produced."
+            find target -type d -name bundle -exec ls -R {} \; || true
+            exit 1
+          fi
+
+          cp "$DMG" "$OUT/Evara-Timetables_${VERSION}_macos-universal.dmg"
+
+          echo "Tauri produced:"
+          echo "  $DMG"
+          echo "  $APP"
+          echo "app_path=$APP" >> "$GITHUB_OUTPUT"
+          ls -l "$OUT"
+
+      # Read off the built .app directly, as well as from inside the DMG during validation, so
+      # the architecture and signature claims rest on the binary itself rather than on an
+      # inference from `lipo` being asked to make one.
+      - name: Inspect the built application bundle
+        run: |
+          APP="${{ steps.collect.outputs.app_path }}"
+          BIN="$APP/Contents/MacOS/Evara Timetables"
+          echo "--- lipo -archs ---"
+          lipo -archs "$BIN"
+          echo "--- lipo -detailed_info ---"
+          lipo -detailed_info "$BIN" | sed -n '1,40p'
+          echo "--- file ---"
+          file "$BIN"
+          echo "--- otool -l (minos per slice) ---"
+          for ARCH in x86_64 arm64; do
+            echo "arch $ARCH:"
+            otool -arch "$ARCH" -l "$BIN" | grep -A4 LC_BUILD_VERSION | head -12 || true
+          done
+          echo "--- codesign -dvvv (recorded; the artefact is deliberately unsigned) ---"
+          codesign -dvvv "$BIN" 2>&1 || true
+          echo "--- codesign --verify --deep --strict on the bundle ---"
+          codesign --verify --deep --strict --verbose=2 "$APP" 2>&1 || true
+          echo "--- spctl assessment (expected to refuse: unsigned, un-notarised) ---"
+          spctl -a -vvv -t exec "$APP" 2>&1 || true
+          echo "--- Info.plist ---"
+          plutil -p "$APP/Contents/Info.plist" | sed -n '1,60p'
+          echo "--- bundle resources ---"
+          ls -la "$APP/Contents/Resources" | sed -n '1,40p'
+
+      # A-7: inspect the DMG's software-licence-agreement state before deciding whether to
+      # suppress it. `udifderez` lists the resource fork a `--eula` adds (`LPic`, `TEXT`,
+      # `STR#`); an empty result means the DMG opens without a click-through.
+      - name: Does the DMG carry a licence agreement?
+        run: |
+          DMG="dist-artifacts/Evara-Timetables_${{ needs.preflight.outputs.version }}_macos-universal.dmg"
+          echo "--- hdiutil udifderez (SLA resources) ---"
+          if hdiutil udifderez "$DMG" 2>/dev/null | grep -E "'(LPic|TEXT|STR#|RTF )'" ; then
+            echo "RESULT: the DMG carries a software licence agreement (click-through on open)."
+          else
+            echo "RESULT: no SLA resource found — the DMG opens without a click-through."
+          fi
+          echo "--- hdiutil imageinfo (format and checksum) ---"
+          hdiutil imageinfo "$DMG" | sed -n '1,30p'
+
+      - name: Validate the artefacts
+        run: node scripts/validate-artifacts.mjs --platform macos --dir dist-artifacts --manifest dist-artifacts/build-manifest-macos.json
+
+      - name: Checksums
+        run: node scripts/validate-artifacts.mjs --checksums --dir dist-artifacts
+
+      - name: Summarise
+        run: |
+          {
+            echo "### macOS universal"
+            echo ""
+            echo '```'
+            cat dist-artifacts/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: macos-universal-dmg
+          path: dist-artifacts/*
+          retention-days: 14
+          if-no-files-found: error
+
+  # --------------------------------------------------------------------------------------------
+  # The draft release. Tag pushes only, and it is the only job that can write to the repository.
+  # --------------------------------------------------------------------------------------------
+  release:
+    name: Draft GitHub Release
+    needs: [preflight, windows, macos]
+    if: needs.preflight.outputs.is_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: downloaded
+
+      - name: Assemble the release directory
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          find downloaded -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.dmg' \) -exec cp {} release/ \;
+          find downloaded -type f -name 'THIRD-PARTY-NOTICES.md' -exec cp {} release/ \;
+          find downloaded -type f -name 'build-manifest-*.json' -exec cp {} release/ \;
+
+          for EXPECTED in \
+            "Evara-Timetables_${{ needs.preflight.outputs.version }}_windows-x64.msi" \
+            "Evara-Timetables_${{ needs.preflight.outputs.version }}_windows-x64.exe" \
+            "Evara-Timetables_${{ needs.preflight.outputs.version }}_macos-universal.dmg" \
+            "THIRD-PARTY-NOTICES.md" ; do
+            if [ ! -f "release/$EXPECTED" ]; then
+              echo "::error::Expected release asset missing: $EXPECTED"
+              ls -l release || true
+              exit 1
+            fi
+          done
+          ls -l release
+
+      # One checksum file over all three installers, generated once here rather than merged
+      # from the per-platform ones, so there is a single file a user can verify against.
+      - name: One SHA256SUMS.txt over every published artefact
+        run: node scripts/validate-artifacts.mjs --checksums --dir release
+
+      - name: Verify every artefact against the recorded checksum
+        run: |
+          cd release
+          sha256sum -c SHA256SUMS.txt
+          echo "All artefacts match their recorded SHA-256."
+
+      - name: Release notes
+        run: |
+          VERSION="${{ needs.preflight.outputs.version }}"
+          {
+            echo "## Evara Timetables $VERSION"
+            echo ""
+            echo "Built from \`${{ needs.preflight.outputs.sha }}\` by [this workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})."
+            echo ""
+            echo "> **These installers are not code-signed or notarised.** Windows SmartScreen will"
+            echo "> warn, and macOS Gatekeeper will refuse the first launch until you allow it in"
+            echo "> **System Settings ▸ Privacy & Security**. See [INSTALLATION.md](docs/INSTALLATION.md)"
+            echo "> for what to expect and how to verify the download."
+            echo ""
+            echo "### Downloads"
+            echo ""
+            echo "| File | For |"
+            echo "| --- | --- |"
+            echo "| \`Evara-Timetables_${VERSION}_windows-x64.exe\` | Windows 10/11 x64 — **recommended**, installs for the current user, no administrator needed |"
+            echo "| \`Evara-Timetables_${VERSION}_windows-x64.msi\` | Windows 10/11 x64 — per-machine, for managed or imaged deployment (administrator required) |"
+            echo "| \`Evara-Timetables_${VERSION}_macos-universal.dmg\` | macOS 11 or later — one bundle for Apple Silicon and Intel |"
+            echo ""
+            echo "### Verifying your download"
+            echo ""
+            echo '```'
+            cat release/SHA256SUMS.txt
+            echo '```'
+            echo ""
+            echo "Windows: \`Get-FileHash <file> -Algorithm SHA256\`.  macOS: \`shasum -a 256 <file>\`."
+            echo ""
+            echo "\`THIRD-PARTY-NOTICES.md\` lists every third-party component in the application."
+          } > release-notes.md
+          cat release-notes.md
+
+      # `--draft`, always. Nothing in this repository can publish a release; a human presses
+      # Publish after reading the notes and the acceptance record.
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            --draft \
+            --title "Evara Timetables ${{ needs.preflight.outputs.version }}" \
+            --notes-file release-notes.md \
+            release/Evara-Timetables_*.msi \
+            release/Evara-Timetables_*.exe \
+            release/Evara-Timetables_*.dmg \
+            release/SHA256SUMS.txt \
+            release/THIRD-PARTY-NOTICES.md
+          echo "Draft release created for ${{ github.ref_name }}. It is NOT published."

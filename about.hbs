@@ -1,0 +1,52 @@
+{{!--
+  The Rust section of THIRD-PARTY-NOTICES.md.
+
+  Markdown rather than cargo-about's default HTML, because the notice is read three ways — in
+  the repository on GitHub, as a release asset, and as a file installed beside the application
+  — and Markdown is the only one of those two formats that is legible in all three.
+
+  Rendered by `scripts/third-party-notices.mjs`, which wraps this in the document header and
+  appends the MPL-2.0 obligations, the npm packages and the vendored native components.
+  Nothing here decides *which* crates are listed; that is `about.toml`'s job.
+
+  Triple braces throughout: handlebars escapes HTML entities by default, which turns
+  `BSD 3-Clause "New" or "Revised" License` into `&quot;New&quot;` and would corrupt every
+  licence text that contains a quote, an ampersand or an angle bracket.
+
+  cargo-about's data model: `overview` is [{id, name, count}]; `licenses` is
+  [{id, name, first_of_kind, text, used_by: [{crate: {name, version, authors, repository}}]}],
+  with **one entry per distinct licence text** rather than per licence — so a licence appears
+  several times when crates ship differing copies. That is deliberate and must not be
+  collapsed: for MIT the difference between copies *is* the copyright line, which is the
+  attribution MIT and Apache-2.0 §4 require a distributor to carry.
+--}}
+### Summary
+
+| Licence | Crates |
+| --- | --- |
+{{#each overview}}| {{{name}}} | {{count}} |
+{{/each}}
+
+{{#each licenses}}
+---
+
+### {{{name}}}
+
+Applies to the following crates linked into Evara Timetables:
+
+{{#each used_by}}
+- **`{{{crate.name}}}` {{{crate.version}}}**{{#if crate.repository}} — <{{{crate.repository}}}>{{/if}}
+{{#if crate.authors}}  <br>Copyright holders / authors: {{#each crate.authors}}{{#if @index}}; {{/if}}{{{this}}}{{/each}}
+{{/if}}
+{{/each}}
+
+<details>
+<summary><strong>{{{name}}}</strong> — full licence text as shipped by the crates above</summary>
+
+```text
+{{{text}}}
+```
+
+</details>
+
+{{/each}}

@@ -487,7 +487,22 @@ fn ensure_site_id(conn: &mut Connection) -> Result<Uuid> {
 /// Where the settings database lives on this platform.
 ///
 /// Windows: `%APPDATA%\Evara\Evara Timetables\data`.
-/// macOS: `~/Library/Application Support/app.evara.timetables`.
+/// macOS: `~/Library/Application Support/app.Evara.Evara-Timetables`.
+///
+/// The macOS path is **not** the Tauri bundle identifier's directory, and the difference is
+/// load-bearing rather than incidental. `directories`' `project_dirs_from` builds a bundle id
+/// by replacing spaces with hyphens and joining qualifier, organisation and application, so
+/// `("app", "Evara", "Evara Timetables")` yields `app.Evara.Evara-Timetables` — capitalised,
+/// hyphenated, and distinct from `app.evara.timetables`. This comment said the latter until
+/// M12 Stage 2 read the crate; the behaviour was always the former.
+///
+/// The same distinction is what makes the NSIS uninstaller's *"delete application data"*
+/// checkbox leave this file alone: it removes `%APPDATA%\app.evara.timetables` and
+/// `%LOCALAPPDATA%\app.evara.timetables` — the WebView2 cache — and neither is where this
+/// database lives. So `site_id` and the recent-project list survive an uninstall and a
+/// reinstall, which is what `site_id` is for. Documented in `docs/INSTALLATION.md`;
+/// deliberately not changed, because moving this path would orphan every existing
+/// installation's identity.
 fn default_settings_path() -> Result<PathBuf> {
     let dirs = directories::ProjectDirs::from("app", "Evara", "Evara Timetables")
         .ok_or(DbError::SettingsDirectoryUnavailable)?;
