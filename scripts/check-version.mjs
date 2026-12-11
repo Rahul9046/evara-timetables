@@ -37,7 +37,7 @@
  * so it cannot rely on anything being installed.
  */
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -66,6 +66,21 @@ const PACKAGE_JSONS = [
   "package.json",
   "apps/desktop/package.json",
   "packages/domain/package.json",
+];
+
+/**
+ * Every Tauri config that must not declare a version.
+ *
+ * The platform overrides are included deliberately. Tauri merges
+ * `tauri.<platform>.conf.json` over the base config, so a `version` in one of those would be a
+ * second source that only appeared on one platform — which is the same defect as the one A-3
+ * removed, hidden better.
+ */
+const TAURI_CONFIGS = [
+  "apps/desktop/src-tauri/tauri.conf.json",
+  "apps/desktop/src-tauri/tauri.macos.conf.json",
+  "apps/desktop/src-tauri/tauri.windows.conf.json",
+  "apps/desktop/src-tauri/tauri.linux.conf.json",
 ];
 
 /**
@@ -109,7 +124,7 @@ export function readTomlVersion(toml, table) {
  *
  * @param {{
  *   workspaceVersion: ReturnType<typeof readTomlVersion>,
- *   tauriConfig: Record<string, unknown>,
+ *   tauriConfigs: Array<{ path: string, config: Record<string, unknown> }>,
  *   manifests: Array<{ path: string, version: ReturnType<typeof readTomlVersion> }>,
  *   packages: Array<{ path: string, version: unknown }>,
  *   tag: string | null,
@@ -135,9 +150,10 @@ export function checkVersions(input) {
     return { version: null, problems };
   }
 
-  if (Object.hasOwn(input.tauriConfig, "version")) {
+  for (const { path, config } of input.tauriConfigs) {
+    if (!Object.hasOwn(config, "version")) continue;
     problems.push(
-      `tauri.conf.json declares version "${String(input.tauriConfig.version)}". ` +
+      `${path} declares version "${String(config.version)}". ` +
         `M12 A-3 removed that key so Cargo.toml is the only version source: the bundle version ` +
         `and the version Evara writes into project files and .evara manifests cannot then ` +
         `disagree. Delete the key; Tauri resolves it from Cargo.toml.`,
@@ -180,7 +196,11 @@ function checkWorkingTree(tag) {
 
   return checkVersions({
     workspaceVersion: readTomlVersion(read("Cargo.toml"), "workspace.package"),
-    tauriConfig: JSON.parse(read("apps/desktop/src-tauri/tauri.conf.json")),
+    // Only the configs that exist. A platform override is optional, and its absence is not a
+    // problem — a `version` inside one that *does* exist is.
+    tauriConfigs: TAURI_CONFIGS.filter((path) => existsSync(join(REPO_ROOT, path))).map(
+      (path) => ({ path, config: JSON.parse(read(path)) }),
+    ),
     manifests: INHERITING_MANIFESTS.map((path) => ({
       path,
       version: readTomlVersion(read(path), "package"),
@@ -199,7 +219,13 @@ function checkWorkingTree(tag) {
 function baselineInput() {
   return {
     workspaceVersion: { kind: "literal", value: "0.1.0" },
-    tauriConfig: { productName: "Evara Timetables", identifier: "app.evara.timetables" },
+    tauriConfigs: [
+      {
+        path: "apps/desktop/src-tauri/tauri.conf.json",
+        config: { productName: "Evara Timetables", identifier: "app.evara.timetables" },
+      },
+      { path: "apps/desktop/src-tauri/tauri.macos.conf.json", config: { bundle: {} } },
+    ],
     manifests: [{ path: "a/Cargo.toml", version: { kind: "workspace" } }],
     packages: [{ path: "package.json", version: "0.1.0" }],
     tag: null,
@@ -234,7 +260,7 @@ const CASES = [
     name: "a version reintroduced into tauri.conf.json is rejected",
     input: (() => {
       const i = baselineInput();
-      i.tauriConfig.version = "0.1.0";
+      i.tauriConfigs[0].config.version = "0.1.0";
       return i;
     })(),
     expect: [/tauri\.conf\.json declares version/],
@@ -243,11 +269,20 @@ const CASES = [
     name: "a tauri.conf.json version is rejected even when it agrees",
     input: (() => {
       const i = baselineInput();
-      i.tauriConfig.version = "0.1.0";
+      i.tauriConfigs[0].config.version = "0.1.0";
       i.tag = "v0.1.0";
       return i;
     })(),
     expect: [/M12 A-3 removed that key/],
+  },
+  {
+    name: "a version hidden in a platform override is rejected too",
+    input: (() => {
+      const i = baselineInput();
+      i.tauriConfigs[1].config.version = "0.1.0";
+      return i;
+    })(),
+    expect: [/tauri\.macos\.conf\.json declares version/],
   },
   {
     name: "a mismatched npm version is rejected",
@@ -317,7 +352,7 @@ const CASES = [
     name: "several problems are all reported, not just the first",
     input: (() => {
       const i = baselineInput();
-      i.tauriConfig.version = "9.9.9";
+      i.tauriConfigs[0].config.version = "9.9.9";
       i.packages = [{ path: "package.json", version: "0.2.0" }];
       i.tag = "v0.3.0";
       return i;
@@ -435,7 +470,10 @@ function main() {
   console.log(`  authority:  Cargo.toml [workspace.package] version`);
   console.log(`  crates:     ${INHERITING_MANIFESTS.length} inherit it`);
   console.log(`  npm:        ${PACKAGE_JSONS.length} agree`);
-  console.log(`  tauri.conf: declares no version (resolved from Cargo.toml)`);
+  console.log(
+    `  tauri conf: ${TAURI_CONFIGS.filter((p) => existsSync(join(REPO_ROOT, p))).length} ` +
+      `present, none declares a version (resolved from Cargo.toml)`,
+  );
   if (tag !== null) console.log(`  tag:        ${tag} matches`);
 }
 
