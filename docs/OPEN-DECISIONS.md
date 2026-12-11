@@ -165,6 +165,32 @@ it, macOS users must bypass Gatekeeper manually, which for a school-admin audien
 effectively a blocker. Windows code signing has a similar cost. Not a dependency problem
 — a distribution-cost decision that needs an owner before Phase 11.
 
+**Priced and sharpened by M12 Stage 1, verified 2026-12-11 against official sources
+([M12-PACKAGING-DISTRIBUTION-PROPOSAL.md](M12-PACKAGING-DISTRIBUTION-PROPOSAL.md) §12–§13).
+Still open, still unowned, and the proposal deliberately does not decide it.** Four things are now
+known that were not:
+
+- **Apple's fee is confirmed at "99 USD per membership year", and Apple waives it for nonprofits,
+  accredited educational institutions and government entities.** If Evara's eventual home is one of
+  those, the macOS half of this decision may cost nothing — which changes its shape rather than its
+  timing. Notarisation and Developer ID certificates are paid-member features and are **not**
+  reachable from a free Apple Developer account, so there is no configuration route around it.
+- **The two platforms are not symmetric, and the asymmetry is the decision.** Windows asks for one
+  extra click past a SmartScreen warning. macOS blocks first launch and asks the user into
+  **System Settings ▸ Privacy & Security ▸ Open Anyway** — within a roughly one-hour window — a
+  route Apple's own documentation introduces by saying *"overriding security settings to open an app
+  is the most common way that a Mac gets infected with malware."* A pilot can accept that
+  knowingly; a distribution to schools cannot.
+- **Windows signing carries a logistics cost certificate prices omit.** Publicly trusted
+  code-signing keys must live on FIPS-140-2 hardware or in a cloud HSM, so a CI signing step means
+  a key-custody service, not a secret. And **signing does not remove the SmartScreen warning on day
+  one** — reputation attaches to the certificate and accrues; only EV buys it quickly. No Microsoft
+  price is quoted here because none is official.
+- **Sequencing, for a reason that is not thrift.** The first artefact should be **unsigned**, and
+  M11's native acceptance checklist should run on it before anything is bought: signing an
+  application whose Print button nobody has pressed produces a trusted wrapper around an unexamined
+  claim.
+
 ### D12 — Student clash semantics when membership is not modelled ✅ RESOLVED 2026-10-21 (M1)
 
 **Three answers, not two: `Overlaps`, `Disjoint`, `Indeterminate`.**
@@ -1053,6 +1079,32 @@ rusqlite (MIT), React (MIT) are fine. The risk is an incidental GPL/AGPL transit
 dependency — plausible in PDF and font libraries specifically. **Mitigation:**
 `cargo-deny` licence allow-list in CI from Phase 0, and a generated third-party notice
 file in Phase 11.
+
+**Measured by M12 Stage 1 against the *shipped* graph rather than the policy view
+([M12-PACKAGING-DISTRIBUTION-PROPOSAL.md](M12-PACKAGING-DISTRIBUTION-PROPOSAL.md) §8). The
+notice file is still owed; the inventory behind it now exists.** Four findings:
+
+- **The risk this entry names has not materialised, and that is now checkable rather than hoped
+  for.** The shipped dependency graph is **244 Rust crates on each target** — `cargo tree -p
+  evara-desktop --edges normal` — and **five** third-party npm packages, because 201 of the 208
+  packages in the lockfile are `dev: true`. No GPL or AGPL appears anywhere.
+- **MPL-2.0 is a live obligation, not a hypothetical one.** Five MPL-2.0 crates are in the shipped
+  graph on both targets: `option-ext` (via `directories` → `dirs-sys`) and `cssparser`,
+  `cssparser-macros`, `dtoa-short`, `selectors` (via Tauri's HTML handling). `deny.toml` already
+  allows MPL-2.0 as file-level copyleft and that reasoning holds — Evara modifies none of them —
+  but the notice file must carry the MPL-2.0 text and point at the source.
+- **The one LGPL entry `cargo deny list` reports is not shipped.** `r-efi` 5.3.0/6.0.0 is reached
+  only on UEFI targets through `getrandom`/`wasi`; it is in **neither** shipping graph, and it
+  surfaces at all only because `deny.toml` sets `all-features = true` with no target filter. It is
+  dual-licensed Apache-2.0 OR LGPL-2.1-or-later and Evara takes neither, because it is not linked.
+  A dual-licensed crate's chosen licence must be **recorded deterministically** in the notice
+  generator, or a notice could cite a licence Evara did not take.
+- **The tooling in Phase 11's roadmap bullet is half right.** `cargo-about` (0.9.3, MIT OR
+  Apache-2.0) is the Rust half. `license-checker` is **not recommended** for five packages: a
+  script over the committed `package-lock.json` is more reviewable than a dependency, and adding
+  one without a genuine requirement is what `CLAUDE.md` forbids. `cargo deny check licenses` stays
+  exactly as it is — it enforces policy and emits no notice, which is what this entry has said
+  since Phase 0.
 
 ### R10 — A database-level SET NULL bypasses the revision contract
 
