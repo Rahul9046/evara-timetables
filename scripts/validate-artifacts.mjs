@@ -83,15 +83,38 @@ const ALLOWED_EXCEPTIONS = [
   /(^|\/)LICENSE$/i,
 ];
 
-/** What each platform's payload must contain for the artefact to be worth shipping. */
+/**
+ * What each platform's payload must contain for the artefact to be worth shipping.
+ *
+ * **The executable is `evara-desktop`, not `Evara Timetables`**, and that is worth stating
+ * because the first version of this file assumed otherwise and failed a perfectly good
+ * installer. Tauri renames the main binary **only** when `mainBinaryName` is set in the config
+ * (`tauri-cli`'s `rename_app`: `if let Some(main_binary_name) = main_binary_name { … } else {
+ * Ok(bin_path) }`). Evara does not set it, so the binary keeps its Cargo name while the
+ * product, the installers, the install directory and the Start Menu entry are all *Evara
+ * Timetables*.
+ *
+ * Both names are accepted rather than just the current one, so that setting `mainBinaryName`
+ * later — a product decision nobody has taken — does not fail validation for the wrong reason.
+ * Accepting *anything* was rejected: a rule that cannot name what it expects would have passed
+ * an installer containing the wrong executable entirely.
+ */
+const BINARY_NAMES = ["evara-desktop", "Evara Timetables"];
+
 const REQUIRED = {
   windows: [
-    { pattern: /(^|\/)Evara Timetables\.exe$/i, what: "the application executable" },
+    {
+      pattern: new RegExp(`(^|/)(${BINARY_NAMES.join("|")})\\.exe$`, "i"),
+      what: `the application executable (${BINARY_NAMES.map((n) => `${n}.exe`).join(" or ")})`,
+    },
     { pattern: /(^|\/)LICENSE$/i, what: "Evara's own Apache-2.0 licence" },
     { pattern: /(^|\/)THIRD-PARTY-NOTICES\.md$/i, what: "the third-party notices" },
   ],
   macos: [
-    { pattern: /Contents\/MacOS\/Evara Timetables$/, what: "the application executable" },
+    {
+      pattern: new RegExp(`Contents/MacOS/(${BINARY_NAMES.join("|")})$`),
+      what: `the application executable (${BINARY_NAMES.join(" or ")})`,
+    },
     { pattern: /Contents\/Info\.plist$/, what: "the bundle property list" },
     { pattern: /Contents\/Resources\/icon\.icns$/, what: "the application icon" },
     { pattern: /Contents\/Resources\/LICENSE$/, what: "Evara's own Apache-2.0 licence" },
@@ -188,6 +211,28 @@ function listMsi(file) {
   return { paths: null, method: "neither msiexec /a nor 7z could read the MSI" };
 }
 
+/**
+ * Reads one key out of an `Info.plist`.
+ *
+ * `plutil -extract … raw` first, because it is the documented way and returns the bare value.
+ * `defaults read` is kept as a fallback: it accepts a path, but it is a preferences tool being
+ * asked about a file, it caches, and its handling of a path *with* the `.plist` extension is a
+ * convenience rather than a contract. Returning `null` from a single failed read would make a
+ * version assertion fail for a reason that has nothing to do with the artefact, so both are
+ * tried before giving up.
+ */
+function readPlistKey(plist, key) {
+  const extract = spawnSync("plutil", ["-extract", key, "raw", "-o", "-", plist], {
+    encoding: "utf8",
+  });
+  if (extract.status === 0) return extract.stdout.trim();
+
+  const defaultsRead = spawnSync("defaults", ["read", plist, key], { encoding: "utf8" });
+  if (defaultsRead.status === 0) return defaultsRead.stdout.trim();
+
+  return null;
+}
+
 /** Mounts a DMG read-only, lists the .app inside it, and detaches. */
 function listDmg(file) {
   const attach = spawnSync(
@@ -209,8 +254,23 @@ function listDmg(file) {
     }
     const appRoot = join(mountPoint, apps[0]);
     const paths = walk(appRoot).map((p) => `${apps[0]}/${p}`);
-    const executable = join(appRoot, "Contents", "MacOS", "Evara Timetables");
-    const facts = {};
+
+    // The executable's name is read from the bundle rather than assumed: `CFBundleExecutable`
+    // is what macOS itself launches, and Tauri leaves the binary under its Cargo name unless
+    // `mainBinaryName` is set. Guessing "Evara Timetables" here produced an empty `lipo` result
+    // and would have failed the universal assertion for a reason that had nothing to do with
+    // the architecture.
+    const infoPlist = join(appRoot, "Contents", "Info.plist");
+    const declared = existsSync(infoPlist) ? readPlistKey(infoPlist, "CFBundleExecutable") : null;
+    const candidates = [declared, ...BINARY_NAMES].filter(Boolean);
+    const executableName = candidates.find((name) =>
+      existsSync(join(appRoot, "Contents", "MacOS", name)),
+    );
+    const executable = executableName
+      ? join(appRoot, "Contents", "MacOS", executableName)
+      : join(appRoot, "Contents", "MacOS", "<not found>");
+
+    const facts = { CFBundleExecutable: declared, executableName: executableName ?? null };
     if (existsSync(executable)) {
       const lipo = spawnSync("lipo", ["-archs", executable], { encoding: "utf8" });
       facts.lipoArchs = lipo.status === 0 ? lipo.stdout.trim() : `lipo failed: ${lipo.stderr?.trim()}`;
@@ -223,14 +283,12 @@ function listDmg(file) {
       const spctl = spawnSync("spctl", ["-a", "-vvv", "-t", "exec", appRoot], { encoding: "utf8" });
       facts.spctl = `${spctl.stdout ?? ""}${spctl.stderr ?? ""}`.trim();
     }
-    const plist = join(appRoot, "Contents", "Info.plist");
-    if (existsSync(plist)) {
+    if (existsSync(infoPlist)) {
       for (const key of [
         "CFBundleShortVersionString", "CFBundleVersion", "CFBundleIdentifier",
         "LSMinimumSystemVersion", "NSHumanReadableCopyright", "LSApplicationCategoryType",
       ]) {
-        const read = spawnSync("defaults", ["read", plist, key], { encoding: "utf8" });
-        facts[key] = read.status === 0 ? read.stdout.trim() : null;
+        facts[key] = readPlistKey(infoPlist, key);
       }
     }
     // Detach while the mount is still ours, before returning.
@@ -513,7 +571,17 @@ async function validate(platform, dir, manifestPath) {
       failures += 1;
       console.error(`  FAIL: ${result.missing.length} required entr(ies) missing:`);
       for (const m of result.missing) console.error(`        ${m.what}`);
-      record.checks.push({ check: "required content", pass: false, detail: result.missing });
+      // The payload itself, because a missing-entry failure is almost always the *rule* being
+      // wrong about a name rather than the artefact being wrong, and without this the next
+      // step is another twenty-minute build to find out what is actually in there.
+      console.error(`        --- the ${listing.paths.length} entr(ies) actually present ---`);
+      for (const path of listing.paths) console.error(`        ${path}`);
+      record.checks.push({
+        check: "required content",
+        pass: false,
+        detail: result.missing,
+        payload: listing.paths,
+      });
     } else {
       console.log("  all required content present (executable, LICENSE, THIRD-PARTY-NOTICES.md)");
       record.checks.push({ check: "required content", pass: true });
@@ -632,8 +700,12 @@ async function validate(platform, dir, manifestPath) {
 
 // --- self-test, including the poisoned artefact ----------------------------------------------
 
+// The real shapes, as read out of the first installers this workflow produced — the executable
+// is `evara-desktop`, because Tauri only renames it when `mainBinaryName` is set. The fixtures
+// use the real names so the self-test asserts about the artefact that exists rather than the one
+// the rules were first written against.
 const CLEAN_WINDOWS = [
-  "Evara Timetables.exe",
+  "evara-desktop.exe",
   "LICENSE",
   "THIRD-PARTY-NOTICES.md",
   "WebView2Loader.dll",
@@ -642,7 +714,7 @@ const CLEAN_WINDOWS = [
 
 const CLEAN_MACOS = [
   "Evara Timetables.app/Contents/Info.plist",
-  "Evara Timetables.app/Contents/MacOS/Evara Timetables",
+  "Evara Timetables.app/Contents/MacOS/evara-desktop",
   "Evara Timetables.app/Contents/Resources/icon.icns",
   "Evara Timetables.app/Contents/Resources/LICENSE",
   "Evara Timetables.app/Contents/Resources/THIRD-PARTY-NOTICES.md",
@@ -651,6 +723,26 @@ const CLEAN_MACOS = [
 const SELF_TEST_CASES = [
   { name: "a clean Windows payload passes", platform: "windows", paths: CLEAN_WINDOWS, forbidden: 0, missing: 0 },
   { name: "a clean macOS payload passes", platform: "macos", paths: CLEAN_MACOS, forbidden: 0, missing: 0 },
+  {
+    name: "a payload renamed by mainBinaryName would also pass",
+    platform: "windows",
+    paths: ["Evara Timetables.exe", "LICENSE", "THIRD-PARTY-NOTICES.md"],
+    forbidden: 0, missing: 0,
+  },
+  {
+    name: "the macOS equivalent of a renamed binary also passes",
+    platform: "macos",
+    paths: CLEAN_MACOS.map((p) =>
+      p.replace("Contents/MacOS/evara-desktop", "Contents/MacOS/Evara Timetables"),
+    ),
+    forbidden: 0, missing: 0,
+  },
+  {
+    name: "an unrecognised executable name is still reported missing",
+    platform: "windows",
+    paths: ["some-other-app.exe", "LICENSE", "THIRD-PARTY-NOTICES.md"],
+    forbidden: 0, missing: 1,
+  },
   {
     name: "POISONED: a stray .evaraproj is rejected",
     platform: "windows",
@@ -734,7 +826,7 @@ function poisonedArtefactTest() {
   try {
     const payload = join(tmp, "payload");
     mkdirSync(payload, { recursive: true });
-    writeFileSync(join(payload, "Evara Timetables.exe"), "not really an executable");
+    writeFileSync(join(payload, "evara-desktop.exe"), "not really an executable");
     writeFileSync(join(payload, "LICENSE"), "Apache-2.0");
     writeFileSync(join(payload, "THIRD-PARTY-NOTICES.md"), "# notices");
     writeFileSync(join(payload, "Northgate.evaraproj"), "SQLite format 3 ");

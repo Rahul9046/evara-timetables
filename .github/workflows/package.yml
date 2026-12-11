@@ -218,7 +218,10 @@ jobs:
         # `src-tauri` is a workspace member, so the Tauri CLI must be run from the directory
         # that contains it — the same way `npm run build --workspace=@evara/desktop` does.
         working-directory: apps/desktop
-        run: npx --no-install tauri build --ci --verbose
+        # Everything after `--` is passed to cargo, so `--locked` makes a lockfile that would
+        # have to change an error rather than a silent update. `npm ci` does the same for the
+        # npm half; the installer should be built from the committed lockfiles or not at all.
+        run: npx --no-install tauri build --ci --verbose -- --locked
 
       - name: Collect the artefacts under distribution names
         id: collect
@@ -336,7 +339,9 @@ jobs:
       # `codesign` is never invoked by the bundler.
       - name: Build the universal application and DMG
         working-directory: apps/desktop
-        run: npx --no-install tauri build --ci --verbose --target universal-apple-darwin
+        # `--locked` for the same reason as the Windows job. It reaches both per-triple cargo
+        # invocations, because the CLI clones its options per target before shelling out.
+        run: npx --no-install tauri build --ci --verbose --target universal-apple-darwin -- --locked
 
       - name: Collect the artefacts under distribution names
         id: collect
@@ -376,7 +381,14 @@ jobs:
       - name: Inspect the built application bundle
         run: |
           APP="${{ steps.collect.outputs.app_path }}"
-          BIN="$APP/Contents/MacOS/Evara Timetables"
+          # Read the executable's name from the bundle rather than assume it. Tauri leaves the
+          # binary under its Cargo name — `evara-desktop` — unless `mainBinaryName` is set,
+          # which Evara does not set, so the product is "Evara Timetables" and the executable
+          # is not. `CFBundleExecutable` is what macOS itself launches.
+          BINNAME=$(plutil -extract CFBundleExecutable raw -o - "$APP/Contents/Info.plist")
+          BIN="$APP/Contents/MacOS/$BINNAME"
+          echo "CFBundleExecutable: $BINNAME"
+          ls -la "$APP/Contents/MacOS"
           echo "--- lipo -archs ---"
           lipo -archs "$BIN"
           echo "--- lipo -detailed_info ---"
