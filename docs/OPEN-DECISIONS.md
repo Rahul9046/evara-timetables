@@ -3,6 +3,26 @@
 Decisions that are **not** settled, and risks worth naming before code depends on them.
 Resolved items move into [adr/](adr/).
 
+> **Two things changed after M12, and they are different kinds of thing.**
+>
+> **Approved — a deferral, not a resolution.** All manual GUI and installed-application
+> acceptance testing is deferred until the remaining functional development is complete;
+> automated tests, security checks, licence checks and CI verification continue throughout.
+> **Nothing in this file is satisfied by that decision.** D10's acceptance stays open, D11
+> stays open and unowned, M1-19 stays open, and every ⏸ row in
+> `prompt-runs/M12-ACCEPTANCE-RECORD.md` stays pending. Deferral changes **when** a row is
+> checked and nothing about **whether** it must be.
+>
+> **Proposed — ten new decisions, D39 … D48**, in their own section below, raised by
+> [POST-M12-FUNCTIONAL-GAP-ANALYSIS.md](POST-M12-FUNCTIONAL-GAP-ANALYSIS.md). They gate a
+> **proposed and unapproved** roadmap, so none of them blocks anything currently authorised.
+> Four need an ADR before the code they govern.
+>
+> **One existing risk now has a number.** R3 below says *"constraint count is the real
+> scope"* and asks for a measurement. The measurement is **nine implemented of about
+> fifty-four catalogued**, and eleven of the fourteen capability families the market
+> documents and Evara lacks are *preferences* rather than structure — see that risk's note.
+
 ---
 
 ## Decisions needed before coding
@@ -96,6 +116,13 @@ planning variable, which changes move generation and adds `teacher-qualified` an
 `teacher-balanced-load` to the hot path. **Recommendation:** keep teachers fixed in M1,
 but shape `Problem`/`Placement` so a third variable is additive rather than a rewrite.
 
+> **Still open after M12, and the shaping half was done.** `Placement` carries slot and room
+> and a third variable stays additive. The post-M12 analysis classifies this **tier 3**: the
+> database already refuses an ineligible assignment with a trigger pair at `V15:507`, so a
+> third variable buys *staffing automation*, not correctness. It wants answering before M16
+> (whose sectioning solver would otherwise be designed around a fixed assignment) and is
+> proposed for M17 if taken at all.
+
 ### D8 — UUID version and storage
 
 **Recommendation: UUIDv7 stored as `TEXT`.** v7 is time-ordered, so primary-key index
@@ -111,6 +138,13 @@ log (survives restart, enables an audit trail, more work), or SQLite savepoints 
 for transactions, awkward across UI sessions). **Recommendation:** in-memory inverse
 commands for M1, designed so a persisted log can back it later. `change_log` already
 captures the data-level history.
+
+> **Shipped per that recommendation in M9A, and still formally open.** `edit_undo` and
+> `edit_redo` are in-memory inverse commands; an undo is a new transaction so it can be
+> **refused**, and a refusal clears both stacks —
+> [adr/0046](adr/0046-an-edit-changes-the-version-it-is-open-on.md). Nothing is proposed to
+> change, so the post-M12 analysis recommends **recording this as resolved by implementation**
+> rather than carrying it as an open question the code has already answered.
 
 ### D10 — PDF generation — *decided for M1 in M11; **acceptance still open***
 
@@ -921,6 +955,207 @@ groundwork is not lost.
 
 ---
 
+## Decisions raised by the post-M12 gap analysis
+
+Ten, all **open**, raised by
+[POST-M12-FUNCTIONAL-GAP-ANALYSIS.md](POST-M12-FUNCTIONAL-GAP-ANALYSIS.md) §6.11. Each is
+followed by the milestone it gates in that document's **proposed** sequence — which is itself
+unapproved, so a decision below being open is not a blocker on anything currently authorised.
+
+Four of them must be recorded as **ADRs before** the migration or the code they govern, because
+each rejects a reasonable alternative: **D43** before `V19`, **D42** before M16's solver,
+**D45** before `V21`, **D46** before any vendor adapter.
+
+### D39 — Does a soft constraint ever ship without the optimiser that reads it? ⏸ OPEN
+
+**Gates M14, and therefore the whole proposed sequence.**
+
+**Recommendation: no — the same shipping rule as R1 below**, *"neither half may land without
+the other"*.
+
+This is not a hypothetical. Three kinds of input are already **collected by the interface,
+written to the database, compiled into the solver's `Problem`, and then read by nothing**:
+
+- `PREFERRED` and `DISCOURAGED` availability. `AvailabilityGrid.tsx` writes it, `V11` stores
+  it, `evara-core/src/scheduling/availability.rs:474` compiles it to
+  `SlotAvailability::Preferred` / `Discouraged` — and the only mention of either in
+  `evara-constraints` is one test fixture. `preferred-time` is unimplemented.
+- `teacher.max_periods_per_day` and `max_periods_per_cycle` (`V10:69–70`), written by
+  `repo::people` and by the spreadsheet importer, named by nothing in `evara-core::scheduling`
+  or `evara-db::scheduling`.
+- A course's periods-per-cycle target, summed by `evara_core::lessons` for the impossibility
+  check and **never compared against the timetable**. `periods-per-cycle` is unimplemented.
+
+A school that marks a Friday afternoon discouraged, caps a part-timer, and states that Year 9
+Maths meets four times a cycle gets a timetable honouring none of the three and **no finding
+about any of them**. Collecting a preference and silently discarding it is worse than not
+offering the field, so the rule proposed here is: a type's six artefacts are not enough — the
+thing that *reads* it ships in the same milestone.
+
+**What would settle it:** an explicit answer, because the alternative is defensible on
+delivery grounds (ship the rules, let a later milestone optimise) and is exactly how the
+current defect arose.
+
+### D40 — How is a counting soft rule formulated so no violation names more than two occurrences? ⏸ OPEN
+
+**Gates M14's first task. The highest technical risk in the proposed sequence.**
+
+`crates/evara-constraints/src/differential.rs` is the gate that keeps incremental scoring
+honest, and one of its assertions is a **precondition of the whole design**: every violation
+names at most two occurrences. `CLAUDE.md` §4 says why — *"a rule whose violation named three
+would break the incremental identity silently, so the test is what turns that into a red build
+rather than a wrong timetable."*
+
+`spread-across-days`, `max-per-day`, `teacher-min-gaps` and `teacher-max-consecutive` are
+**counting** rules whose natural phrasing names a whole day's worth of occurrences. So is
+`same-period` over a five-member elective line (M15).
+
+**Recommendation: formulate each pairwise** — *this occurrence and that one share a day*;
+*this occurrence is the n-th beyond the cap* — decided and tested rule by rule, and **extend
+the gate's assertions to cover the new rules before any of them exists.** A gate that
+silently stops covering the rules it was built for is the worst outcome available.
+
+**Not available:** weakening the assertion. It is cheaper to find a pairwise phrasing than to
+re-establish incremental correctness without it.
+
+### D41 — Where does `expected_attendance` come from, and may it ever be derived? ⏸ OPEN
+
+**Gates `room-capacity` (`V19`, M15).**
+
+**Recommendation: an explicit nullable column on `class_section`, compiling to
+`ExpectedAttendance::Unknown` when unset. Never derived.**
+
+[adr/0034](adr/0034-expected-attendance-is-explicit-and-room-capacity-waits-for-it.md)'s whole
+point is that `Unknown` carries **no number**, so there is no `0` to leak into a comparison. A
+column defaulting to `0`, or a figure derived from `student_group.size`, would undo that — and
+the second would also contradict the rule that a section's audience is its student groups while
+the individual roster is never added to it.
+
+### D42 — Sectioning and placement: sequential, iterative or integrated? ⏸ OPEN
+
+**Gates M16. Needs an ADR before the sectioning solver is written.**
+
+**Recommendation: sequential phases with a user-driven loop. Never one integrated solve.**
+
+Two independent arguments, and they agree.
+
+**The market's, from documentation read 2026-12-11.** Every reference product that sections
+students does it as a phase *adjacent* to placement. Edval generates lines from weighted
+preferences, then *"Create classes"*, then constructs — and its own guidance is to check
+*"whether the set of lines produced is able to be staffed and roomed when timetable
+construction occurs"*, which is an iteration instruction. PowerScheduler's documented order is
+Build then Load, with a results log and a commit step between. Timetabling Solutions runs
+Student Options before Timetable Development. **No product found documents a single integrated
+solve.**
+
+**This codebase's.** An integrated solve makes the variable set
+`(student → section) × (occurrence → slot, room)`. A sectioning violation names a *student* and
+a *section*; a balance violation names *every section of a course*. That breaks D40's
+precondition — the identity the differential gate rests on.
+
+**The shape proposed:** a separate `evara_core::sectioning` problem and solver producing
+`class_enrolment` rows and a line structure; placement then runs unchanged over the sections
+produced; the loop between them is **the user's**, driven by an unfulfilled-request report, not
+an automatic fixpoint. [adr/0006](adr/0006-group-based-scheduling-first.md)'s requirement that
+a full timetable be buildable from `student_group.size` with no student records at all must
+still hold — the request-based path is additive, never a replacement.
+
+### D43 — Does `activity` gain `school_id` and `kind`, and under what guard? ⏸ OPEN
+
+**Gates `V19` and non-lesson activities (M15). Needs an ADR before the migration is written.**
+
+**Recommendation: yes, nullable, with a `CHECK` making `school_id` the exact complement of
+`class_section_id` — one or the other, never both, never neither — and `require_school_owner`
+still resolving through the chain whenever `class_section_id` is set.**
+
+This is a deliberate departure from one of `CLAUDE.md`'s most emphatic rules — *no table in the
+`subject → course → class_section → activity` chain carries a `school_id`* — so it needs
+stating rather than slipping in. The reason it is sound: a **lesson** activity resolves its
+school through the chain and must keep doing so; a **non-lesson** activity (assembly, meeting,
+homeroom, sport, yard duty) has no class section and so has **nothing to resolve through**.
+[DATA-MODEL.md](DATA-MODEL.md) §6 anticipates exactly this: *"they have no class section, so
+they need the `school_id` and `kind` columns `V15` deliberately omits."*
+
+Anything looser than the complement `CHECK` reintroduces the two-places-to-disagree failure the
+original rule exists to prevent, which is why the guard is the decision and not a detail of it.
+
+### D44 — Do the dated operational tables live in the project file? ⏸ OPEN
+
+**Gates `V21` (M18).**
+
+**Recommendation: yes — `absence` and `coverage` in the project, as `V21`.**
+
+A sibling file would not transfer with a `.evara`, would fall outside the archive's checksums,
+and would reintroduce the *which file is the project* question
+[adr/0004](adr/0004-evara-project-format.md) settled. The cost is a
+`payload.schemaVersion` bump and a derived `capabilities` entry so an older build **refuses**
+an archive carrying coverage rather than importing a timetable without its overrides — which
+would be a plausible wrong answer, the worst kind.
+
+### D45 — Is a date-specific change ever allowed to modify a `timetable_entry`? ⏸ OPEN
+
+**Gates M18's correctness. Needs an ADR before `V21`.**
+
+**Recommendation: no, ever.** The baseline is immutable and day-to-day reality is a **layer of
+dated overrides** on top of it, which is [DATA-MODEL.md](DATA-MODEL.md) §8's own stated
+position — *"that keeps 'what was the plan' and 'what actually happened' separable, which is
+what substitution reporting and yard-duty rosters need."*
+
+Two mechanisms are proposed to make it structural rather than procedural: one **pure**
+resolution — `evara_core::operations`, baseline + overrides → what happens on a date — called by
+the views, the reports and the CLI so a Daily screen and a printed day sheet cannot disagree
+about a Tuesday; and a **property test asserting no operations path writes `timetable_entry`**,
+in the style `evara-db` already uses for *no driver type crosses the API* — by not having the
+means, rather than by checking afterwards.
+
+### D46 — Is a live vendor API ever in scope? ⏸ OPEN
+
+**Gates M20. Needs an ADR, so the answer is recorded once rather than re-argued.**
+
+**Recommendation: no. File-based migration only.**
+
+LISS is the one openly published interoperability standard in this market, and it is the one
+most likely to be proposed. Read 2026-12-11 at `liss.net.au`: **JSON-RPC over HTTP POST**, with
+an auth object carrying `School`, `UserName`, `Password`, `LissVersion` and `UserAgent`. A
+client for it is a network request on a normal code path, which `CLAUDE.md` §1 rule 1 forbids
+and `ARCHITECTURE.md` §1 restates as a correctness property. There is **no file-based LISS**.
+
+Two further facts worth recording with the decision. Its publish semantics are actively hostile
+to a local-first tool: `liss.publishTimetable` sends the **full** timetable, and any lesson in
+the SIS absent from the payload *"will end one day before the Start Date"* — destruction by
+omission, driven from somebody's laptop. And its record shape maps onto Evara's vocabulary
+almost exactly — a cycle-day ordinal, a period, a class code, a teacher, a room — which is
+**evidence that the vendor-neutral model is the right one**, independent of whether a client is
+ever built.
+
+### D47 — What accessibility conformance target does Evara state? ⏸ OPEN
+
+**Gates M19 (E-09), and wants answering early so there is a target to build against.**
+
+**Recommendation: state one explicitly — WCAG 2.2 AA is the usual target for public-sector
+procurement — and audit against it per screen.**
+
+The position today: 58 of the frontend's files carry an `aria-*` attribute or a `role`, there is
+no audit and **no stated target**, and the timetable grid is **drag-and-drop only** — `onKeyDown`
+exists in six components, none of which moves a lesson. A tool a school's staff must use and
+some of them cannot operate fails a requirement the product's own values imply. An unstated
+target is unmeasurable, and the retrofit gets more expensive with every screen added, which is
+why this is listed as a decision rather than left to M19's discretion.
+
+### D48 — Are alternative solutions retained as versions, or is only the best kept? ⏸ OPEN
+
+**Gates M17 (C-06).**
+
+**Recommendation: retained.** A stored timetable is already a version and several coexist for
+one `(cycle, term)` — that is the versioning, per
+[adr/0042](adr/0042-a-stored-timetable-is-a-version-and-a-save-refuses-stale-inputs.md).
+Multi-start is embarrassingly parallel with no shared mutable state and stays deterministic
+because each start is seeded, so **exposing N results costs nothing beyond keeping them**, and
+discarding N−1 would throw away the feature. `solve_run` already carries the seed and the
+provenance that tells them apart.
+
+---
+
 ## Technical risks
 
 ### R1 — Incremental scoring correctness (highest)
@@ -991,6 +1226,26 @@ coverage claim can be checked rather than believed.
 path, a param schema, an explanation, a test and a fixture. This dominates the effort —
 more than the solver core. **Mitigation:** the registry pattern, and a strict
 definition-of-done per constraint so coverage claims stay honest.
+
+> **Measured after M12, and the number is worse than the count suggests.** **Nine implemented**
+> (the eight above plus `activity-fixed` from M9A) of about **fifty-four catalogued** in
+> `CONSTRAINTS.md` §3. Two facts matter more than the ratio:
+>
+> - **Eight are HARD and one is MEDIUM. None is SOFT.** `ConstraintType::default_level`
+>   (`evara-core/src/scheduling/constraints.rs:164`) is the proof, and that module's header
+>   states the consequence: *"no soft type is implemented in the MVP and nothing here
+>   optimises."* So the engine can say a timetable is **legal** and has no vocabulary for
+>   saying it is **good**.
+> - **Eleven of the fourteen capability families the market documents and Evara lacks are
+>   preferences**, not structure — teacher gaps, consecutive limits, free days, subject
+>   distribution and position, room stability, load ceilings. Three are structural (lines,
+>   sequencing, duties). The scope this risk warned about turns out to be concentrated almost
+>   entirely in the half that needs an optimiser to be worth anything, which is **D39**.
+>
+> The mitigation above held: the definition of done is now six artefacts rather than five
+> (`evaluate_involving` became a trait member in M6, so a type without one cannot be
+> registered), and the ✅ markers in `CONSTRAINTS.md` §3 are what made this measurement
+> possible rather than estimated.
 
 ### R4 — Rust/TypeScript boundary churn
 
