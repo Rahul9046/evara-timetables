@@ -8,6 +8,27 @@ The 19 acceptance items from the product brief are tracked as `M1-1` … `M1-19`
 phase below states which it closes. Phases are ordered by dependency and each one ends
 with something demonstrable — none of them is "build everything in one pass".
 
+> **Milestone 1 is implementation-complete through Phase 11 and acceptance-complete through
+> none of Phase 10 or 11.** Two things were decided after M12 and they pull in opposite
+> directions, so both are stated here rather than left to be inferred from the phases below.
+>
+> **Approved:** all manual GUI and installed-application acceptance testing is **deferred**
+> until the remaining functional development is complete. Automated tests, security checks,
+> licence checks and CI verification continue throughout. **M12 Stage 3 is deferred, not
+> cancelled and not complete**, and every ⏸ row in
+> `prompt-runs/M12-ACCEPTANCE-RECORD.md` and in [OPEN-DECISIONS.md](OPEN-DECISIONS.md) stays
+> open. M1-19 and D10 stay open. *Deferral changes when a row is checked and nothing about
+> whether it must be.*
+>
+> **Proposed, not approved:** the remaining functional roadmap — ten milestones, M13 … M22 —
+> in [POST-M12-FUNCTIONAL-GAP-ANALYSIS.md](POST-M12-FUNCTIONAL-GAP-ANALYSIS.md). Its
+> headline finding is about this file as much as about the code: **Evara has no soft
+> constraint and no optimiser**, so it produces a legal timetable and not a good one, and
+> three kinds of input — `PREFERRED`/`DISCOURAGED` availability, the teacher load ceilings in
+> `V10`, and a course's periods-per-cycle target — are **collected, compiled and then
+> ignored**. §1.2 of that document is the evidence; §2.9 lists the five places this
+> repository documents something it has not built, two of which are corrected below.
+
 ---
 
 ## Target repository structure
@@ -592,6 +613,16 @@ carried out as written:
 **Still to do in this phase:** the screens. Nothing in the interface writes a
 `constraint_instance` row; the repository, the schemas and `evara evaluate` are the whole
 of M5's configuration surface.
+
+> **This is the gap the post-M12 analysis recommends closing first, and it has a consequence
+> nobody recorded until now.** `prompt-runs/M12-ACCEPTANCE-RECORD.md` row **B-09** asks a
+> tester to verify *"Constraints: weights, term scoping, parameters; a mandatory rule cannot
+> be weakened"* on the installed application. **That row cannot pass, and not because the
+> manual pass is deferred** — there is no `constraint_*` command and no screen. It is
+> blocked on the configuration surface, which is **M13** in
+> [POST-M12-FUNCTIONAL-GAP-ANALYSIS.md](POST-M12-FUNCTIONAL-GAP-ANALYSIS.md) §8.1, not on a
+> machine nobody has. Recorded so the ⏸ set means one thing and not two
+> (that document's §2.9 **G-1**).
 
 ---
 
@@ -1293,14 +1324,48 @@ is the matching policy, in one sentence: *a code matches, a name asks*.
 > model, rooms, buildings or resources, and no vendor-specific column dictionaries — those
 > are `evara-integrations`, after Milestone 1.
 
-## After Milestone 1
+## After Milestone 1 — the proposed remaining roadmap
 
-Rough order, not a commitment: individual student sectioning and course requests
-(`request-*`, `section-*`); the remaining relationship and multi-campus constraints;
-relaxation-based infeasibility suggestions ([SOLVER.md](SOLVER.md) §8 Layer 3); the
-daily-operations layer (absence, substitutions, room changes, merges, yard duties);
-then vendor adapters in `evara-integrations`, one at a time, each behind a feature flag and
-its own fixtures.
+**Proposed, not approved.** The full analysis, with the repository evidence behind every row
+and the competitor documentation behind every comparison, is
+[POST-M12-FUNCTIONAL-GAP-ANALYSIS.md](POST-M12-FUNCTIONAL-GAP-ANALYSIS.md). What follows is
+its conclusion, not a second version of its reasoning.
+
+| | Milestone | Scope in one line | Migration | Complexity |
+| --- | --- | --- | --- | --- |
+| **M13** | Constraint configuration surface | the screens Phase 4 still owes — level, weight, term, parameters from each type's JSON Schema | — | **S** |
+| **M14** | **Soft constraints *and* local search** | eleven soft/medium types, LAHC behind the existing `SolverEngine` seam, and `evara bench` with committed baselines (**R2**) | — | **XL** |
+| **M15** | Relationships, resources, non-lesson activities, multi-campus | `line` + `same-period`, `activity_link`, `resource-clash`, room candidates, `activity.kind` for assemblies and duties, campus travel, the first narrowable type | `V19` | **L** |
+| **M16** | Individual student sectioning and course requests | `course_request`, a sectioning solver, elective-line generation, request reports | `V20` | **XL** |
+| **M17** | Solver intelligence | alternatives by multi-start, relaxation-based suggestions (SOLVER.md §8 Layer 3), conflicting-pair identification, scale | — | **L** |
+| **M18** | Daily operations | `absence`, `coverage`, one pure dated resolution, substitutes, duty cover, calendar awareness | `V21` | **L** |
+| **M19** | Reporting, usability, accessibility | workload and utilisation reports, comparison, search, bulk edit, **grid keyboard navigation and a stated conformance target** | — | **M** |
+| **M20** | External migration — **file-based, offline** | aSc XML import, vendor column dictionaries, an MIS-consumable export. **No live API** | — | **M** |
+| **M21** | Final stabilisation and packaging | advisory and licence sweep, document reconciliation, final installers, **D11** | — | **S** |
+| **M22** | Consolidated acceptance | every manual row deferred from M11 onwards, run and recorded | — | **M** |
+
+**Recommended next: M13.** It is the smallest milestone on the list, needs no migration, no
+evaluator change and no open decision answered, cannot corrupt a project file, and unblocks
+the twenty-two constraint types M14 and M15 add — none of which can be weighted, levelled or
+scoped to a term without it. It also makes `CONSTRAINTS.md`'s first sentence true of the
+product rather than only of the database.
+
+**Three departures from the obvious sequence, each with a reason:**
+
+- **M14 merges "advanced constraints" with "solver optimisation" rather than separating
+  them.** A soft rule with no optimiser is an input collected and discarded — which is
+  exactly the live defect the analysis found — and an optimiser with nothing to optimise
+  cannot be tested. This repository already has a shipping rule of that shape:
+  [OPEN-DECISIONS.md](OPEN-DECISIONS.md) R1, *"neither half may land without the other"*.
+  **D39.**
+- **M16 follows M15 because an elective line is `line` + `same-period`**, and because every
+  reference product that sections students does it as a phase *adjacent* to placement — Edval
+  generates lines then creates classes then constructs; PowerScheduler builds then loads.
+  Nobody documents one integrated solve, and integrating would break the two-occurrence
+  precondition `evara-constraints`' differential gate rests on. **D42.**
+- **M20 is file-based only.** LISS, the one openly documented interoperability standard in
+  this market, is JSON-RPC over HTTP with a username, a password and full-replace publish
+  semantics. A client for it is a network call on a normal code path. **D46.**
 
 *CSV import left this list in Stage D, which reads `.csv` alongside `.xlsx` through the same
 engine. What remains for `evara-integrations` is vendor-specific column dictionaries and
