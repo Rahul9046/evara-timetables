@@ -1179,7 +1179,32 @@ which is **A13** in the proposal's §20, open for approval rather than decided.
 
 **Closes the milestone.**
 
-> **Stage 1 — a packaging and distribution proposal — is written and awaiting approval:**
+> **Stage 2 is implemented: the packaging exists and produces real installers.**
+> `.github/workflows/package.yml` builds a Windows x64 MSI, a Windows x64 NSIS installer and a
+> universal macOS DMG on free standard runners; `THIRD-PARTY-NOTICES.md` is generated from the
+> dependency graph and installed beside the application; artefact contents, architecture,
+> version, publisher, upgrade code and the compiled capability surface are validated against the
+> real artefacts, with a poisoned-payload negative test. [INSTALLATION.md](INSTALLATION.md) is
+> written for administrators. §16 of the proposal is the criterion-by-criterion state and §21 is
+> the implementation record.
+>
+> **Of this phase's four bullets: two satisfied, one partly, one deliberately not started.**
+> The first two — the installers with the updater off, and the icons, metadata and licence
+> manifest — are done. The third is **partly**: the release build runs in CI, *artefacts
+> attached to a tag* is implemented but **unexercised** (triggering it consumes `v0.1.0`, which
+> needs approval), and *reproducible* is **not claimed** at all. The fourth — *"smoke test:
+> install from the artefact"* — and everything downstream of it is **Stage 3**: one consolidated
+> session over the *installed* applications, which is the same session as M11's outstanding
+> native checklist. **Nothing has been installed, launched or printed from.** Packaging CI being
+> green is not evidence for any of it, and the record
+> (`prompt-runs/M12-ACCEPTANCE-RECORD.md`) marks every such row pending rather than passed.
+>
+> **M12 is therefore *packaging-complete* and not *acceptance-complete*.** The two are different
+> states, exactly as Phase 10's §18.2 table sets out, and **M1-19, D10 and the four pending
+> Phase 10 criteria all stay open.** Signing stays **D11**, unowned: the first artefacts are
+> unsigned on purpose, so the native checks happen before anything is bought.
+
+> **Stage 1 — the packaging and distribution proposal, merged as PR #59:**
 > [M12-PACKAGING-DISTRIBUTION-PROPOSAL.md](M12-PACKAGING-DISTRIBUTION-PROPOSAL.md), against
 > `develop` at `6bb64ee`. **Nothing is implemented.** It audits the twenty bundle-configuration
 > items (eleven already correct, four needing a change, three needing verification against a built
@@ -1189,10 +1214,15 @@ which is **A13** in the proposal's §20, open for approval rather than decided.
 >
 > Two of its findings correct assumptions in the bullets above. The licence manifest needs
 > `cargo-about` for Rust but **not** `license-checker` for npm: only five third-party npm packages
-> reach the bundle, against 244 Rust crates, so a script over the committed lockfile is more
-> reviewable than a dependency. And **"reproducible release build" is not claimed** — §6.6 explains
-> why the controls do not exist and substitutes artefact enumeration and commit traceability, which
-> are checkable. Signing stays **D11**, still unowned, now priced.
+> reach the bundle, so a script over the committed lockfile is more reviewable than a dependency.
+> And **"reproducible release build" is not claimed** — §6.6 explains why the controls do not
+> exist and substitutes artefact enumeration and commit traceability, which are checkable.
+>
+> *Stage 2 corrected one of Stage 1's own numbers.* The crate counts were taken from
+> `cargo tree --edges normal`, which follows normal edges **through a proc macro** and is
+> **host-dependent** for a cross-target query — it answers 246 for `x86_64-apple-darwin` on a
+> Windows host and 243 on a Linux one. Resolved per target by `cargo-about`, the shipped graphs
+> are **244 / 243 / 242** for Windows x64, macOS x86-64 and macOS arm64, union **267**.
 
 ### Prerequisites, after the M11 stabilisation pass
 

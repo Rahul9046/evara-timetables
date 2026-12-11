@@ -15,7 +15,13 @@ export default defineConfig({
   },
   build: {
     target: "es2022",
-    sourcemap: true,
+    // Off in a production bundle, which is what `tauri build` copies into the installer.
+    // M12 A-4: the map was 2 718 994 B against a 617 KB bundle — 82% of the JavaScript
+    // payload — for a file no user opens. Nothing is lost by dropping it: this repository
+    // is public under Apache-2.0, so anyone who needs a map builds one from the tagged
+    // commit. `vite build` is only ever run for production here (`dev` serves from
+    // memory), so there is no development case this takes away.
+    sourcemap: false,
   },
   test: {
     environment: "jsdom",

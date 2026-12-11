@@ -465,6 +465,49 @@ disagree about whether a placement is legal, the product is broken.
   interior NUL or a `..` component is a refusal. Do not reintroduce the flag as a security
   claim.
 
+- **There is one application version, it lives in `Cargo.toml`, and `tauri.conf.json` must not
+  name one.** `env!("CARGO_PKG_VERSION")` is written into `created_with_app_version`,
+  `last_opened_with_app_version`, every `.evara` manifest and every `solve_run` — it is in user
+  data permanently, so an installer that disagreed with it would be a false provenance record in
+  a file a school keeps. Tauri resolves the absent key through `version.workspace = true`, which
+  makes the divergence unrepresentable rather than merely checked; `scripts/check-version.mjs`
+  refuses the key's return. The three `package.json` versions are decorative and are asserted to
+  agree so drift is visible. **`bundle.windows.wix.upgradeCode` is pinned** to
+  `b9677359-3e60-5ef4-abf2-14bfd38cd41b` for the same class of reason: Tauri derives it from
+  `productName`, so without the pin renaming the product would make Windows treat an upgrade as
+  a different application. **Never add a second version source, and never unpin the upgrade
+  code.**
+- **`THIRD-PARTY-NOTICES.md` is generated, and the licence election is the `accepted` ordering in
+  `about.toml`.** Apache-2.0 §4 obliges a binary's distributor to carry the dependencies'
+  licences; `cargo deny` enforces *policy* and emits no notice, so both exist and neither
+  substitutes for the other. Edit `scripts/notices-native.md`, never the generated file — a drift
+  check fails the build, and CI passes `--require-full` so it cannot pass for want of a tool.
+  Two properties are load-bearing: **licence texts are grouped by the text, never by the SPDX
+  id**, because what differs between two MIT copies *is* the copyright line and collapsing them
+  deletes the attribution; and **nothing host-dependent may enter the document** — a
+  cross-target `cargo tree` answers differently on different hosts, which is why the per-target
+  figures are reported by `--verify-counts` rather than printed in the file.
+- **An artefact is validated against the artefact.** `scripts/validate-artifacts.mjs` extracts
+  the real installers and refuses a payload containing a project file, a database, an `.env`, a
+  source map, a debug symbol, a test fixture, the typegen binary, an updater signature or a
+  spike directory. The rules are a pure function over a path list, so the poisoned-payload
+  negative test needs no runner and no Mac. **Packaging grants no capability**, and that is
+  checked on the *compiled* surface rather than on a bundled file, because Tauri embeds the ACL
+  and a bundle contains no capability file to compare: `gen/schemas/capabilities.json` must equal
+  `capabilities/default.json`, and `gen/schemas/acl-manifests.json` must carry an ACL for
+  **`dialog` and Tauri's core modules only** — `fs` is absent from it even though
+  `tauri-plugin-fs` is linked through the dialog plugin, which is the strongest available
+  statement that its commands are not part of the application's surface. Both files are build
+  outputs, so the check belongs in the job that built the artefact.
+  [adr/0068](docs/adr/0068-the-compiled-capability-surface-is-what-ships.md).
+- **The updater stays off, a release is always a draft, and nothing automatic publishes.**
+  `createUpdaterArtifacts: false`, no `updater:` permission, and the validation job refuses a
+  `.sig` in a payload. `package.yml` is separate from `ci.yml` and manual: only a `v*.*.*` tag
+  reaches the release job, that job is the only one with `contents: write`, and it always passes
+  `--draft`. Windows ships **two** installers on purpose — NSIS per-user without administrator,
+  MSI per-machine for managed deployment — and neither install mode should change.
+  [INSTALLATION.md](docs/INSTALLATION.md) is the user-facing record.
+
 ## 4. Definition of done for a constraint
 
 A constraint type is not "supported" until all six exist:
@@ -505,7 +548,14 @@ that into a red build rather than a wrong timetable.
 | --- | --- |
 | `npm run dev` | Launch the desktop app (Vite + Tauri, hot reload) |
 | `npm run build` | Build installers for the current platform |
-| `npm run check` | Everything CI runs: fmt, clippy, cargo test, tsc, vitest |
+| `npm run check` | Everything CI runs: version and notice checks, fmt, clippy, cargo test, tsc, vitest |
+| `npm run version:check` | The one authoritative application version, and the self-tests for the checker |
+| `npm run notices:generate` | Regenerate `THIRD-PARTY-NOTICES.md`. Needs `cargo-about 0.9.3` |
+| `npm run notices:check` | Drift check. **Full** with `cargo-about` installed, **structural** without, and it always says which |
+| `npm run notices:verify-counts` | Per-target shipped graphs, and the proof the notice omits no linked crate |
+| `node scripts/validate-artifacts.mjs --self-test` | The artefact rules, including the poisoned-payload negative test |
+| `node scripts/validate-artifacts.mjs --platform windows --dir <d>` | Validate real installers: contents, architecture, metadata, capability surface. `--platform macos` for the DMG |
+| Actions ▸ **Package** ▸ Run workflow | Build installers for both platforms. Manual only; uploads artefacts and creates **no** release. [INSTALLATION.md](docs/INSTALLATION.md) |
 | `npm run rust:test` | Rust tests only |
 | `npm run typecheck` | TypeScript only |
 | `cargo run -p evara-cli -- --help` | Headless CLI |

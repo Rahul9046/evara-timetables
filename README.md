@@ -59,6 +59,19 @@ another installation; print and export timetable views.
 
 Windows and macOS.
 
+## Installing
+
+[**docs/INSTALLATION.md**](docs/INSTALLATION.md) — which Windows installer to choose, the DMG
+on Apple Silicon and Intel, WebView2, checksum verification, where your data lives, and what
+uninstalling does and does not remove.
+
+**The current installers are unsigned test builds.** They install and run, but Windows
+SmartScreen warns and macOS Gatekeeper refuses the first launch until you allow it in *System
+Settings ▸ Privacy & Security*. That is covered in §6 of the installation guide, and signing is
+an open decision ([D11](docs/OPEN-DECISIONS.md)). Which checks have been run against an
+*installed* application — and which are still outstanding — is
+[§16 of the packaging record](docs/M12-PACKAGING-DISTRIBUTION-PROPOSAL.md#16-acceptance-criteria).
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Two rules matter most: keep vendor-specific

@@ -1,0 +1,79 @@
+# cargo-about configuration — the Rust half of THIRD-PARTY-NOTICES.md.
+#
+# This file and `deny.toml` answer two different questions and neither replaces the other.
+# `cargo deny check licenses` enforces *policy*: it fails the build on a licence Evara may not
+# ship under. `cargo about` emits the *notice*: the licence texts and attributions Apache-2.0
+# §4 obliges a distributor to carry. R7 has said since Phase 0 that both are needed.
+#
+# Generated through `scripts/third-party-notices.mjs`, never by calling `cargo about` directly,
+# because the Rust section is only part of the document — the npm packages and the vendored
+# native components are assembled beside it.
+
+# The accepted licence set, and **the order is load-bearing**.
+#
+# cargo-about resolves a dual-licensed crate — `Apache-2.0 OR MIT` is the common Rust case — by
+# taking the first entry in this list that the crate offers. So this ordering *is* Evara's
+# licence election, recorded once and applied identically on every machine, which is what makes
+# the notice deterministic rather than dependent on whoever generated it.
+#
+# Apache-2.0 leads because Evara itself is Apache-2.0, so taking a dependency under Apache-2.0
+# wherever it is offered keeps one licence governing as much of the distribution as possible.
+# Everything after it is a licence some crate offers *only*.
+#
+# This list is deliberately the same set as `deny.toml`'s `allow`, minus the two entries that
+# exist there as forward-looking policy. Adding a licence here without adding it there would
+# produce a notice for something CI would refuse to ship; the reverse would fail generation.
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "BSL-1.0",
+    "Unlicense",
+    "MIT-0",
+    "Apache-2.0 WITH LLVM-exception",
+]
+
+# The three graphs Evara actually ships, named explicitly rather than inherited from whichever
+# machine runs the generator — which is the whole reason the notice can be generated on Linux
+# in CI and still be correct for a Windows installer and a universal macOS bundle.
+#
+# The rendered document is the **union** of the three, which is correct for a notice: one
+# repository distributes all three artefacts. `scripts/third-party-notices.mjs --verify-counts`
+# reports the per-target figures separately, so the union never hides a target.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+
+# Dev-dependencies are **not** distributed, and listing them would misrepresent the artefact as
+# containing `calamine` in the desktop crate, the `fixtures` feature's seed data and the whole
+# test harness. 201 of the 208 packages in `package-lock.json` are in the same position on the
+# npm side, and are excluded there for the same reason.
+ignore-dev-dependencies = true
+
+# Build-dependencies and proc macros are excluded on the same principle: `tauri-build`,
+# `embed-resource`, `cc`, `syn` and `quote` run on the *build* machine and none of their code is
+# in the binary a school installs. What a proc macro *emitted* is Evara's own source as far as
+# distribution goes.
+#
+# Stated as a decision because it is the one judgement in this file that could reasonably go the
+# other way, and because it is what makes the crate count here agree with
+# `cargo tree --edges normal` — the figure `--verify-counts` checks against.
+ignore-build-dependencies = true
+
+# Transitive dependencies are the *point*: an incidental crate four levels down is exactly what
+# a notice exists to attribute.
+ignore-transitive-dependencies = false
+
+# Evara's own ten crates are `publish = false` and are covered by the repository's own LICENSE,
+# not by a third-party notice. Without this they would appear as Apache-2.0 entries attributing
+# Evara to itself.
+[private]
+ignore = true
