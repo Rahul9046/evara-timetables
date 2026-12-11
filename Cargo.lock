@@ -917,6 +917,7 @@ name = "evara-desktop"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "calamine",
  "evara-constraints",
  "evara-core",
  "evara-db",

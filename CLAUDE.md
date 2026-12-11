@@ -322,9 +322,13 @@ disagree about whether a placement is legal, the product is broken.
   removes generated filenames entirely, and both workbook shapes carry every selected entity so
   no selection is ever truncated. Printing is the **platform's** own pipeline: one
   `core:webview:allow-print`, **one `window.print()` call site**, page setup as CSS `@page`
-  because macOS exposes no programmatic route, and **no claim about the outcome** — neither
-  platform gives a completion signal, so *printed*, *saved*, *opened* and *cancelled* are each
-  unknowable and none is ever said. A long day axis is **paginated** into balanced groups of at
+  because macOS exposes no programmatic route — chosen **before the document is composed**, so
+  the page a document records and the page it draws cannot disagree, and **enforced by nothing**:
+  the native dialogue overrides both and macOS will not even say what it chose — and **no claim
+  about the outcome** — neither platform gives a completion signal, so *printed*, *saved*,
+  *opened* and *cancelled* are each unknowable and none is ever said. A **bulk print** is
+  configured by the same dialogue a download is, in a print mode, rather than by a second
+  configuration model. A long day axis is **paginated** into balanced groups of at
   most five columns in the view, never by narrowing `day_ordinals`, because a narrowed document
   would disclose *"days omitted"* falsely for page 1 of a set. **Native printing is not
   verified** on either platform and nothing in this repository may say it is.

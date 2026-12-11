@@ -90,3 +90,26 @@ synchronous behind a busy state.
 figure for the expensive override rather than computing a megabyte estimate from a
 bytes-per-entity rate, because the measured rate varies threefold across entity kinds and an
 estimate derived from it would be a guess wearing a number.
+
+## Amendment — M11's final stabilisation pass
+
+Two things this record said were true of all three formats, and were only true of two.
+
+**The printed document's bulk shape had no entry point.** This decision declares one document
+per request *per format*, and the print row — entities in sequence, a page break between them —
+was built, rendered and measured (four pages for four entities, at all four page setups). What
+was missing was a way to ask: `Print…` composed a request straight from the screen's context, so
+the viewer printed the entity on screen, a list row printed the master grid, and four of the five
+views were unreachable in print. The correction is the Download dialogue in a print mode, so the
+selection that reaches the workbook and the CSV reaches the page from the same controls. A
+decision is not shipped until something can express it.
+
+**And the measured anchor was the wrong row.** The override's notice quoted *"8.3 MB and about
+two and a half seconds"* for a worksheet each — those are the **long form's** figures, the shape
+the override turns off. Measured over the same fixture: a worksheet each is **3.7 MB, 0.88 s and
+350 MB** of peak working set, against **8.5 MB, 2.60 s and 840 MB** for the long form. The
+override is the cheaper shape in every dimension, and the reason for declining it by default was
+never size — thousands of worksheets is a workbook nobody can navigate. The principle this
+paragraph states survived; the figure it named did not, because the case had never been measured
+and the nearest number in the table was borrowed. A measured anchor has to be a measurement **of
+the thing it describes**.

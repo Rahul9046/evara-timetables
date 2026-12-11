@@ -81,3 +81,10 @@ tempfile = { workspace = true }
 # `evara-project` has for its own round-trip tests.
 evara-db = { workspace = true, features = ["fixtures"] }
 tempfile = { workspace = true }
+# T-41 reads back the workbook the CLI binary wrote and the one this crate's command wrote,
+# and compares them cell by cell: an `.xlsx` is a ZIP, so the one metadata value the two
+# callers cannot share -- `generated_at`, read from the clock in each process -- cannot be
+# substituted in the bytes. `calamine` is the reader `evara-report`'s own format tests already
+# use for exactly this, it is already in the lockfile through `evara-import`, and it is a
+# dev-dependency here, so nothing shipped carries it and no licence is added.
+calamine = { workspace = true }

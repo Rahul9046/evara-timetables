@@ -176,10 +176,19 @@ function scopeIdsOf(draft: Draft): string[] {
 
 // ---------------------------------------------------------------- validity
 
-/** Why a request cannot be made yet, or `null` when it can. */
+/**
+ * Why a request cannot be made yet, or `null` when it can.
+ *
+ * `forPrint` drops exactly one of the four refusals: a printed document takes **no format**,
+ * because the thing that paginates it is the webview and `ReportRequest.format` is `null`
+ * (§5.5). The other three are questions about the *selection*, and a printed document has
+ * the same selection a saved one does — which is the whole reason there is one validator
+ * rather than a second one for printing.
+ */
 export function whyNotReady(
   draft: Draft,
   scopes: readonly ProjectionScope[],
+  forPrint = false,
 ): string | null {
   if (draft.scopeKind !== "master" && entitiesOf(scopes, draft.scopeKind).length === 0) {
     return "This timetable has nothing of that kind in it.";
@@ -190,7 +199,7 @@ export function whyNotReady(
   if (draft.who === "choose" && draft.chosenIds.length === 0) {
     return "Choose at least one.";
   }
-  if (draft.format === "") return "Choose a file format.";
+  if (!forPrint && draft.format === "") return "Choose a file format.";
   return null;
 }
 
@@ -279,6 +288,20 @@ export type ShapeNotice = {
  * Nothing here is a cap. **Every selected entity is in the file under either shape**, and the
  * notice says which layout rather than which entities, because there is no selection this can
  * truncate.
+ *
+ * ## The override's cost is navigability, and it was being described as size
+ *
+ * This sentence used to warn that *"every student as a sheet each measured 8.3 MB and about
+ * two and a half seconds"*. 8.3 MB and 2.5 s are §14.3's figures for the **long form** — the
+ * shape the override turns *off* — and they were attributed to the override because the
+ * sheet-each case at 3 000 students had never been measured. It has been now, in a release
+ * build over the same fixture: **3.6 MB and 0.88 s**, against 8.3 MB and 2.60 s for the long
+ * form. A worksheet each is the *cheaper* shape in bytes and in seconds.
+ *
+ * It is still the shape the threshold declines, and §8.3's reason is unchanged and was never
+ * about bytes: 3 000 worksheets is a workbook nobody can navigate. So the notice now states
+ * the cost the override actually has — the worksheet count — and quotes the measurement rather
+ * than the one next to it in the table.
  */
 export function shapeNoticeFor(
   draft: Draft,
@@ -299,8 +322,9 @@ export function shapeNoticeFor(
   const entities = `${count} ${count === 1 ? "entity" : "entities"}`;
   if (sheetPerEntity) {
     const why = overridden
-      ? `You chose a sheet each, above the usual ${limit}. Expect a large workbook — every` +
-        " student as a sheet each measured 8.3 MB and about two and a half seconds."
+      ? `You chose a sheet each, above the usual ${limit}. The cost is a workbook with` +
+        ` ${count} worksheets in it rather than a large file — every student as a sheet each` +
+        " measured 3.6 MB, against 8.3 MB for the long form."
       : `That is at or below the usual ${limit}, so each gets its own.`;
     return {
       sheetPerEntity,
@@ -319,6 +343,30 @@ export function shapeNoticeFor(
       `${entities}, in one long table with filters and frozen headers. ${why}` +
       " Every one of them is in it.",
   };
+}
+
+// ---------------------------------------------------------------- the print notice
+
+/**
+ * What a bulk print will be, in words, because *one document* is the surprising part.
+ *
+ * ADR 0062: a bulk request is **one** document whatever the format, and for the printed page
+ * that means the entities in sequence with a page break between them — not a print dialogue
+ * per teacher, which is what a user who has met other timetabling software may expect. A
+ * school printing 38 teachers presses Print once and chooses one destination once.
+ *
+ * `null` for a single entity and for the master grid, where there is nothing to explain: one
+ * document about one thing is what a print already looks like. This is the printed page's
+ * counterpart to {@link shapeNoticeFor} and, like it, states a **layout** rather than a cap —
+ * every selected entity is in the document.
+ */
+export function printNoticeFor(draft: Draft, count: number): string | null {
+  if (draft.scopeKind === "master") return null;
+  if (count <= 1) return null;
+  return (
+    `${count} entities, in one document — each starts on a new page, in the order above.` +
+    " Your computer's print dialogue opens once, for all of them. Nothing is left out."
+  );
 }
 
 // ---------------------------------------------------------------- the disclosure notice

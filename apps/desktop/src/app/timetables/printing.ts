@@ -36,8 +36,20 @@ export type PrintTimetable = {
   preparing: boolean;
   /** What went wrong composing one, in the backend's own words. */
   error: string | null;
-  /** Composes the document for one request and opens the print view on it. */
-  start: (timetableId: string, request: ReportRequest) => Promise<void>;
+  /**
+   * Composes the document for one request and opens the print view on it.
+   *
+   * `opener` is the element the keyboard returns to when the view closes. Passed explicitly
+   * because the press that starts a print may be inside a dialogue that closes in the same
+   * commit — at which point `document.activeElement` is no longer the control the user used,
+   * and reading it would drop the keyboard at the top of the document. Omitted, the active
+   * element is used, which is right for a button that stays on screen.
+   */
+  start: (
+    timetableId: string,
+    request: ReportRequest,
+    opener?: HTMLElement | null,
+  ) => Promise<void>;
   /** Closes the print view and returns the keyboard where it was. */
   close: () => void;
   /** Clears a failure without opening anything. */
@@ -54,31 +66,41 @@ export function usePrintTimetable(): PrintTimetable {
   /** Where the keyboard was when Print was pressed, so closing can put it back. */
   const opener = useRef<HTMLElement | null>(null);
 
-  const start = useCallback(async (timetableId: string, request: ReportRequest) => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    epoch.current += 1;
-    const mine = epoch.current;
+  const start = useCallback(
+    async (timetableId: string, request: ReportRequest, from?: HTMLElement | null) => {
+      if (inFlight.current) return;
+      inFlight.current = true;
+      epoch.current += 1;
+      const mine = epoch.current;
 
-    const active = globalThis.document.activeElement;
-    opener.current = active instanceof HTMLElement ? active : null;
+      // Named by the caller, or the element that has focus now. A press inside a dialogue
+      // that closes in the same commit is the case the parameter exists for: by the time the
+      // document lands, `activeElement` is no longer the control the user pressed.
+      if (from === undefined) {
+        const active = globalThis.document.activeElement;
+        opener.current = active instanceof HTMLElement ? active : null;
+      } else {
+        opener.current = from;
+      }
 
-    setError(null);
-    setPreparing(true);
-    try {
-      // `format: null` is the print document — the one `ReportRequest.format` value that means
-      // "no renderer", because the thing that paginates this one is the webview (§5.5).
-      const composed = await reportDocument(timetableId, { ...request, format: null });
-      if (mine !== epoch.current) return;
-      setDocument(composed);
-    } catch (e: unknown) {
-      if (mine !== epoch.current) return;
-      setError(describeSetupError(e));
-    } finally {
-      if (mine === epoch.current) setPreparing(false);
-      inFlight.current = false;
-    }
-  }, []);
+      setError(null);
+      setPreparing(true);
+      try {
+        // `format: null` is the print document — the one `ReportRequest.format` value that
+        // means "no renderer", because the thing that paginates this one is the webview (§5.5).
+        const composed = await reportDocument(timetableId, { ...request, format: null });
+        if (mine !== epoch.current) return;
+        setDocument(composed);
+      } catch (e: unknown) {
+        if (mine !== epoch.current) return;
+        setError(describeSetupError(e));
+      } finally {
+        if (mine === epoch.current) setPreparing(false);
+        inFlight.current = false;
+      }
+    },
+    [],
+  );
 
   const close = useCallback(() => {
     // Bumped so a document still in flight cannot open the view after the user has left it.
@@ -98,11 +120,18 @@ export function usePrintTimetable(): PrintTimetable {
 }
 
 /**
- * The request the print view opens on, from the context the user is in.
+ * The request the print dialogue's untouched default has to equal.
  *
- * Deliberately the **same** `draftFor` / `requestOf` pair the Download dialogue builds its
- * request with: printing what you are looking at and downloading what you are looking at must
- * name the same entities, the same days and the same campuses, and two request builders is how
- * they come to differ. `forPrint` is what drops the format and the row-stream options.
+ * `printRequestFor` was the whole of Stage 4's print path: *"print what I am looking at"*,
+ * built straight from the screen's context with no dialogue in between. Since the print
+ * dialogue exists it is no longer on that path — but it is still the **specification** of the
+ * dialogue's opening state, and `download.test.ts` asserts that the dialogue's untouched
+ * default produces exactly this request. That is what keeps the convenience the two-click
+ * flow had: opening the dialogue and pressing Print changes nothing about what gets printed.
+ *
+ * It is still the same `draftFor` / `requestOf` pair the Download dialogue builds its request
+ * with, for the reason that pair exists: printing what you are looking at and downloading what
+ * you are looking at must name the same entities, days and campuses, and two request builders
+ * is how they come to differ.
  */
 export { printRequestFor } from "./download";

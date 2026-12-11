@@ -1,5 +1,26 @@
 /**
- * Writing one timetable out as a spreadsheet, and the three things that makes it not simple.
+ * Writing one timetable out as a spreadsheet or on to paper, and what makes it not simple.
+ *
+ * ## Two actions, one dialogue, one request builder
+ *
+ * `mode` is `"download"` or `"print"`, and the difference between them is four controls and
+ * what the primary button does with the request — never a second model of what a report is.
+ * A printed document and a saved one are the **same** selection: the same five views, the same
+ * *every one / just this one / choose which*, the same campus and day narrowing, the same cell
+ * detail and the same mandatory disclosures. Two dialogues would be two vocabularies for one
+ * concept and, worse, two chances to name different entities for one screen.
+ *
+ * | | Download | Print |
+ * | --- | --- | --- |
+ * | Format | `.csv` / `.xlsx`, whatever `report_formats` reports | **absent** — `ReportRequest.format` is `null`, the one value meaning *no renderer* (§5.5) |
+ * | Paper and orientation | the workbook's own print setup, advisory | the `@page` box the printed document asks for, overridable by the native dialogue |
+ * | Workbook layout | *Choose for me* / a worksheet each / one long table | **absent** — a printed page has no workbook shape |
+ * | The free-period row | the CSV's | **absent** |
+ * | The primary button | names a file, then writes it | hands the request to the print view |
+ *
+ * Nothing else differs, and that is the point: the entity selection the Download dialogue
+ * already validated is the entity selection a bulk print needs, so *every teacher on paper*
+ * costs no new selection code, no new validation and no second request builder.
  *
  * ## It loads the timetable it was given, and never the one that is open
  *
@@ -42,6 +63,7 @@ import type {
   PaperSize,
   ProjectionScope,
   ReportFormatView,
+  ReportRequest,
   ReportWriteView,
   ScopeKind,
   TimetableView,
@@ -59,6 +81,7 @@ import {
   entitiesOf,
   entityCount,
   formatByKey,
+  printNoticeFor,
   requestOf,
   shapeNoticeFor,
   sharedNotice,
@@ -87,25 +110,50 @@ const ORIENTATIONS: ReadonlyArray<{ value: Orientation; label: string }> = [
 /** What the dialogue is doing, as far as it can know. */
 type Phase = "editing" | "choosing" | "writing" | "written";
 
+/**
+ * Which action this dialogue configures.
+ *
+ * Not a format and not a destination: *what happens to the request when the user commits*.
+ * `"download"` names a file and writes it; `"print"` hands the request to the print view,
+ * which is the one place `window.print()` is called from.
+ */
+export type OutputMode = "download" | "print";
+
 export function DownloadTimetable(props: {
   open: boolean;
   /** Which timetable version. The dialogue reads this one and no other. */
   timetableId: string;
+  /** Whether this configures a download or a print. Download by default. */
+  mode?: OutputMode;
   /** The scope the user is already looking at, where they are looking at one. */
   scopeKind?: ScopeKind;
   scopeId?: string | null;
   /** The day the screen is narrowed to, or `null` for the whole cycle. */
   shownDay?: number | null;
+  /**
+   * Where a print request goes. Required in `"print"` mode and unused in `"download"`.
+   *
+   * The dialogue composes nothing and opens nothing: it hands over the request and closes,
+   * and the caller's `usePrintTimetable` composes the document and renders `PrintView`. That
+   * keeps the single `window.print()` call site single, and keeps the busy state where Stage
+   * 4 put it — on the button the user pressed.
+   */
+  onPrint?: (request: ReportRequest) => void;
   onClose: () => void;
 }) {
   const {
     open,
     timetableId,
+    mode = "download",
     scopeKind = "master",
     scopeId = null,
     shownDay = null,
+    onPrint,
     onClose,
   } = props;
+
+  /** Whether this dialogue is configuring the printed page rather than a file. */
+  const forPrint = mode === "print";
 
   const [formats, setFormats] = useState<ReportFormatView[] | null>(null);
   const [view, setView] = useState<TimetableView | null>(null);
@@ -121,6 +169,18 @@ export function DownloadTimetable(props: {
    * and a state check cannot refuse the second. The ref is written before the first `await`.
    */
   const inFlight = useRef(false);
+
+  /**
+   * Whether this opening of the dialogue has already handed a print over.
+   *
+   * `inFlight` cannot do this job: handing over is synchronous, so a guard released in a
+   * `finally` is released before the second click of the same tick arrives — and the second
+   * click *does* arrive, because React commits the parent's close after the handler returns.
+   * Reset when the dialogue is opened again, so printing twice from one screen still works;
+   * the component stays mounted while `open` is false, so a latch that never cleared would
+   * make the second print impossible.
+   */
+  const handedOver = useRef(false);
 
   /**
    * Which request the dialogue is on.
@@ -181,6 +241,9 @@ export function DownloadTimetable(props: {
       setDraft(null);
       setWritten(null);
       setPhase("editing");
+      // Opened again, printable again: the component is not unmounted while it is closed, so
+      // the latch has to be cleared here or the second print of a session would be refused.
+      handedOver.current = false;
       return;
     }
     if (formats === null || view === null || draft !== null) return;
@@ -208,12 +271,17 @@ export function DownloadTimetable(props: {
   );
 
   const count = draft === null ? 0 : entityCount(draft, scopes);
-  const notReady = draft === null ? "Loading." : whyNotReady(draft, scopes);
+  const notReady = draft === null ? "Loading." : whyNotReady(draft, scopes, forPrint);
+  // A printed document has no workbook shape — `print.css` lays the page out — so the notice
+  // and its override are absent rather than showing a decision nothing will make.
   const shapeNotice =
-    draft === null
+    draft === null || forPrint
       ? null
       : shapeNoticeFor(draft, count, format?.bulkShapeLimit ?? null);
   const crossCampus = draft === null ? null : sharedNotice(draft, scopes, shared);
+  // The printed page's counterpart to the shape notice: one document, a page break between
+  // entities, and one native dialogue for the lot (ADR 0062).
+  const printNotice = draft === null || !forPrint ? null : printNoticeFor(draft, count);
 
   /** The kinds this timetable actually offers, in the application's own order and words. */
   const availableKinds = useMemo(
@@ -224,6 +292,16 @@ export function DownloadTimetable(props: {
     [scopes],
   );
 
+  /**
+   * Whether paper and orientation are offered.
+   *
+   * The printed page always has one — it is the `@page` box the document asks for. A file has
+   * one only where the format does: `ReportFormatView.has_page_setup` is the backend's answer
+   * and a CSV's is `false`, because a row stream has no page and a control for one would be a
+   * control that does nothing.
+   */
+  const showPageSetup = forPrint || format?.hasPageSetup === true;
+
   const change = useCallback((patch: Partial<Draft>) => {
     epoch.current += 1;
     setDraft((was) => (was === null ? was : { ...was, ...patch }));
@@ -233,6 +311,28 @@ export function DownloadTimetable(props: {
     setError(null);
     setPhase("editing");
   }, []);
+
+  // ------------------------------------------------------------ the print
+
+  /**
+   * Hands the request to the print view and closes.
+   *
+   * Synchronous and re-entrancy-guarded by `inFlight` for the same reason the write is: two
+   * clicks in one tick both observe the old `phase`. There is nothing to await here — the
+   * composition belongs to the caller's hook, which has a guard of its own — so the guard is
+   * about the *second click*, not about a response.
+   */
+  const print = useCallback(() => {
+    if (handedOver.current || inFlight.current) return;
+    if (draft === null || onPrint === undefined) return;
+    if (whyNotReady(draft, scopes, true) !== null) return;
+    handedOver.current = true;
+    // `requestOf(draft, true)` is the print request: no format, the paper and orientation the
+    // user chose, and none of the row-stream options. The same builder the download uses, so
+    // one screen's print and one screen's download cannot name different entities.
+    onPrint(requestOf(draft, true));
+    onClose();
+  }, [draft, scopes, onPrint, onClose]);
 
   // ------------------------------------------------------------ the write
 
@@ -304,7 +404,7 @@ export function DownloadTimetable(props: {
 
   return (
     <Modal open={open} labelledBy="ttDownloadTitle" className="ttDownload" onCancel={dismiss}>
-      <h3 id="ttDownloadTitle">Download timetable</h3>
+      <h3 id="ttDownloadTitle">{forPrint ? "Print timetable" : "Download timetable"}</h3>
 
       <div className="confirmBody">
         {view === null ? null : (
@@ -320,16 +420,18 @@ export function DownloadTimetable(props: {
           </p>
         )}
         <p className="muted">
-          A snapshot of this timetable as it stands now. The file says so, and carries the
-          revision it was taken at.
+          A snapshot of this timetable as it stands now.{" "}
+          {forPrint
+            ? "The page says so, and carries the revision it was taken at."
+            : "The file says so, and carries the revision it was taken at."}
         </p>
 
         {error === null ? null : <Banner tone="error">{error}</Banner>}
 
         {noGrid ? (
           <Banner tone="warning">
-            No grid could be built for this timetable, so there is nothing to write out. Its
-            findings are on the timetable screen.
+            No grid could be built for this timetable, so there is nothing to{" "}
+            {forPrint ? "print" : "write out"}. Its findings are on the timetable screen.
           </Banner>
         ) : loading ? (
           <Loading what="this timetable" />
@@ -337,7 +439,7 @@ export function DownloadTimetable(props: {
           <>
             {/* ------------------------------------------------ what */}
             <fieldset className="ttDownloadGroup" disabled={busy}>
-              <legend>What to write out</legend>
+              <legend>{forPrint ? "What to print" : "What to write out"}</legend>
 
               <label className="ttDownloadField">
                 <span>View</span>
@@ -444,32 +546,39 @@ export function DownloadTimetable(props: {
             </fieldset>
 
             {/* ------------------------------------------------ format */}
-            <fieldset className="ttDownloadGroup" disabled={busy}>
-              <legend>Format</legend>
-              <div
-                className="ttDownloadFormats"
-                role="radiogroup"
-                aria-label="File format"
-              >
-                {formats.map((one) => (
-                  <label key={one.key} className="ttDownloadFormat">
-                    <input
-                      type="radio"
-                      name="ttDownloadFormat"
-                      value={one.key}
-                      checked={draft.format === one.key}
-                      onChange={() => change({ format: one.key })}
-                    />
-                    <span>
-                      <strong>
-                        {one.label} (.{one.extension})
-                      </strong>
-                      <span className="muted"> {one.blurb}</span>
-                    </span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
+            {/*
+              Absent when printing, rather than disabled: `ReportRequest.format` is `null` for
+              the print document — the one value that means *no renderer*, because the thing
+              that paginates a printed page is the webview (§5.5). There is no choice to make.
+            */}
+            {forPrint ? null : (
+              <fieldset className="ttDownloadGroup" disabled={busy}>
+                <legend>Format</legend>
+                <div
+                  className="ttDownloadFormats"
+                  role="radiogroup"
+                  aria-label="File format"
+                >
+                  {formats.map((one) => (
+                    <label key={one.key} className="ttDownloadFormat">
+                      <input
+                        type="radio"
+                        name="ttDownloadFormat"
+                        value={one.key}
+                        checked={draft.format === one.key}
+                        onChange={() => change({ format: one.key })}
+                      />
+                      <span>
+                        <strong>
+                          {one.label} (.{one.extension})
+                        </strong>
+                        <span className="muted"> {one.blurb}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            )}
 
             {/* ------------------------------------------------ options */}
             <fieldset className="ttDownloadGroup" disabled={busy}>
@@ -496,7 +605,7 @@ export function DownloadTimetable(props: {
                 rather than disabled, because a row stream has no page and offering the
                 control would be offering a setting that does nothing.
               */}
-              {format?.hasPageSetup === true ? (
+              {showPageSetup ? (
                 <>
                   <label className="ttDownloadField">
                     <span>Paper</span>
@@ -529,7 +638,11 @@ export function DownloadTimetable(props: {
                     </select>
                   </label>
                   <p className="muted ttDownloadNote">
-                    The workbook&rsquo;s own print setup. Whoever opens it can change it.
+                    {forPrint
+                      ? "What the page asks for. Your computer’s own print dialogue" +
+                        " opens last and can override it — Evara cannot enforce a paper" +
+                        " size or an orientation, and the print view says so too."
+                      : "The workbook’s own print setup. Whoever opens it can change it."}
                   </p>
                 </>
               ) : null}
@@ -570,7 +683,7 @@ export function DownloadTimetable(props: {
                 />
                 <span>List the findings</span>
               </label>
-              {draft.format === "csv" ? (
+              {!forPrint && draft.format === "csv" ? (
                 <label className="ttDownloadCheck">
                   <input
                     type="checkbox"
@@ -620,6 +733,11 @@ export function DownloadTimetable(props: {
                   {shapeNotice.message}
                 </p>
               )}
+              {printNotice === null ? null : (
+                <p className="ttDownloadNotice" data-notice="print">
+                  {printNotice}
+                </p>
+              )}
               {crossCampus === null ? null : (
                 <p className="ttDownloadNotice" data-notice="shared">
                   <strong>Important: </strong>
@@ -665,22 +783,34 @@ export function DownloadTimetable(props: {
                 " until it is done."}
           </p>
         ) : null}
+        {/*
+          One primary button, two things it can do. Printing hands the request over and
+          closes — the document is composed by the caller's hook, which carries the busy
+          state and the one `window.print()` — so there is no destination to choose and no
+          *Try another name…* to offer.
+        */}
         <button
           type="button"
           disabled={busy || loading || noGrid || notReady !== null}
           title={notReady ?? undefined}
-          onClick={() => void chooseAndWrite()}
+          onClick={forPrint ? print : () => void chooseAndWrite()}
         >
-          {busy
-            ? "Working…"
-            : written !== null
-              ? "Save another…"
-              : error === null
-                ? "Choose file…"
-                : // After a refusal the offer is a *different* name, which is the remedy the
-                  // backend's own sentence names. A button labelled as the first would read
-                  // as "try that again", and trying the same name again cannot work.
-                  "Try another name…"}
+          {forPrint
+            ? // Not "Print…": the control that actually asks the operating system is the
+              // print view's own, and two buttons spelled the same way in one flow is how a
+              // user comes to believe the first one printed something. This one shows the
+              // pages; that one asks.
+              "Preview and print…"
+            : busy
+              ? "Working…"
+              : written !== null
+                ? "Save another…"
+                : error === null
+                  ? "Choose file…"
+                  : // After a refusal the offer is a *different* name, which is the remedy
+                    // the backend's own sentence names. A button labelled as the first would
+                    // read as "try that again", and trying the same name again cannot work.
+                    "Try another name…"}
         </button>
         <button type="button" className="secondary" disabled={busy} onClick={dismiss}>
           {written === null ? "Cancel" : "Close"}

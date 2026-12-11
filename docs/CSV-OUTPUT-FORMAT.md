@@ -20,6 +20,15 @@ the same renderer:
 Both refuse an existing destination rather than overwriting it, and neither derives a filename:
 one bulk request is one file, which the user names.
 
+**"Byte-identical" is a test, not only an argument.** It used to be the second: neither caller
+owns any part of the pipeline, so there is no CSV code in either to drift. Since M11's final
+stabilisation pass a test runs the **real `evara` binary** and the desktop command body over one
+project — every teacher, one named teacher, every student and the master grid — and compares the
+files. They differ in **exactly one** value, the generated-at stamp two processes read from the
+clock separately, and are byte-identical once it is controlled. The proposal's §15.3.1 records how
+that one value is identified rather than erased, and why no production timestamp override exists
+to make the comparison easier.
+
 A test compares the two: `output::format_tests::the_documented_column_contract_is_the_one_written`
 asserts every column of `evara_report::output::csv::COLUMNS` appears below, in order, and that
 every cell state this file explains is one the renderer can produce. A document that can drift

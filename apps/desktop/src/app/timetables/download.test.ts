@@ -17,6 +17,7 @@ import {
   entitiesOf,
   entityCount,
   formatByKey,
+  printNoticeFor,
   printRequestFor,
   requestOf,
   shapeNoticeFor,
@@ -321,8 +322,25 @@ describe("the workbook shape notice", () => {
     expect(expensive?.sheetPerEntity).toBe(true);
     expect(expensive?.overridden).toBe(true);
     expect(expensive?.message).toContain("You chose a sheet each");
-    // A measured anchor rather than an invented extrapolation: §14.3's own figure.
-    expect(expensive?.message).toContain("8.3 MB");
+    // The cost it actually has, measured: 3 000 worksheets. It used to quote 8.3 MB and two
+    // and a half seconds, which are the **long form's** figures — the shape the override
+    // turns off — and the sheet-each case has since been measured at 3.6 MB and 0.88 s.
+    expect(expensive?.message).toContain("3000 worksheets");
+    expect(expensive?.message).toContain("3.6 MB");
+    expect(expensive?.message).toContain("8.3 MB for the long form");
+  });
+
+  it("does not describe the cheaper shape as the expensive one", () => {
+    // The defect this replaced: a warning that attributed the long form's bytes and seconds
+    // to the override, which is smaller and faster. §8.3's reason for declining it by default
+    // was never size — it is that a workbook of thousands of worksheets cannot be navigated.
+    const expensive = shapeNoticeFor(
+      draft({ who: "all", shape: SHAPES.sheetPerEntity }),
+      3000,
+      60,
+    );
+    expect(expensive?.message).not.toMatch(/two and a half seconds/);
+    expect(expensive?.message).not.toMatch(/Expect a large workbook/);
   });
 
   it("reports the other override too", () => {
@@ -501,5 +519,163 @@ describe("what a reader is told about the file", () => {
     expect(said[0]).toContain("1 lesson could");
     expect(said[1]).toContain("1 cell holds");
     expect(said[2]).toContain("1 lesson's run does");
+  });
+});
+
+
+// ---------------------------------------------------------------- configuring a print
+
+/**
+ * The print dialogue's half of `download.ts`, and the one property that keeps it honest.
+ *
+ * Stage 4 printed *"what I am looking at"* from the screen's context with no dialogue at all,
+ * which made individual printing two clicks and bulk printing unreachable. The dialogue closes
+ * that gap, and the property these cases hold it to is that **nothing about the convenient
+ * case changed**: the dialogue's untouched default is `printRequestFor`'s own request, down to
+ * every field.
+ */
+describe("the print configuration", () => {
+  const CONTEXTS = [
+    { scopeKind: "master" as const, scopeId: null, shownDay: null },
+    { scopeKind: "teacher" as const, scopeId: "te-1", shownDay: null },
+    { scopeKind: "teacher" as const, scopeId: "te-4", shownDay: 2 },
+    { scopeKind: "section" as const, scopeId: "se-2", shownDay: null },
+    { scopeKind: "room" as const, scopeId: "ro-3", shownDay: 1 },
+    { scopeKind: "student" as const, scopeId: "st-7", shownDay: null },
+  ];
+
+  it("opens on exactly the request the two-click path used to build", () => {
+    // The acceptance criterion for *"preserve convenient individual printing"*: opening the
+    // dialogue and committing it without touching a control prints the same document the
+    // Stage 4 button did. Asserted field by field rather than on three of them, because a
+    // drift in `detail` or `includeFindings` would be just as wrong and much quieter.
+    for (const context of CONTEXTS) {
+      const opened = requestOf(draftFor({ format: "xlsx", ...context }), true);
+      expect(opened).toEqual(printRequestFor(context));
+    }
+  });
+
+  it("needs no format, because a printed page has no renderer", () => {
+    // The one refusal `forPrint` drops. A download with no format chosen cannot start; a
+    // print has nothing to choose, and a dialogue that demanded one would never enable.
+    const draft = draftFor({
+      format: "",
+      scopeKind: "teacher",
+      scopeId: "te-1",
+      shownDay: null,
+    });
+    const scopes = [scope()];
+    expect(whyNotReady(draft, scopes)).toBe("Choose a file format.");
+    expect(whyNotReady(draft, scopes, true)).toBeNull();
+  });
+
+  it("still refuses every selection a download refuses", () => {
+    // The other three refusals are about the *selection*, and a printed document has the same
+    // selection a saved one does. One validator, one set of answers.
+    const scopes = [scope()];
+    const base = draftFor({
+      format: "",
+      scopeKind: "teacher",
+      scopeId: "te-1",
+      shownDay: null,
+    });
+    expect(whyNotReady({ ...base, oneId: null }, scopes, true)).toBe("Choose which one.");
+    expect(whyNotReady({ ...base, who: "choose", chosenIds: [] }, scopes, true)).toBe(
+      "Choose at least one.",
+    );
+    expect(whyNotReady({ ...base, scopeKind: "room" }, scopes, true)).toBe(
+      "This timetable has nothing of that kind in it.",
+    );
+  });
+
+  it("carries the paper and orientation that were chosen, not the default", () => {
+    // §4 of the stabilisation brief: the selected values have to reach
+    // `OutputDocument.options.page`, which is the request's `paper` and `orientation`. The
+    // print view then initialises its toolbar from the document, so the page it asks for and
+    // the provenance printed on it cannot disagree.
+    const draft: Draft = {
+      ...draftFor({ format: "", scopeKind: "master", scopeId: null, shownDay: null }),
+      paper: "letter",
+      orientation: "portrait",
+    };
+    const request = requestOf(draft, true);
+    expect(request.paper).toBe("letter");
+    expect(request.orientation).toBe("portrait");
+    expect(request.format).toBeNull();
+  });
+
+  it("asks for every entity of a kind with an empty list, in all four entity scopes", () => {
+    // `scopeIds: []` is the contract's own *"every entity of this kind"*, which is what makes
+    // bulk print one request rather than a loop over a picker.
+    for (const kind of ["teacher", "section", "room", "student"] as const) {
+      const draft: Draft = {
+        ...draftFor({ format: "", scopeKind: kind, scopeId: "x-1", shownDay: null }),
+        who: "all",
+      };
+      const request = requestOf(draft, true);
+      expect(request.scopeKind).toBe(kind);
+      expect(request.scopeIds).toEqual([]);
+      expect(request.format).toBeNull();
+    }
+  });
+
+  it("asks for exactly the entities that were ticked", () => {
+    const draft: Draft = {
+      ...draftFor({ format: "", scopeKind: "teacher", scopeId: "te-1", shownDay: null }),
+      who: "choose",
+      chosenIds: ["te-3", "te-1"],
+    };
+    // The caller's order, preserved: the document's sheets come out in it.
+    expect(requestOf(draft, true).scopeIds).toEqual(["te-3", "te-1"]);
+  });
+
+  it("carries no workbook shape and no free-period row into a printed page", () => {
+    const draft: Draft = {
+      ...draftFor({ format: "csv", scopeKind: "teacher", scopeId: "te-1", shownDay: null }),
+      shape: SHAPES.sheetPerEntity,
+      includeEmpty: true,
+    };
+    const request = requestOf(draft, true);
+    // `print.css` lays the page out, and a printed page has a cell at every position.
+    expect(request.shape).toBe(SHAPES.auto);
+    expect(request.includeEmpty).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------- the one-document notice
+
+describe("the print notice", () => {
+  const draft = (over: Partial<Draft> = {}): Draft => ({
+    ...draftFor({ format: "", scopeKind: "teacher", scopeId: "te-1", shownDay: null }),
+    ...over,
+  });
+
+  it("says nothing about one entity or about the master grid", () => {
+    expect(printNoticeFor(draft(), 1)).toBeNull();
+    expect(printNoticeFor(draft({ scopeKind: "master", who: "all" }), 1)).toBeNull();
+    // Even a master grid over a large school is one document about one thing.
+    expect(printNoticeFor(draft({ scopeKind: "master", who: "all" }), 40)).toBeNull();
+  });
+
+  it("says a bulk print is one document with a page break between entities", () => {
+    // ADR 0062, and the expectation a user brings from other software: not a dialogue per
+    // teacher, and not a file per teacher.
+    const said = printNoticeFor(draft({ who: "all" }), 38) ?? "";
+    expect(said).toContain("38 entities");
+    expect(said).toContain("one document");
+    expect(said).toContain("new page");
+    expect(said).toContain("opens once");
+  });
+
+  it("promises nothing is left out, under any count", () => {
+    for (const count of [2, 38, 3_000]) {
+      expect(printNoticeFor(draft({ who: "all" }), count)).toContain("Nothing is left out");
+    }
+  });
+
+  it("claims no outcome, because none is observable", () => {
+    // `PrintView`'s rule reaches here too: no "printed", no "saved", no "cancelled".
+    const said = printNoticeFor(draft({ who: "all" }), 12) ?? "";
+    expect(said).not.toMatch(/printed|saved|cancelled/i);
   });
 });

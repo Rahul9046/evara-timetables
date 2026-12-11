@@ -89,3 +89,26 @@ verified until those are run and recorded.**
 
 **One measured layout finding changed the design**, and it is
 [ADR 0067](0067-a-long-day-axis-is-paginated-never-narrowed.md)'s.
+
+## Amendment — M11's final stabilisation pass
+
+**Page setup is now chosen before the document is composed, and nothing about enforcement
+changed.** This record's reason for putting paper and orientation in CSS stands: macOS exposes
+no programmatic route — `Webview::print()` takes no arguments and `PrintOptions` carries margins
+and nothing else. What was wrong was a layer down. The print view offered the two controls and
+wrote `@page` from them, but the *request* was built with A4 landscape hard-coded, so
+`OutputDocument.options.page` — the provenance the document records and the value the toolbar
+initialises from — disagreed with the page being drawn whenever a user changed it. The choice is
+now made in the Print dialogue, carried in the request, recorded on the document, and still
+changeable in the toolbar afterwards.
+
+This makes step 17 of §7.9's checklist — *"does the dialogue already show A4 and Landscape, or
+has it overridden the CSS?"* — a question about the platform rather than about Evara. It changes
+**nothing** about the capability that is missing: Evara cannot enforce paper or orientation on
+either platform, the native dialogue can override both, and both surfaces say so.
+
+**The conditional status is unchanged.** No dialogue has been opened on either platform. The
+native acceptance pass is deliberately deferred to one session over the **installed** Windows and
+macOS applications, after Phase 11 builds them — so that what is exercised is the thing a school
+receives. Deferring it is not accepting it, and this record stays accepted-with-its-native-
+runtime-acceptance-open until §15.5's M-1 … M-6 are run and recorded.
