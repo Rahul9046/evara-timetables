@@ -27,17 +27,20 @@ drift check fails the build if the committed file stops matching its inputs.
 | Rust crates linked into the binary | **268** |
 | npm packages reaching the bundled interface | **5** |
 | Vendored native components | SQLite 3.54.1 |
-| Platforms covered | Windows x86-64, macOS x86-64, macOS arm64 |
+| Platforms covered | `x86_64-pc-windows-msvc`, `x86_64-apple-darwin`, `aarch64-apple-darwin` |
 
 The three platform graphs are listed as one **union**, which is correct for a notice: one
 repository distributes all three artefacts, and a reader holding any of them is entitled to the
-whole record. The per-platform figures are below, and `--verify-counts` reproduces them.
+whole record. `node scripts/third-party-notices.mjs --verify-counts` reports the figures for
+each target separately and proves the union omits none of them.
 
-| Shipping target | Third-party crates |
-| --- | --- |
-| `x86_64-pc-windows-msvc` | 246 |
-| `x86_64-apple-darwin` | 246 |
-| `aarch64-apple-darwin` | 245 |
+> The per-target counts are deliberately **not** printed here. They are reported by that
+> command instead, because a count has to be computed and this document has to be
+> byte-identical on every machine that generates it — and the obvious way to compute one is
+> not. `cargo tree --edges normal --target x86_64-apple-darwin` answers **246** on a Windows
+> host and **243** on a Linux host for the same target, because features unify across the
+> host's build-dependency graph and three `windows-*` crates ride along. A number that
+> depends on who asked does not belong in a committed file.
 
 ## What this does not cover, and why
 
