@@ -9,8 +9,11 @@ exist, and the machinery they run in. Where the two disagree about a semantic de
 is the record of what the code does.
 
 Shipped in M5, extended in M6 with the incremental scorer
-([ADR 0041](adr/0041-the-incremental-scorer-lives-with-the-evaluators.md)), and in M9A with the
-ninth rule, `activity-fixed` ([ADR 0045](adr/0045-a-lock-is-a-property-of-a-placement.md)). Nothing here
+([ADR 0041](adr/0041-the-incremental-scorer-lives-with-the-evaluators.md)), in M9A with the
+ninth rule, `activity-fixed` ([ADR 0045](adr/0045-a-lock-is-a-property-of-a-placement.md)), and in
+M13 with the configuration surface over it
+([ADR 0069](adr/0069-the-configuration-surface-reads-the-registry.md)) — which added **no rule,
+no evaluator change and no scoring change**; see §4 for the two seams it made public. Nothing here
 generates, improves or searches for a timetable — that is `evara-solver`'s, and
 [TIMETABLE-CONSTRUCTION-SOLVER.md](TIMETABLE-CONSTRUCTION-SOLVER.md) is what it does. This engine
 answers two questions about an arrangement: *what is wrong with this?*, and — since M6 — *would
@@ -246,6 +249,28 @@ parameter cannot reach an evaluator — compilation refuses the whole set and na
 and a caller with both crates in scope compiles a candidate row before writing it. ADR 0039 §5
 is the record.
 
+**M13 made that last sentence concrete.** `Registry::compile_row` is `compile`'s existing
+per-row body, public, and `Constraints::check` is the repository's existing value-level
+validation, public. The Tauri command layer — the one place that can see both crates — calls
+them in that order before `Constraints::create` or `Constraints::update`, so a configuration
+written through the interface is always compilable. Neither is a *new* validator: a row
+`compile_row` accepts is a row `compile` accepts, because it is the same function, and a
+registry test drives both over the same candidates and insists they agree.
+
+The interface keeps the two refusals apart rather than collapsing them: the project's arrives
+as `SetupError::Invalid`, the engine's as `SetupError::ConstraintRefused`, carrying the rule
+and which part of the row it is about.
+[adr/0069](adr/0069-the-configuration-surface-reads-the-registry.md).
+
+### The raise-only floor is one predicate
+
+`ConstraintType::permits_level` and `ConstraintType::permits_disabling` are the whole of ADR
+0039 §3's policy, and three callers read them: `Registry::compile_row`, the repository's
+`validate`, and the configuration screen that explains which severities a rule cannot run at.
+Before M13 the comparison was written out twice and the screen would have made three. A rule's
+`permitted_levels()` is derived from the same predicate, so the list a user is offered and the
+list the engine accepts are the same answer.
+
 ---
 
 ## 4a. Two drivers, one body — and why the solver has no copy of a rule
@@ -439,7 +464,7 @@ apart would undo §2's distinction at the last step.
 | every soft type (`preferred-time`, `spread-across-days`, `teacher-min-gaps`, …) | After the MVP. Nothing in the engine optimises, and `ConstraintLevel::Soft` exists only because a level is stored per instance |
 | `resource-clash`, `same-period`, the workload ceilings | CONSTRAINTS.md §3's `M1` set beyond the first nine |
 | ~~`IncrementalScorer` and the property test between the two scorers~~ | ✅ **Done in M6** — §4b, and [ADR 0041](adr/0041-the-incremental-scorer-lives-with-the-evaluators.md) |
-| a configuration screen | Phase 4's UI half. The repository and the schemas exist; nothing in the interface writes a row yet |
+| ~~a configuration screen~~ | ✅ **Done in M13** — the Constraints area, nine commands, parameter forms generated from the schemas above. [CONSTRAINTS.md](CONSTRAINTS.md) §5 and [ADR 0069](adr/0069-the-configuration-surface-reads-the-registry.md) |
 | ~~persisted violations~~ | ✅ **Done in M7.** `violation` and `violation_ref` hang off a `timetable_evaluation`, so what the generator found and what is wrong now are different rows — [ADR 0042](adr/0042-a-stored-timetable-is-a-version-and-a-save-refuses-stale-inputs.md) C3 |
 
 A clean report from this engine means: *of the nine rules implemented, none is broken by the

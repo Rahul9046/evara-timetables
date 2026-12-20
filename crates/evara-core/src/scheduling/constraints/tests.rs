@@ -7,8 +7,9 @@
 use uuid::Uuid;
 
 use super::{
-    AffectedSet, CompiledConstraint, ConstraintError, ConstraintLevel, ConstraintOptions,
-    ConstraintScope, ConstraintType, Explanation, ScopeRef, Violation, ViolationSink,
+    AffectedSet, CompiledConstraint, ConstraintError, ConstraintFamily, ConstraintLevel,
+    ConstraintOptions, ConstraintScope, ConstraintType, Explanation, ScopeRef, Violation,
+    ViolationSink,
 };
 use crate::scheduling::clock::{TimeInterval, TimeOfDay};
 use crate::scheduling::diagnostics::{EntityKind, EntityRef};
@@ -192,6 +193,113 @@ fn every_implemented_type_is_mandatory_and_unnarrowable() {
             kind.key()
         );
     }
+}
+
+// =======================================================================================
+// M13: the metadata a configuration screen is generated from
+// =======================================================================================
+
+#[test]
+fn every_type_has_a_name_and_a_description_that_are_not_the_key() {
+    // The screen must never fall back to showing `teacher-clash` as the name of a setting,
+    // and a description that merely repeats the name tells a timetabler nothing.
+    for kind in ConstraintType::all() {
+        let name = kind.display_name();
+        let description = kind.description();
+        assert_ne!(name.trim(), "", "{} has no name", kind.key());
+        assert_ne!(name, kind.key(), "{} shows its key as its name", kind.key());
+        assert!(
+            description.len() > name.len(),
+            "{} has a description no longer than its name",
+            kind.key()
+        );
+        assert!(
+            description.trim_end().ends_with('.'),
+            "{}'s description is a sentence: {description}",
+            kind.key()
+        );
+    }
+}
+
+#[test]
+fn every_type_belongs_to_a_family_and_every_family_has_a_member() {
+    // Both halves matter. A type with no family would be ungrouped on screen; a family with
+    // no member would be an empty heading, which is how a taxonomy drifts from its subject.
+    for family in ConstraintFamily::all() {
+        assert!(
+            ConstraintType::all()
+                .iter()
+                .any(|kind| kind.family() == *family),
+            "{} has no implemented member",
+            family.key()
+        );
+        assert_ne!(family.label().trim(), "");
+    }
+    let keys: Vec<&str> = ConstraintFamily::all().iter().map(|f| f.key()).collect();
+    assert_eq!(keys.len(), 3, "three families hold the nine types");
+    for key in &keys {
+        assert_eq!(*key, key.to_lowercase(), "{key} must be kebab-case");
+        assert_eq!(keys.iter().filter(|other| *other == key).count(), 1);
+    }
+}
+
+#[test]
+fn a_mandatory_type_permits_its_shipped_level_and_everything_stronger() {
+    // The raise-only policy, read off the one predicate the repository and the compiler both
+    // call. `activity-scheduled` is the only type whose floor is not the top of the order,
+    // so it is the only one with a choice to offer.
+    let scheduled = ConstraintType::ActivityScheduled;
+    assert_eq!(
+        scheduled.permitted_levels(),
+        vec![ConstraintLevel::Hard, ConstraintLevel::Medium],
+        "MEDIUM may be raised to HARD and never dropped to SOFT"
+    );
+
+    for kind in ConstraintType::all() {
+        assert!(
+            kind.permits_level(kind.default_level()),
+            "{} must permit the level it ships at",
+            kind.key()
+        );
+        assert!(
+            !kind.permits_disabling(),
+            "{} is mandatory, so it can never be switched off",
+            kind.key()
+        );
+        for level in ConstraintLevel::all() {
+            assert_eq!(
+                kind.permits_level(*level),
+                kind.permitted_levels().contains(level),
+                "{} disagrees with itself about {}",
+                kind.key(),
+                level.stored()
+            );
+            if *level > kind.default_level() {
+                assert!(
+                    !kind.permits_level(*level),
+                    "{} must refuse {}, which is weaker than {}",
+                    kind.key(),
+                    level.stored(),
+                    kind.default_level().stored()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_three_levels_are_listed_strongest_first() {
+    assert_eq!(
+        ConstraintLevel::all(),
+        &[
+            ConstraintLevel::Hard,
+            ConstraintLevel::Medium,
+            ConstraintLevel::Soft
+        ]
+    );
+    let mut sorted = ConstraintLevel::all().to_vec();
+    sorted.sort_unstable();
+    assert_eq!(sorted, ConstraintLevel::all(), "the list is the ordering");
 }
 
 #[test]

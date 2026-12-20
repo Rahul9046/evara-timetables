@@ -326,6 +326,27 @@ const SCOPE_COLUMNS: &str = "id, constraint_id, role, entity_kind, entity_id, cr
      updated_at, rev";
 
 impl Constraints<'_> {
+    /// Everything about a candidate row this crate can judge without touching the database.
+    ///
+    /// The same check [`Constraints::create`] and [`Constraints::update`] run before they
+    /// write, reachable on its own so a configuration screen can ask *before* the user
+    /// presses Save and so the two refusals a caller must keep apart stay apart: this one is
+    /// the project's, and the **shape of `params`** is `Registry::compile`'s. See this
+    /// module's header for why the division exists at all.
+    ///
+    /// Referential facts are deliberately **not** here — whether the school exists, whether
+    /// the term is one of its own — because neither can be answered outside the transaction
+    /// that writes, and answering them here would be the check-then-act ADR 0030 refuses.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Invalid`] with the remedy named, for an unknown `type_key`, a level that is
+    /// not one of the three, a negative weight, `params` that are not a JSON object, or a row
+    /// that would disable or weaken a mandatory rule.
+    pub fn check(&self, input: &ConstraintInstanceInput) -> Result<()> {
+        validate(input)
+    }
+
     /// Configures a rule.
     ///
     /// # Errors
@@ -710,28 +731,29 @@ fn validate(input: &ConstraintInstanceInput) -> Result<()> {
         });
     }
 
-    if constraint_type.is_mandatory() {
-        let shipped = constraint_type.default_level();
-        if !input.enabled {
-            return Err(DbError::Invalid {
-                message: format!(
-                    "`{}` is always evaluated and cannot be turned off; remove the \
-                     configuration to return it to {}",
-                    constraint_type.key(),
-                    shipped.stored()
-                ),
-            });
-        }
-        if level > shipped {
-            return Err(DbError::Invalid {
-                message: format!(
-                    "`{}` is evaluated at {} or stronger and cannot be weakened to {}",
-                    constraint_type.key(),
-                    shipped.stored(),
-                    level.stored()
-                ),
-            });
-        }
+    // Both questions are `ConstraintType`'s, so this repository, `Registry::compile` and
+    // M13's screen read one answer. A second `level > shipped` here is how the floor the
+    // interface explains stops matching the floor the engine enforces.
+    let shipped = constraint_type.default_level();
+    if !input.enabled && !constraint_type.permits_disabling() {
+        return Err(DbError::Invalid {
+            message: format!(
+                "`{}` is always evaluated and cannot be turned off; remove the \
+                 configuration to return it to {}",
+                constraint_type.key(),
+                shipped.stored()
+            ),
+        });
+    }
+    if !constraint_type.permits_level(level) {
+        return Err(DbError::Invalid {
+            message: format!(
+                "`{}` is evaluated at {} or stronger and cannot be weakened to {}",
+                constraint_type.key(),
+                shipped.stored(),
+                level.stored()
+            ),
+        });
     }
 
     // The floor the schema also enforces, checked here so the message names the field rather

@@ -245,6 +245,23 @@ disagree about whether a placement is legal, the product is broken.
   on `evara-constraints` — `Registry::compile` is the other half.
   [adr/0039](docs/adr/0039-a-mandatory-constraint-lives-in-the-registry.md),
   [CONSTRAINT-ENGINE.md](docs/CONSTRAINT-ENGINE.md).
+- **The configuration surface reads the registry, and a rule with no row is not off.** Every
+  fact a Constraints screen shows — name, description, family, shipped level, the levels a
+  mandatory rule may be **raised** to, whether it can be narrowed, its parameter schema — is a
+  `ConstraintType` method or `Registry`'s, projected by `ConstraintTypeView` and **never
+  restated in TypeScript**. The raise-only floor is one predicate (`permits_level`,
+  `permits_disabling`) with three callers — the compiler, the repository and the screen — so the
+  explanation and the refusal cannot drift. `constraint_overview` is a projection of
+  `Registry::compile` and decides nothing itself: an unconfigured rule shows the **shipped**
+  level, a second row for one rule shows as **shadowed**, and one unreadable row marks **every**
+  rule not in force, because compilation is all-or-nothing. **Nothing is seeded** and a delete
+  *restores* rather than disables. A write runs `Constraints::check` and then
+  `Registry::compile_row` **before** the repository writes, and the two refusals stay apart —
+  `SetupError::Invalid` is the project's, `ConstraintRefused` is the engine's, which is the only
+  one that can judge the shape of `params`. A parameter form is **generated from the schema**;
+  an unsupported construct or an undeclared stored key is a named error, never a dropped field.
+  [adr/0069](docs/adr/0069-the-configuration-surface-reads-the-registry.md),
+  [CONSTRAINTS.md](docs/CONSTRAINTS.md) §5.
 - **A clash is overlapping minutes, and an occupancy is resolved once.** Every clash rule
   compares `[start, end)` intervals on a cycle day, never a `timeslot_id` — two campuses on
   two bell schedules hold different slots over the same minutes, so the obvious

@@ -150,6 +150,7 @@ fn write_all() -> (Vec<Generated>, Vec<String>) {
         repair(),
         timetable_output(),
         transfer(),
+        constraint_configuration(),
     ] {
         files.extend(more_files);
         errors.extend(more_errors);
@@ -453,6 +454,47 @@ fn transfer() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
         // The two events.
         cmd::TransferProgressEvent,
         cmd::TransferFinishedEvent,
+    ]
+}
+
+/// M13: the constraint configuration contract.
+///
+/// Its own group for the reason [`spreadsheet_import`] has one — a reader asking "what does
+/// the Constraints screen receive" should find one list.
+///
+/// Four of these come from `evara-core` rather than from this crate, and deliberately:
+/// `ConstraintType`, `ConstraintLevel` and `ConstraintFamily` are the vocabulary the registry,
+/// the repository and the compiler already share, and `ConstraintInstance` is the stored row
+/// itself (ADR 0012 — records are the IPC contract). Restating any of them here would be the
+/// second registry this milestone exists to avoid.
+fn constraint_configuration() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
+    // Fully qualified rather than imported, for the reason `transfer` is: `contract!` names
+    // each type inside a macro expansion, which clippy's unused-import analysis cannot see
+    // through.
+    use evara_desktop_lib::commands::constraints as cmd;
+
+    contract![
+        // The shared vocabulary.
+        evara_core::scheduling::ConstraintType,
+        evara_core::scheduling::ConstraintLevel,
+        evara_core::scheduling::ConstraintFamily,
+        // The stored row, and the scope rows no implemented type can have.
+        evara_db::ConstraintInstance,
+        evara_db::ConstraintInstanceInput,
+        evara_db::ConstraintScopeEntry,
+        evara_db::ScopeRole,
+        evara_db::ScopeEntity,
+        // What the registry says, and what a school has made of it.
+        cmd::ConstraintTypeView,
+        cmd::ConstraintOverview,
+        cmd::ConstraintRuleView,
+        cmd::ConstraintConfiguredView,
+        cmd::ConstraintInstanceState,
+        cmd::EffectiveConstraintView,
+        cmd::ConstraintRefusalView,
+        cmd::ConstraintCheckView,
+        // The half of the error contract that is the registry's rather than the project's.
+        evara_desktop_lib::commands::error::ConstraintRefusedPart,
     ]
 }
 

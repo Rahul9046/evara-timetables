@@ -80,6 +80,7 @@ use super::outcome::Score;
 /// demand, which is why the column is on the entry and not on `activity` — ADR 0045.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum ConstraintType {
     /// A teacher may not be in two activities at overlapping times.
     TeacherClash,
@@ -214,6 +215,181 @@ impl ConstraintType {
     pub const fn reads_options(self) -> bool {
         matches!(self, Self::DurationContiguous)
     }
+
+    /// Which group of rules this one belongs to.
+    ///
+    /// [`CONSTRAINTS.md`](../../../../docs/CONSTRAINTS.md) §3's own headings, and nothing
+    /// else: a configuration screen that invented its own grouping would be a second
+    /// taxonomy for one set of rules, and the two would disagree the first time a type
+    /// moved. M13 added this so the grouping is read from here rather than restated in
+    /// TypeScript.
+    #[must_use]
+    pub const fn family(self) -> ConstraintFamily {
+        match self {
+            Self::TeacherClash | Self::StudentClash | Self::RoomClash | Self::RoomTypeRequired => {
+                ConstraintFamily::ClashesAndCapacity
+            }
+            Self::EntityUnavailable | Self::NoTeachingInPeriod | Self::ActivityFixed => {
+                ConstraintFamily::AvailabilityAndTime
+            }
+            Self::DurationContiguous | Self::ActivityScheduled => {
+                ConstraintFamily::FrequencyAndDistribution
+            }
+        }
+    }
+
+    /// What to call this rule on screen.
+    ///
+    /// Not the `type_key`: `teacher-clash` is the contract and is never shown to a user as
+    /// the name of a setting. Held here with the key rather than in the view layer for the
+    /// reason [`ConstraintType::family`] is — one authority per fact about a rule.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::TeacherClash => "Teacher double-booking",
+            Self::StudentClash => "Student double-booking",
+            Self::RoomClash => "Room double-booking",
+            Self::RoomTypeRequired => "Required room type",
+            Self::EntityUnavailable => "Unavailable times",
+            Self::DurationContiguous => "Consecutive periods for long lessons",
+            Self::NoTeachingInPeriod => "No lessons in non-teaching periods",
+            Self::ActivityFixed => "Locked placements stay put",
+            Self::ActivityScheduled => "Every lesson placed",
+        }
+    }
+
+    /// One sentence saying what the rule checks.
+    ///
+    /// Deliberately about what is *checked* rather than about how it is implemented: the
+    /// reader is a timetabler deciding whether to raise a weight, not a developer.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::TeacherClash => {
+                "A teacher cannot be in two lessons whose times overlap, including across \
+                 campuses running different bell schedules."
+            }
+            Self::StudentClash => {
+                "Two lessons cannot overlap in time when a group attending one is known to \
+                 share students with a group attending the other."
+            }
+            Self::RoomClash => {
+                "A room cannot host two lessons whose times overlap. A room shared between \
+                 campuses is still one room."
+            }
+            Self::RoomTypeRequired => {
+                "A lesson that needs a particular kind of room must be given one."
+            }
+            Self::EntityUnavailable => {
+                "A lesson cannot be placed where a teacher, room or group is recorded as \
+                 unavailable. A discouraged time is allowed and merely worse."
+            }
+            Self::DurationContiguous => {
+                "A lesson longer than one period occupies consecutive teaching periods of a \
+                 single day."
+            }
+            Self::NoTeachingInPeriod => {
+                "A lesson cannot occupy a period that is not for teaching, such as a break \
+                 or registration."
+            }
+            Self::ActivityFixed => {
+                "A locked placement keeps the exact period and room it was locked to."
+            }
+            Self::ActivityScheduled => {
+                "Every occurrence the school has asked for is placed somewhere, exactly once."
+            }
+        }
+    }
+
+    /// Whether a stored row may run this rule at `level`.
+    ///
+    /// **The raise-only policy, stated once.** A mandatory type may be run at its shipped
+    /// level or at a stronger one and never at a weaker one; a type that is not mandatory may
+    /// be run at any of the three. [`Registry::compile`](../../../evara_constraints) and the
+    /// `constraint_instance` repository both call this rather than each writing
+    /// `level > shipped`, so the floor the interface explains and the floor the engine
+    /// enforces cannot drift. ADR 0039 §3.
+    ///
+    /// Stronger is *smaller*: [`ConstraintLevel`]'s declaration order is `Hard`, `Medium`,
+    /// `Soft`, so "not weaker than the shipped level" is `level <= shipped`.
+    #[must_use]
+    pub fn permits_level(self, level: ConstraintLevel) -> bool {
+        !self.is_mandatory() || level <= self.default_level()
+    }
+
+    /// Whether a stored row may switch this rule off.
+    ///
+    /// Never, for a mandatory type: `enabled = 0` on `teacher-clash` and a level below the
+    /// shipped one are the same mistake wearing two hats, which is why they share an error.
+    #[must_use]
+    pub const fn permits_disabling(self) -> bool {
+        !self.is_mandatory()
+    }
+
+    /// The levels a stored row may run this rule at, strongest first.
+    ///
+    /// Derived from [`ConstraintType::permits_level`] rather than listed, so a screen's set
+    /// of choices and the compiler's refusal are the same answer. What this is *for* is the
+    /// explanation: a configuration screen offers these and says why the rest are missing.
+    #[must_use]
+    pub fn permitted_levels(self) -> Vec<ConstraintLevel> {
+        ConstraintLevel::all()
+            .iter()
+            .copied()
+            .filter(|level| self.permits_level(*level))
+            .collect()
+    }
+}
+
+/// The group a constraint type belongs to on a configuration screen.
+///
+/// [`CONSTRAINTS.md`](../../../../docs/CONSTRAINTS.md) §3's section headings, narrowed to the
+/// three that have an implemented type in them. The remaining headings — relationships,
+/// teacher workload, students and requests, multi-campus, operations — gain a variant when
+/// their first type lands, which is a compiler error in every `match` rather than a silently
+/// ungrouped rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ConstraintFamily {
+    /// Two things in one place at one time, and whether a place will do at all.
+    ClashesAndCapacity,
+    /// When a lesson may and may not be placed.
+    AvailabilityAndTime,
+    /// How often a lesson runs and how its occurrences sit together.
+    FrequencyAndDistribution,
+}
+
+impl ConstraintFamily {
+    /// The stable kebab-case key, on the same contract footing as a `type_key`.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::ClashesAndCapacity => "clashes-and-capacity",
+            Self::AvailabilityAndTime => "availability-and-time",
+            Self::FrequencyAndDistribution => "frequency-and-distribution",
+        }
+    }
+
+    /// What to call the group on screen.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ClashesAndCapacity => "Clashes and capacity",
+            Self::AvailabilityAndTime => "Availability and time windows",
+            Self::FrequencyAndDistribution => "Frequency, duration and distribution",
+        }
+    }
+
+    /// Every family, in the order a screen shows them.
+    #[must_use]
+    pub const fn all() -> &'static [Self] {
+        &[
+            Self::ClashesAndCapacity,
+            Self::AvailabilityAndTime,
+            Self::FrequencyAndDistribution,
+        ]
+    }
 }
 
 /// How much a violation matters.
@@ -223,6 +399,7 @@ impl ConstraintType {
 /// [`Severity`](super::Severity).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum ConstraintLevel {
     /// A timetable violating this is not usable. Must reach zero.
     Hard,
@@ -237,6 +414,15 @@ pub enum ConstraintLevel {
 }
 
 impl ConstraintLevel {
+    /// The three levels, strongest first.
+    ///
+    /// Declaration order, which *is* the ordering — so a caller filtering this keeps the
+    /// comparison and the list in agreement rather than sorting a hand-written array.
+    #[must_use]
+    pub const fn all() -> &'static [Self] {
+        &[Self::Hard, Self::Medium, Self::Soft]
+    }
+
     /// Whether a violation at this level makes a timetable unusable.
     #[must_use]
     pub const fn blocks_feasibility(self) -> bool {

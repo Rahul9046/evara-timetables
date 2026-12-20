@@ -15,7 +15,8 @@ and understand exactly why a change is or is not allowed.
 > **Status: in development.** Phases 0–10 of Milestone 1 are implemented — a project is
 > created, set up, validated, generated, viewed, edited by hand, repaired, moved between
 > installations as a portable file, and **written out as a CSV, an Excel workbook or a printed
-> page**. Packaging is not.
+> page** — and the nine scheduling rules Evara enforces are now **configurable** from a
+> Constraints screen. Packaging is built but unaccepted.
 >
 > One limitation is worth knowing before you rely on printing: Evara prints through the
 > operating system's own dialogue, the page layout is measured, and **nobody has yet pressed
@@ -49,11 +50,22 @@ with the solver and constraint engine compiled in rather than running as a servi
 ## What Milestone 1 delivers
 
 Create a local school project; define a timetable structure (including rotating and
-multi-week cycles); add teachers, subjects, rooms, student groups and lessons; configure
-hard, medium and soft constraints; generate a timetable locally; view master, teacher and
-class timetables; move a lesson by hand and be told precisely why an invalid move is
-invalid; save, close and reopen without loss; export the whole project and import it into
-another installation; print and export timetable views.
+multi-week cycles); add teachers, subjects, rooms, student groups and lessons; configure the
+scheduling rules — severity, weight, applicable term and each rule's own parameters; generate
+a timetable locally; view master, teacher and class timetables; move a lesson by hand and be
+told precisely why an invalid move is invalid; save, close and reopen without loss; export the
+whole project and import it into another installation; print and export timetable views.
+
+> **What "configure the scheduling rules" does and does not mean today.** Evara implements
+> **nine** of the fifty-four types catalogued in
+> [docs/CONSTRAINTS.md](docs/CONSTRAINTS.md), all of them correctness rules at `HARD` or
+> `MEDIUM`. They are evaluated whether or not you configure anything — configuring one changes
+> how much it matters, never whether it is checked, and a rule that keeps a timetable usable
+> cannot be weakened below the level Evara ships.
+>
+> **No soft constraint type exists, and nothing optimises a preference.** A discouraged time
+> and a teacher's maximum periods per day are recorded and are not yet scheduled around. That
+> is the next milestone's work, and this file will say so until it lands.
 
 ## Platforms
 
