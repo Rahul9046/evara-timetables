@@ -388,6 +388,23 @@ describe("a rule this version does not implement", () => {
       expect(deleteConstraint).toHaveBeenCalledWith("school-1", "ci-x", 3),
     );
   });
+
+  it("does not promise a restore there is no rule to restore to", async () => {
+    // The confirmation for a *known* rule says "this does not switch the rule off". For a
+    // rule this build has no evaluator for, that sentence would be a promise Evara cannot
+    // keep: the setting goes away and nothing falls back.
+    const user = userEvent.setup();
+    constraintOverview.mockResolvedValue(
+      overview({ unsupported: [held], refusal: held.refusal }),
+    );
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("room-capacity");
+    await user.click(screen.getAllByRole("button", { name: "Remove" })[0] as HTMLElement);
+
+    expect(await screen.findByText(/no rule of that name/)).toBeTruthy();
+    expect(screen.queryByText(/does not switch the rule off/)).toBeNull();
+  });
 });
 
 // =======================================================================================
@@ -690,10 +707,20 @@ describe("what the backend refuses", () => {
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
     expect(await screen.findByText(/nothing was saved/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Reload this rule" })).toBeTruthy();
     // Nothing retried, nothing discarded — ADR 0027 §6.
     expect(updateConstraint).toHaveBeenCalledTimes(1);
     expect((screen.getByLabelText(/Weight/) as HTMLInputElement).value).toBe("11");
+
+    // Reloading is *offered*, and taking it re-reads the list underneath while leaving the
+    // form standing: their edit exists in no other place, so closing the form to show them
+    // the other version would destroy the one copy of their work.
+    const before = constraintOverview.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Reload this rule" }));
+    await waitFor(() =>
+      expect(constraintOverview.mock.calls.length).toBeGreaterThan(before),
+    );
+    expect((screen.getByLabelText(/Weight/) as HTMLInputElement).value).toBe("11");
+    expect(updateConstraint).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -75,8 +75,16 @@ export function ConstraintEditor(props: {
   terms: readonly Term[];
   onCancel: () => void;
   onSaved: () => void;
+  /**
+   * Re-reads the configuration underneath, leaving this form exactly as it is.
+   *
+   * Offered after a revision conflict and **never performed** — ADR 0027 §6. Distinct from
+   * {@link onSaved}, which closes the form: the user's edit now exists in no other place, so
+   * taking it away to show them the other version would destroy the one copy of their work.
+   */
+  onReload: () => void;
 }) {
-  const { schoolId, rule, instance, terms, onCancel, onSaved } = props;
+  const { schoolId, rule, instance, terms, onCancel, onSaved, onReload } = props;
   const meta = rule.meta;
 
   const schema = useMemo(() => readSchema(meta.paramSchema), [meta.paramSchema]);
@@ -218,7 +226,7 @@ export function ConstraintEditor(props: {
       {stale !== null && (
         <Banner tone="warning">
           <span>{stale}</span>{" "}
-          <button type="button" className="linkish" onClick={onSaved}>
+          <button type="button" className="linkish" onClick={onReload}>
             Reload this rule
           </button>
         </Banner>

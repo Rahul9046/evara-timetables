@@ -326,6 +326,9 @@ function Area(props: { school: School }) {
             setEditing(null);
             reload();
           }}
+          // Re-reads the list underneath and leaves the form standing. ADR 0027 §6:
+          // reloading is offered, never performed, and nothing typed is discarded.
+          onReload={reload}
         />
       )}
 
@@ -338,7 +341,17 @@ function Area(props: { school: School }) {
         onConfirm={confirmDelete}
         onCancel={() => setPendingDelete(null)}
       >
-        {pendingDelete && <DeleteExplanation held={pendingDelete} />}
+        {pendingDelete && (
+          <DeleteExplanation
+            held={pendingDelete}
+            // Whether this build has a rule to fall back to. Read from the overview rather
+            // than guessed: a row naming a rule this version does not implement restores
+            // nothing, and saying otherwise would be a promise Evara cannot keep.
+            known={(overview?.rules ?? []).some(
+              (rule) => rule.meta.key === pendingDelete.instance.typeKey,
+            )}
+          />
+        )}
       </ConfirmDialog>
     </div>
   );
@@ -352,18 +365,27 @@ function Area(props: { school: School }) {
  * ships. ADR 0039 is what makes that true, and a confirmation that did not say so would be
  * inviting somebody to "disable" a clash check.
  */
-function DeleteExplanation(props: { held: ConstraintConfiguredView }) {
+function DeleteExplanation(props: { held: ConstraintConfiguredView; known: boolean }) {
   const key = props.held.instance.typeKey;
   return (
     <>
       <p>
         The configuration for <strong>{key}</strong> will be removed from this campus file.
       </p>
-      <p>
-        <strong>This does not switch the rule off.</strong> Evara evaluates it whatever this
-        table holds; removing the configuration returns it to the severity and weight Evara
-        ships with.
-      </p>
+      {props.known ? (
+        <p>
+          <strong>This does not switch the rule off.</strong> Evara evaluates it whatever this
+          table holds; removing the configuration returns it to the severity and weight Evara
+          ships with.
+        </p>
+      ) : (
+        <p>
+          <strong>This version of Evara has no rule of that name</strong>, so there is nothing
+          for it to fall back to — the setting goes away entirely. A newer version of Evara
+          would be able to run it. Removing it is what lets this version compile the rest of
+          this school&apos;s configuration again.
+        </p>
+      )}
     </>
   );
 }
