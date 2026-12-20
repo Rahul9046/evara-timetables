@@ -112,6 +112,18 @@ is possible, and all of them are covered:
   transfer.
 - **Curriculum** — department, subject, and the two `V14` relationship removals.
 
+**The shape to extend, not a one-off.** Two milestones have added to this inventory rather
+than leaving their mutations unclassified, and each records its own additions beside the
+decision that introduced them:
+
+| Milestone | Added | Of which carry `expectedRev` | Where |
+| --- | --- | --- | --- |
+| Stage C — lessons | 16 | 9 | [adr/0029](0029-a-lesson-is-a-course-a-section-and-its-occurrences.md) §8 |
+| M13 — constraint configuration | 3 | 2 | [adr/0069](0069-the-configuration-surface-reads-the-registry.md) §8 |
+
+That brings the project to **103 mutations of which 55 carry a revision**. A new mutation
+joins one of those three tables; it is never left out of all of them.
+
 ### 4. Where a revision is the wrong question
 
 Each of these is a decision, not an omission.

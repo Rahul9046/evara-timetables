@@ -29,6 +29,7 @@
 //! Time Model groups.
 
 pub mod availability;
+pub mod constraints;
 pub mod curriculum;
 pub mod edit;
 pub mod edit_session;

@@ -2360,3 +2360,218 @@ dialog.confirm.xfer h4 {
   font-style: normal;
   color: var(--text-faint);
 }
+
+/* ---- constraints (M13) --------------------------------------------------
+ *
+ * The configuration surface reuses the School Setup vocabulary — `.subPanel`, `.banner`,
+ * `.muted`, `.linkish`, the shared form — and adds only what a list of rules needs that a
+ * table of entities does not: a rule is a heading, a sentence and three facts rather than
+ * a row of cells, because the sentence is the part a timetabler is reading.
+ */
+
+.constraintArea {
+  padding: 22px 26px 48px;
+  overflow-y: auto;
+}
+
+.constraintHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 18px;
+}
+
+.constraintHead h2 {
+  margin: 4px 0 6px;
+  font-size: 20px;
+}
+
+.constraintHead .muted {
+  margin: 0;
+  max-width: 68ch;
+}
+
+.constraintTermPicker {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--text-muted);
+  flex: 0 0 auto;
+}
+
+.constraintList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.constraintRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.constraintRow:first-child {
+  border-top: 0;
+}
+
+.constraintRowMain {
+  min-width: 0;
+}
+
+.constraintRow h4 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.constraintRow .muted {
+  margin: 0 0 8px;
+  max-width: 76ch;
+}
+
+.constraintBadge {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.constraintFacts {
+  display: flex;
+  gap: 26px;
+  margin: 0;
+}
+
+.constraintFacts dt {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  margin: 0;
+}
+
+.constraintFacts dd {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.constraintInstances {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.constraintInstances li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.constraintState {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: var(--border-subtle);
+  color: var(--text-muted);
+}
+
+.constraintState--effective {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.constraintState--unreadable {
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+
+.constraintRowActions {
+  flex: 0 0 auto;
+}
+
+.constraintUnknown {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.constraintUnknown li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.constraintUnknown code {
+  font-family: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+  background: var(--border-subtle);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+
+.constraintEditor {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 18px 20px;
+  margin-top: 20px;
+}
+
+.constraintEditor h4 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+
+.constraintNote {
+  font-size: 13px;
+  color: var(--text-muted);
+  margin: 12px 0 0;
+}
+
+.constraintScope {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 13px;
+}
+
+.constraintScope h5 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.constraintScope p {
+  margin: 0 0 6px;
+  max-width: 76ch;
+}

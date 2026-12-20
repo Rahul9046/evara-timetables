@@ -58,6 +58,7 @@ import {
   type Project,
   type RecentProject,
 } from "../ipc/project";
+import { ConstraintArea } from "./constraints/ConstraintArea";
 import { SchoolSetup } from "./setup/SchoolSetup";
 import { TimetableArea } from "./timetables/TimetableArea";
 import { LogoMark, evaraBrand, resolveLogo, useSchoolLogo } from "./branding";
@@ -200,8 +201,16 @@ export function App() {
   );
 }
 
-/** The two areas an open campus file has, and which one is showing. */
-type Area = "setup" | "timetables";
+/**
+ * The three areas an open campus file has, and which one is showing.
+ *
+ * **Constraints** joined School Setup and Timetables in M13. It is its own area rather than
+ * a nineteenth School Setup section because it is not setup: a school finishes entering its
+ * rooms, people and lessons once, and comes back to the rules every time a timetable comes
+ * out wrong. The rail's order says so — what the school *is*, what it *may not do*, and what
+ * it *produced*.
+ */
+type Area = "setup" | "constraints" | "timetables";
 
 /**
  * The open campus file's workspace: a rail of areas, and the selected school they share.
@@ -240,6 +249,14 @@ function Workspace() {
         </button>
         <button
           type="button"
+          className={`railTab${area === "constraints" ? " railTab--on" : ""}`}
+          aria-current={area === "constraints" ? "page" : undefined}
+          onClick={() => setArea("constraints")}
+        >
+          Constraints
+        </button>
+        <button
+          type="button"
           className={`railTab${area === "timetables" ? " railTab--on" : ""}`}
           aria-current={area === "timetables" ? "page" : undefined}
           onClick={() => setArea("timetables")}
@@ -254,6 +271,8 @@ function Workspace() {
             schoolId={schoolId}
             onSchoolChange={setSchoolId}
           />
+        ) : area === "constraints" ? (
+          <ConstraintArea key={`rules-${schoolId ?? "none"}`} schoolId={schoolId} />
         ) : (
           <TimetableArea key={`tt-${schoolId ?? "none"}`} schoolId={schoolId} />
         )}

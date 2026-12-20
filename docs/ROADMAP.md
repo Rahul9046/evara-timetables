@@ -610,19 +610,39 @@ carried out as written:
   switch it off everywhere it was not named. The table and its repository exist for the first
   narrowable type. Same record, §4.
 
-**Still to do in this phase:** the screens. Nothing in the interface writes a
-`constraint_instance` row; the repository, the schemas and `evara evaluate` are the whole
-of M5's configuration surface.
+**✅ The screens are done (M13).** A **Constraints** area sits between School Setup and
+Timetables in the application rail: every registered type listed and grouped by the family
+the registry declares, with its severity, weight, applicable term and a parameter form
+**generated from its own JSON Schema**. Nine commands, three of which write; no migration, no
+new type, no evaluator change and no scoring change.
+[adr/0069](adr/0069-the-configuration-surface-reads-the-registry.md) is the record.
 
-> **This is the gap the post-M12 analysis recommends closing first, and it has a consequence
-> nobody recorded until now.** `prompt-runs/M12-ACCEPTANCE-RECORD.md` row **B-09** asks a
-> tester to verify *"Constraints: weights, term scoping, parameters; a mandatory rule cannot
-> be weakened"* on the installed application. **That row cannot pass, and not because the
-> manual pass is deferred** — there is no `constraint_*` command and no screen. It is
-> blocked on the configuration surface, which is **M13** in
-> [POST-M12-FUNCTIONAL-GAP-ANALYSIS.md](POST-M12-FUNCTIONAL-GAP-ANALYSIS.md) §8.1, not on a
-> machine nobody has. Recorded so the ⏸ set means one thing and not two
-> (that document's §2.9 **G-1**).
+Four things about it are worth reading here rather than inferring from the bullets above:
+
+- **A rule with no row reads as *in force at Evara's level*, never as off**, and a delete is
+  described as returning the rule to its shipped level. That is ADR 0039 surfaced rather than
+  re-litigated, and it is the thing a naive table of `constraint_instance` rows would get
+  exactly backwards.
+- **One unreadable row marks every rule as not in force**, with the refusal named, because
+  `Registry::compile` is all-or-nothing. Showing nine shipped defaults instead would have been
+  friendlier and untrue: a solve in that state refuses to start.
+- **The raise-only floor is now one predicate.** `ConstraintType::permits_level` is called by
+  the compiler, by the repository and by the screen that explains which severities are
+  missing, so the explanation and the refusal cannot drift.
+- **The scope picker is still an explanation and not a control**, because none of the nine can
+  be narrowed. The orphan sweep is exposed read-only.
+
+> **`prompt-runs/M12-ACCEPTANCE-RECORD.md` row B-09 is now satisfiable.** It asks a tester to
+> verify *"Constraints: weights, term scoping, parameters; a mandatory rule cannot be
+> weakened"* on the installed application. Until M13 that row could not pass for a reason
+> other than deferral — there was no `constraint_*` command and no screen. There is now, so
+> the row joins the ordinary ⏸ set: **implementable, awaiting the deferred manual pass**,
+> which M22 owns. [POST-M12-FUNCTIONAL-GAP-ANALYSIS.md](POST-M12-FUNCTIONAL-GAP-ANALYSIS.md)
+> §2.9 **G-1** is closed by this change.
+
+**Still to do in this phase:** nothing. Phase 4's remaining work — soft rules that something
+optimises, and the relationship and resource types a scope picker would have something to
+pick for — is M14 and M15 rather than this phase.
 
 ---
 
@@ -1326,14 +1346,15 @@ is the matching policy, in one sentence: *a code matches, a name asks*.
 
 ## After Milestone 1 — the proposed remaining roadmap
 
-**Proposed, not approved.** The full analysis, with the repository evidence behind every row
-and the competitor documentation behind every comparison, is
+**M13 is implemented; M14 onwards are approved and not yet started.** The full analysis, with
+the repository evidence behind every row and the competitor documentation behind every
+comparison, is
 [POST-M12-FUNCTIONAL-GAP-ANALYSIS.md](POST-M12-FUNCTIONAL-GAP-ANALYSIS.md). What follows is
 its conclusion, not a second version of its reasoning.
 
 | | Milestone | Scope in one line | Migration | Complexity |
 | --- | --- | --- | --- | --- |
-| **M13** | Constraint configuration surface | the screens Phase 4 still owes — level, weight, term, parameters from each type's JSON Schema | — | **S** |
+| **M13** | ✅ Constraint configuration surface | the screens Phase 4 owed — severity, weight, term, parameters from each type's JSON Schema. Nine commands, no migration. [adr/0069](adr/0069-the-configuration-surface-reads-the-registry.md) | — | **S** |
 | **M14** | **Soft constraints *and* local search** | eleven soft/medium types, LAHC behind the existing `SolverEngine` seam, and `evara bench` with committed baselines (**R2**) | — | **XL** |
 | **M15** | Relationships, resources, non-lesson activities, multi-campus | `line` + `same-period`, `activity_link`, `resource-clash`, room candidates, `activity.kind` for assemblies and duties, campus travel, the first narrowable type | `V19` | **L** |
 | **M16** | Individual student sectioning and course requests | `course_request`, a sectioning solver, elective-line generation, request reports | `V20` | **XL** |
@@ -1344,11 +1365,16 @@ its conclusion, not a second version of its reasoning.
 | **M21** | Final stabilisation and packaging | advisory and licence sweep, document reconciliation, final installers, **D11** | — | **S** |
 | **M22** | Consolidated acceptance | every manual row deferred from M11 onwards, run and recorded | — | **M** |
 
-**Recommended next: M13.** It is the smallest milestone on the list, needs no migration, no
-evaluator change and no open decision answered, cannot corrupt a project file, and unblocks
-the twenty-two constraint types M14 and M15 add — none of which can be weighted, levelled or
-scoped to a term without it. It also makes `CONSTRAINTS.md`'s first sentence true of the
-product rather than only of the database.
+**M13 is done.** It needed no migration, no evaluator change and no open decision answered,
+and it unblocks the twenty-two constraint types M14 and M15 add — none of which could have
+been weighted, levelled or scoped to a term without it. `CONSTRAINTS.md`'s first sentence is
+now true of the product rather than only of the database.
+
+**Next: M14.** It is the milestone the analysis argues hardest for (§1.2, **D39**): Evara
+collects three preference inputs — `DISCOURAGED` availability, `teacher.max_periods_per_day`
+and `max_periods_per_week` — and discards all three, because no soft constraint type exists
+and nothing optimises. M13 makes a soft level *configurable*; it does not make one *mean*
+anything, and nothing in this repository should say otherwise until M14 lands.
 
 **Three departures from the obvious sequence, each with a reason:**
 

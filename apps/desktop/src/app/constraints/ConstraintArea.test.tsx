@@ -1,0 +1,906 @@
+/**
+ * The Constraints area and its editor.
+ *
+ * ## What only a test can hold in place here
+ *
+ * The CRUD is ordinary. What is not, and what this suite is about, is the set of things a
+ * configuration screen for *mandatory* rules can get wrong in ways nobody notices:
+ *
+ * - a rule with no stored row must read as **in force at Evara's level**, never as off;
+ * - removing a configuration must be described as a **restore**, because the obvious
+ *   reading of "Remove" is the opposite of what it does;
+ * - the severities offered must be the registry's, and the ones that are missing must be
+ *   **explained** rather than merely absent;
+ * - a rule this build cannot run must be shown, with the whole configuration marked as not
+ *   in force — the honest consequence of `Registry::compile` being all-or-nothing;
+ * - the two refusals must land on different controls;
+ * - a response for a school that is no longer on screen must never populate it.
+ *
+ * Every fixture below is shaped like the backend's answer and nothing in the component is
+ * allowed to invent a rule's metadata — the mocks return it, exactly as Rust would.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import type {
+  ConstraintCheckView,
+  ConstraintConfiguredView,
+  ConstraintInstance,
+  ConstraintInstanceState,
+  ConstraintOverview,
+  ConstraintRuleView,
+  ConstraintScopeEntry,
+  ConstraintTypeView,
+  School,
+  Term,
+} from "@evara/domain";
+
+const constraintOverview =
+  vi.fn<(schoolId: string, termId: string | null) => Promise<ConstraintOverview>>();
+const constraintScopeOrphans = vi.fn<() => Promise<ConstraintScopeEntry[]>>();
+const createConstraint = vi.fn<(input: unknown) => Promise<ConstraintInstance>>();
+const updateConstraint =
+  vi.fn<(id: string, rev: number, input: unknown) => Promise<ConstraintInstance>>();
+const deleteConstraint =
+  vi.fn<(schoolId: string, id: string, rev: number) => Promise<void>>();
+const validateConstraint = vi.fn<(input: unknown) => Promise<ConstraintCheckView>>();
+
+vi.mock("../../ipc/constraints", () => ({
+  constraintOverview: (schoolId: string, termId: string | null) =>
+    constraintOverview(schoolId, termId),
+  constraintScopeOrphans: () => constraintScopeOrphans(),
+  constraintTypes: vi.fn(() => Promise.resolve([])),
+  listConstraints: vi.fn(() => Promise.resolve([])),
+  getConstraint: vi.fn(() => Promise.resolve(null)),
+  createConstraint: (input: unknown) => createConstraint(input),
+  updateConstraint: (id: string, rev: number, input: unknown) =>
+    updateConstraint(id, rev, input),
+  deleteConstraint: (schoolId: string, id: string, rev: number) =>
+    deleteConstraint(schoolId, id, rev),
+  validateConstraint: (input: unknown) => validateConstraint(input),
+  constraintRefusal: (error: unknown) =>
+    typeof error === "object" &&
+    error !== null &&
+    (error as { kind?: string }).kind === "constraintRefused"
+      ? error
+      : null,
+}));
+
+const listSchools = vi.fn<() => Promise<School[]>>();
+const listAcademicYears = vi.fn<(schoolId: string) => Promise<Array<{ id: string }>>>();
+const listTerms = vi.fn<(yearId: string) => Promise<Term[]>>();
+
+vi.mock("../../ipc/setup", () => ({
+  listSchools: () => listSchools(),
+  listAcademicYears: (schoolId: string) => listAcademicYears(schoolId),
+  listTerms: (yearId: string) => listTerms(yearId),
+  isConflict: (error: unknown) =>
+    typeof error === "object" &&
+    error !== null &&
+    (error as { kind?: string }).kind === "conflict",
+  describeSetupError: (error: unknown) =>
+    typeof error === "object" && error !== null && "message" in error
+      ? String((error as { message: unknown }).message)
+      : String(error),
+}));
+
+const { ConstraintArea } = await import("./ConstraintArea");
+
+// =======================================================================================
+// Fixtures, shaped exactly like the backend's answers
+// =======================================================================================
+
+const NO_PARAMETERS = JSON.stringify({
+  type: "object",
+  properties: {},
+  additionalProperties: false,
+});
+
+const DURATION_SCHEMA = JSON.stringify({
+  type: "object",
+  properties: {
+    allowBreakSpan: {
+      type: "boolean",
+      default: false,
+      title: "Allow a double period to span a break",
+      description: "When false, a multi-period lesson must occupy consecutive periods.",
+    },
+  },
+  additionalProperties: false,
+});
+
+function school(overrides: Partial<School> = {}): School {
+  return {
+    id: "school-1",
+    name: "Northgate High",
+    code: "NGH",
+    timezone: "Europe/London",
+    locale: "en-GB",
+    workingDays: [1, 2, 3, 4, 5],
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    rev: 1,
+    ...overrides,
+  } as School;
+}
+
+function meta(overrides: Partial<ConstraintTypeView> = {}): ConstraintTypeView {
+  return {
+    key: "teacher-clash",
+    name: "Teacher double-booking",
+    description: "A teacher cannot be in two lessons whose times overlap.",
+    family: "clashes-and-capacity",
+    familyLabel: "Clashes and capacity",
+    defaultLevel: "HARD",
+    defaultWeight: 1,
+    mandatory: true,
+    canDisable: false,
+    supportsNarrowing: false,
+    takesParameters: false,
+    permittedLevels: ["HARD"],
+    levelNote:
+      "This rule is always evaluated, so it can be made stronger but never weaker than HARD.",
+    enabledNote: "This rule cannot be turned off.",
+    narrowingNote: "This rule applies to the whole school and cannot be limited.",
+    paramSchema: NO_PARAMETERS,
+    ...overrides,
+  };
+}
+
+function instance(overrides: Partial<ConstraintInstance> = {}): ConstraintInstance {
+  return {
+    id: "ci-1",
+    schoolId: "school-1",
+    typeKey: "teacher-clash",
+    level: "HARD",
+    weight: 1,
+    enabled: true,
+    params: "{}",
+    termId: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    rev: 3,
+    ...overrides,
+  };
+}
+
+function configured(
+  row: ConstraintInstance,
+  state: ConstraintInstanceState = "effective",
+): ConstraintConfiguredView {
+  return { instance: row, state, refusal: null, scope: [] };
+}
+
+function rule(overrides: Partial<ConstraintRuleView> = {}): ConstraintRuleView {
+  const m = overrides.meta ?? meta();
+  return {
+    meta: m,
+    instances: [],
+    effective: {
+      key: m.key,
+      level: m.defaultLevel,
+      weight: m.defaultWeight,
+      instanceId: null,
+      termId: null,
+    },
+    ...overrides,
+  };
+}
+
+/** The three rules the screen is driven with: one per family, one parameterised. */
+function threeRules(): ConstraintRuleView[] {
+  return [
+    rule(),
+    rule({
+      meta: meta({
+        key: "entity-unavailable",
+        name: "Unavailable times",
+        description: "A lesson cannot be placed where a teacher is unavailable.",
+        family: "availability-and-time",
+        familyLabel: "Availability and time windows",
+      }),
+    }),
+    rule({
+      meta: meta({
+        key: "duration-contiguous",
+        name: "Consecutive periods for long lessons",
+        description: "A long lesson occupies consecutive teaching periods of one day.",
+        family: "frequency-and-distribution",
+        familyLabel: "Frequency, duration and distribution",
+        takesParameters: true,
+        paramSchema: DURATION_SCHEMA,
+      }),
+    }),
+  ];
+}
+
+function overview(overrides: Partial<ConstraintOverview> = {}): ConstraintOverview {
+  return {
+    schoolId: "school-1",
+    termId: null,
+    rules: threeRules(),
+    unsupported: [],
+    refusal: null,
+    ...overrides,
+  };
+}
+
+/** A promise a test resolves when it chooses. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  listSchools.mockResolvedValue([school()]);
+  listAcademicYears.mockResolvedValue([]);
+  listTerms.mockResolvedValue([]);
+  constraintOverview.mockResolvedValue(overview());
+  constraintScopeOrphans.mockResolvedValue([]);
+});
+
+// =======================================================================================
+// The listing
+// =======================================================================================
+
+describe("the constraint listing", () => {
+  it("shows a loading state before the configuration arrives", async () => {
+    const held = deferred<ConstraintOverview>();
+    constraintOverview.mockReturnValue(held.promise);
+
+    render(<ConstraintArea schoolId="school-1" />);
+    expect(await screen.findByText(/Loading constraints/)).toBeTruthy();
+
+    held.resolve(overview());
+    await screen.findByText("Teacher double-booking");
+  });
+
+  it("groups the rules under the families the registry declares", async () => {
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+
+    const headings = screen
+      .getAllByRole("heading", { level: 3 })
+      .map((node) => node.textContent);
+    expect(headings).toEqual([
+      "Clashes and capacity",
+      "Availability and time windows",
+      "Frequency, duration and distribution",
+    ]);
+  });
+
+  it("shows an unconfigured mandatory rule as in force, never as off", async () => {
+    // The single most important thing on this screen. ADR 0039: there is no row, and the
+    // rule is running.
+    render(<ConstraintArea schoolId="school-1" />);
+    const row = (await screen.findByText("Teacher double-booking")).closest("li");
+    expect(row).toBeTruthy();
+    const cell = within(row as HTMLElement);
+
+    expect(cell.getByText("Always evaluated")).toBeTruthy();
+    expect(cell.getByText("HARD")).toBeTruthy();
+    expect(cell.getByText("Evara default")).toBeTruthy();
+    expect(cell.queryByText(/disabled|off/i)).toBeNull();
+  });
+
+  it("distinguishes a stored configuration from the registry default", async () => {
+    const rules = threeRules();
+    const configuredRule = rules[0];
+    if (!configuredRule) throw new Error("fixture");
+    rules[0] = {
+      ...configuredRule,
+      instances: [configured(instance({ weight: 9 }))],
+      effective: { key: "teacher-clash", level: "HARD", weight: 9, instanceId: "ci-1", termId: null },
+    };
+    constraintOverview.mockResolvedValue(overview({ rules }));
+
+    render(<ConstraintArea schoolId="school-1" />);
+    const row = (await screen.findByText("Teacher double-booking")).closest("li");
+    const cell = within(row as HTMLElement);
+    expect(cell.getByText("Configured")).toBeTruthy();
+    expect(cell.getByText("9")).toBeTruthy();
+    expect(cell.getByText("In force")).toBeTruthy();
+  });
+
+  it("marks a row that names another term, and the registry default stands", async () => {
+    const rules = threeRules();
+    const held = rules[0];
+    if (!held) throw new Error("fixture");
+    rules[0] = {
+      ...held,
+      instances: [configured(instance({ termId: "term-2", weight: 20 }), "otherTerm")],
+    };
+    constraintOverview.mockResolvedValue(overview({ rules }));
+
+    render(<ConstraintArea schoolId="school-1" />);
+    const row = (await screen.findByText("Teacher double-booking")).closest("li");
+    const cell = within(row as HTMLElement);
+    expect(cell.getByText("Another term")).toBeTruthy();
+    expect(cell.getByText("Configured, not in force")).toBeTruthy();
+  });
+});
+
+// =======================================================================================
+// A configuration this build cannot run
+// =======================================================================================
+
+describe("a rule this version does not implement", () => {
+  const unknownRow = instance({ id: "ci-x", typeKey: "room-capacity" });
+  const held: ConstraintConfiguredView = {
+    instance: unknownRow,
+    state: "unreadable",
+    refusal: {
+      typeKey: "room-capacity",
+      part: "rule",
+      message: "`room-capacity` is not a constraint type this version of Evara implements",
+    },
+    scope: [],
+  };
+
+  it("is listed with its key and the engine's reason, never discarded", async () => {
+    constraintOverview.mockResolvedValue(
+      overview({
+        unsupported: [held],
+        rules: threeRules().map((r) => ({ ...r, effective: null })),
+        refusal: held.refusal,
+      }),
+    );
+
+    render(<ConstraintArea schoolId="school-1" />);
+    expect(await screen.findByText("room-capacity")).toBeTruthy();
+    expect(screen.getAllByText(/not a constraint type this version/).length).toBeGreaterThan(0);
+  });
+
+  it("marks every rule as not in force, because compilation is all-or-nothing", async () => {
+    constraintOverview.mockResolvedValue(
+      overview({
+        unsupported: [held],
+        rules: threeRules().map((r) => ({ ...r, effective: null })),
+        refusal: held.refusal,
+      }),
+    );
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("room-capacity");
+
+    expect(screen.getByText(/configuration cannot be run/)).toBeTruthy();
+    expect(screen.getAllByText("Not in force").length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("offers removing it, which is the remedy", async () => {
+    const user = userEvent.setup();
+    constraintOverview.mockResolvedValue(
+      overview({ unsupported: [held], refusal: held.refusal }),
+    );
+    deleteConstraint.mockResolvedValue(undefined);
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("room-capacity");
+    await user.click(screen.getAllByRole("button", { name: "Remove" })[0] as HTMLElement);
+    await user.click(screen.getByRole("button", { name: "Remove configuration" }));
+
+    await waitFor(() =>
+      expect(deleteConstraint).toHaveBeenCalledWith("school-1", "ci-x", 3),
+    );
+  });
+});
+
+// =======================================================================================
+// Orphaned scope references
+// =======================================================================================
+
+describe("orphaned scope references", () => {
+  it("are shown and are never repaired", async () => {
+    constraintScopeOrphans.mockResolvedValue([
+      {
+        id: "ref-1",
+        constraintId: "ci-1",
+        role: "appliesTo",
+        entityKind: "ROOM",
+        entityId: "room-gone",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        rev: 1,
+      } as ConstraintScopeEntry,
+    ]);
+
+    render(<ConstraintArea schoolId="school-1" />);
+    expect(await screen.findByText(/ROOM room-gone/)).toBeTruthy();
+    expect(screen.getByText(/Reported, never repaired/)).toBeTruthy();
+    expect(deleteConstraint).not.toHaveBeenCalled();
+  });
+
+  it("is absent entirely when there are none", async () => {
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+    expect(screen.queryByText(/Reported, never repaired/)).toBeNull();
+  });
+});
+
+// =======================================================================================
+// The editor
+// =======================================================================================
+
+describe("configuring a rule", () => {
+  it("offers only the severities the registry permits, and says why", async () => {
+    const user = userEvent.setup();
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+
+    await user.click(screen.getByRole("button", { name: "Configure Teacher double-booking" }));
+    const severity = (await screen.findByLabelText(/Severity/)) as HTMLSelectElement;
+    expect([...severity.options].map((option) => option.value)).toEqual(["HARD"]);
+    expect(screen.getByText(/never weaker than HARD/)).toBeTruthy();
+  });
+
+  it("offers a permitted raise where the registry allows one", async () => {
+    const user = userEvent.setup();
+    constraintOverview.mockResolvedValue(
+      overview({
+        rules: [
+          rule({
+            meta: meta({
+              key: "activity-scheduled",
+              name: "Every lesson placed",
+              defaultLevel: "MEDIUM",
+              permittedLevels: ["HARD", "MEDIUM"],
+            }),
+          }),
+        ],
+      }),
+    );
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Every lesson placed");
+    await user.click(screen.getByRole("button", { name: "Configure Every lesson placed" }));
+
+    const severity = (await screen.findByLabelText(/Severity/)) as HTMLSelectElement;
+    expect([...severity.options].map((option) => option.value)).toEqual(["HARD", "MEDIUM"]);
+    expect(severity.value).toBe("MEDIUM");
+  });
+
+  it("shows no enable switch for a rule that cannot be switched off, and explains", async () => {
+    const user = userEvent.setup();
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+    await user.click(screen.getByRole("button", { name: "Configure Teacher double-booking" }));
+
+    await screen.findByLabelText(/Severity/);
+    expect(screen.queryByLabelText("Evaluate this rule")).toBeNull();
+    expect(screen.getByText(/cannot be turned off/)).toBeTruthy();
+  });
+
+  it("explains that narrowing is unavailable rather than offering a picker", async () => {
+    const user = userEvent.setup();
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+    await user.click(screen.getByRole("button", { name: "Configure Teacher double-booking" }));
+
+    await screen.findByLabelText(/Severity/);
+    expect(screen.getByText(/cannot be limited/)).toBeTruthy();
+    expect(screen.getByText(/not available in this version/)).toBeTruthy();
+    expect(screen.queryByLabelText(/Applies to particular/)).toBeNull();
+  });
+
+  it("generates the parameter control from the rule's own schema", async () => {
+    const user = userEvent.setup();
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Consecutive periods for long lessons");
+    await user.click(
+      screen.getByRole("button", { name: "Configure Consecutive periods for long lessons" }),
+    );
+
+    expect(
+      await screen.findByLabelText("Allow a double period to span a break"),
+    ).toBeTruthy();
+  });
+
+  it("says so when a rule has no settings of its own", async () => {
+    const user = userEvent.setup();
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+    await user.click(screen.getByRole("button", { name: "Configure Teacher double-booking" }));
+
+    expect(await screen.findByText(/no settings of its own/)).toBeTruthy();
+  });
+
+  it("sends the severity, the weight, the term and the parameters it was given", async () => {
+    const user = userEvent.setup();
+    listAcademicYears.mockResolvedValue([{ id: "ay-1" }]);
+    listTerms.mockResolvedValue([
+      { id: "term-1", name: "Autumn" } as Term,
+      { id: "term-2", name: "Spring" } as Term,
+    ]);
+    createConstraint.mockResolvedValue(instance({ typeKey: "duration-contiguous" }));
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Consecutive periods for long lessons");
+    await user.click(
+      screen.getByRole("button", { name: "Configure Consecutive periods for long lessons" }),
+    );
+
+    await user.clear(await screen.findByLabelText(/Weight/));
+    await user.type(screen.getByLabelText(/Weight/), "6");
+    await user.selectOptions(screen.getByLabelText(/Applies during/), "term-2");
+    await user.click(screen.getByLabelText("Allow a double period to span a break"));
+    await user.click(screen.getByRole("button", { name: "Save configuration" }));
+
+    await waitFor(() =>
+      expect(createConstraint).toHaveBeenCalledWith({
+        schoolId: "school-1",
+        typeKey: "duration-contiguous",
+        level: "HARD",
+        weight: 6,
+        enabled: true,
+        params: '{"allowBreakSpan":true}',
+        termId: "term-2",
+      }),
+    );
+  });
+
+  it("round-trips a stored parameter without changing it", async () => {
+    const user = userEvent.setup();
+    const stored = instance({
+      id: "ci-d",
+      typeKey: "duration-contiguous",
+      params: '{"allowBreakSpan":false}',
+      weight: 4,
+      rev: 7,
+    });
+    const rules = threeRules();
+    const held = rules[2];
+    if (!held) throw new Error("fixture");
+    rules[2] = { ...held, instances: [configured(stored)] };
+    constraintOverview.mockResolvedValue(overview({ rules }));
+    updateConstraint.mockResolvedValue(stored);
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Consecutive periods for long lessons");
+    await user.click(
+      screen.getByRole("button", {
+        name: "Edit the configuration of Consecutive periods for long lessons",
+      }),
+    );
+
+    const box = (await screen.findByLabelText(
+      "Allow a double period to span a break",
+    )) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(updateConstraint).toHaveBeenCalledWith(
+        "ci-d",
+        7,
+        expect.objectContaining({ params: '{"allowBreakSpan":false}', weight: 4 }),
+      ),
+    );
+  });
+
+  it("refuses a negative weight before asking the backend", async () => {
+    const user = userEvent.setup();
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+    await user.click(screen.getByRole("button", { name: "Configure Teacher double-booking" }));
+
+    await user.clear(await screen.findByLabelText(/Weight/));
+    await user.type(screen.getByLabelText(/Weight/), "-3");
+    await user.click(screen.getByRole("button", { name: "Save configuration" }));
+
+    expect(await screen.findByText(/cannot be less than 0/)).toBeTruthy();
+    expect(createConstraint).not.toHaveBeenCalled();
+  });
+
+  it("does not send a second write while the first is in flight", async () => {
+    const user = userEvent.setup();
+    const held = deferred<ConstraintInstance>();
+    createConstraint.mockReturnValue(held.promise);
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+    await user.click(screen.getByRole("button", { name: "Configure Teacher double-booking" }));
+
+    const save = await screen.findByRole("button", { name: "Save configuration" });
+    await user.click(save);
+    await screen.findByRole("button", { name: "Saving…" });
+    await user.click(screen.getByRole("button", { name: "Saving…" }));
+
+    expect(createConstraint).toHaveBeenCalledTimes(1);
+    held.resolve(instance());
+  });
+});
+
+// =======================================================================================
+// The two refusals
+// =======================================================================================
+
+describe("what the backend refuses", () => {
+  it("puts a parameter refusal on the parameter control", async () => {
+    const user = userEvent.setup();
+    createConstraint.mockRejectedValue({
+      kind: "constraintRefused",
+      typeKey: "duration-contiguous",
+      part: "parameters",
+      message: "the parameters stored for `duration-contiguous` are not valid",
+    });
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Consecutive periods for long lessons");
+    await user.click(
+      screen.getByRole("button", { name: "Configure Consecutive periods for long lessons" }),
+    );
+    await user.click(await screen.findByRole("button", { name: "Save configuration" }));
+
+    const message = await screen.findByText(/are not valid/);
+    expect(message.getAttribute("role")).toBe("alert");
+    const box = screen.getByLabelText("Allow a double period to span a break");
+    expect(box.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("shows a project refusal as a banner, leaving the form filled in", async () => {
+    const user = userEvent.setup();
+    createConstraint.mockRejectedValue({
+      kind: "invalid",
+      message: "`teacher-clash` is always evaluated and cannot be turned off",
+    });
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+    await user.click(screen.getByRole("button", { name: "Configure Teacher double-booking" }));
+    await user.clear(await screen.findByLabelText(/Weight/));
+    await user.type(screen.getByLabelText(/Weight/), "5");
+    await user.click(screen.getByRole("button", { name: "Save configuration" }));
+
+    expect(
+      await screen.findByText(/`teacher-clash` is always evaluated and cannot be turned off/),
+    ).toBeTruthy();
+    expect((screen.getByLabelText(/Weight/) as HTMLInputElement).value).toBe("5");
+  });
+
+  it("offers to reload after a stale revision, and keeps what was typed", async () => {
+    const user = userEvent.setup();
+    const stored = instance({ weight: 2, rev: 5 });
+    const rules = threeRules();
+    const held = rules[0];
+    if (!held) throw new Error("fixture");
+    rules[0] = { ...held, instances: [configured(stored)] };
+    constraintOverview.mockResolvedValue(overview({ rules }));
+    updateConstraint.mockRejectedValue({
+      kind: "conflict",
+      entity: "constraint",
+      expectedRev: 5,
+      actualRev: 6,
+      message: "This constraint has changed since you opened it, so nothing was saved.",
+    });
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+    await user.click(
+      screen.getByRole("button", {
+        name: "Edit the configuration of Teacher double-booking",
+      }),
+    );
+    await user.clear(await screen.findByLabelText(/Weight/));
+    await user.type(screen.getByLabelText(/Weight/), "11");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByText(/nothing was saved/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reload this rule" })).toBeTruthy();
+    // Nothing retried, nothing discarded — ADR 0027 §6.
+    expect(updateConstraint).toHaveBeenCalledTimes(1);
+    expect((screen.getByLabelText(/Weight/) as HTMLInputElement).value).toBe("11");
+  });
+});
+
+// =======================================================================================
+// Removing a configuration
+// =======================================================================================
+
+describe("removing a configuration", () => {
+  const withRow = () => {
+    const rules = threeRules();
+    const held = rules[0];
+    if (!held) throw new Error("fixture");
+    rules[0] = { ...held, instances: [configured(instance({ rev: 4 }))] };
+    constraintOverview.mockResolvedValue(overview({ rules }));
+  };
+
+  it("explains that the rule keeps being evaluated before it happens", async () => {
+    const user = userEvent.setup();
+    withRow();
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+    await user.click(
+      screen.getByRole("button", {
+        name: "Remove the configuration of Teacher double-booking",
+      }),
+    );
+
+    expect(await screen.findByText(/does not switch the rule off/)).toBeTruthy();
+    expect(screen.getByText(/returns it to the severity and weight Evara ships/)).toBeTruthy();
+  });
+
+  it("sends the row's own revision", async () => {
+    const user = userEvent.setup();
+    withRow();
+    deleteConstraint.mockResolvedValue(undefined);
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+    await user.click(
+      screen.getByRole("button", {
+        name: "Remove the configuration of Teacher double-booking",
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: "Remove configuration" }));
+
+    await waitFor(() =>
+      expect(deleteConstraint).toHaveBeenCalledWith("school-1", "ci-1", 4),
+    );
+  });
+});
+
+// =======================================================================================
+// Terms, switching and stale responses
+// =======================================================================================
+
+describe("the term in view", () => {
+  it("is hidden when the school has no terms", async () => {
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+    expect(screen.queryByLabelText(/Showing what applies in/)).toBeNull();
+  });
+
+  it("re-reads the configuration for the chosen term", async () => {
+    const user = userEvent.setup();
+    listAcademicYears.mockResolvedValue([{ id: "ay-1" }]);
+    listTerms.mockResolvedValue([{ id: "term-1", name: "Autumn" } as Term]);
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+    await waitFor(() => expect(constraintOverview).toHaveBeenCalledWith("school-1", null));
+
+    await user.selectOptions(
+      await screen.findByLabelText(/Showing what applies in/),
+      "term-1",
+    );
+    await waitFor(() =>
+      expect(constraintOverview).toHaveBeenCalledWith("school-1", "term-1"),
+    );
+  });
+});
+
+describe("switching school", () => {
+  it("re-reads for the new school", async () => {
+    listSchools.mockResolvedValue([school(), school({ id: "school-2", name: "Southmoor" })]);
+    const { rerender } = render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+    await waitFor(() => expect(constraintOverview).toHaveBeenCalledWith("school-1", null));
+
+    rerender(<ConstraintArea schoolId="school-2" />);
+    await waitFor(() => expect(constraintOverview).toHaveBeenCalledWith("school-2", null));
+  });
+
+  it("never lets the previous school's answer populate the screen", async () => {
+    // The race the `live` guard exists for: the first request is slower than the switch.
+    listSchools.mockResolvedValue([school(), school({ id: "school-2", name: "Southmoor" })]);
+    const slow = deferred<ConstraintOverview>();
+    constraintOverview.mockImplementationOnce(() => slow.promise);
+    constraintOverview.mockResolvedValue(
+      overview({
+        schoolId: "school-2",
+        rules: [rule({ meta: meta({ key: "room-clash", name: "Room double-booking" }) })],
+      }),
+    );
+
+    const { rerender } = render(<ConstraintArea schoolId="school-1" />);
+    // The first school must have asked before the switch, or the slow answer would be the
+    // *second* school's and the race under test would not happen.
+    await waitFor(() => expect(constraintOverview).toHaveBeenCalledWith("school-1", null));
+
+    rerender(<ConstraintArea schoolId="school-2" />);
+    await screen.findByText("Room double-booking");
+
+    // The first school's response lands late and must change nothing.
+    slow.resolve(overview());
+    await waitFor(() => expect(screen.queryByText("Teacher double-booking")).toBeNull());
+    expect(screen.getByText("Room double-booking")).toBeTruthy();
+  });
+});
+
+describe("before there is a school", () => {
+  it("says so rather than showing an empty list of rules", async () => {
+    listSchools.mockResolvedValue([]);
+    render(<ConstraintArea schoolId={null} />);
+    expect(await screen.findByText(/describes no school yet/)).toBeTruthy();
+    expect(constraintOverview).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a failure to read the schools rather than hanging", async () => {
+    listSchools.mockRejectedValue({ kind: "failed", message: "This campus is damaged." });
+    render(<ConstraintArea schoolId="school-1" />);
+    expect(await screen.findByText("This campus is damaged.")).toBeTruthy();
+  });
+});
+
+// =======================================================================================
+// Accessibility
+// =======================================================================================
+
+describe("keyboard and assistive technology", () => {
+  it("names every per-row action by the rule it acts on", async () => {
+    const rules = threeRules();
+    const held = rules[0];
+    if (!held) throw new Error("fixture");
+    rules[0] = { ...held, instances: [configured(instance())] };
+    constraintOverview.mockResolvedValue(overview({ rules }));
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+
+    // Nine identical "Edit" buttons would be announced identically; each is named instead.
+    expect(
+      screen.getByRole("button", { name: "Edit the configuration of Teacher double-booking" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Remove the configuration of Teacher double-booking",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Configure Unavailable times" }),
+    ).toBeTruthy();
+  });
+
+  it("reaches and submits the editor with the keyboard alone", async () => {
+    const user = userEvent.setup();
+    createConstraint.mockResolvedValue(instance());
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+
+    const configure = screen.getByRole("button", {
+      name: "Configure Teacher double-booking",
+    });
+    configure.focus();
+    await user.keyboard("{Enter}");
+
+    const weight = await screen.findByLabelText(/Weight/);
+    weight.focus();
+    // A real `<form>` with a real submit button: Enter in a field submits it.
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createConstraint).toHaveBeenCalledTimes(1));
+  });
+
+  it("marks an invalid field for a screen reader, not only in colour", async () => {
+    const user = userEvent.setup();
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+    await user.click(screen.getByRole("button", { name: "Configure Teacher double-booking" }));
+
+    const weight = (await screen.findByLabelText(/Weight/)) as HTMLInputElement;
+    await user.clear(weight);
+    await user.click(screen.getByRole("button", { name: "Save configuration" }));
+
+    await waitFor(() => expect(weight.getAttribute("aria-invalid")).toBe("true"));
+    const errorId = weight.getAttribute("aria-errormessage");
+    expect(errorId).toBeTruthy();
+    expect(document.getElementById(errorId as string)?.textContent).toContain("required");
+  });
+
+  it("announces the loading state politely", async () => {
+    const held = deferred<ConstraintOverview>();
+    constraintOverview.mockReturnValue(held.promise);
+    render(<ConstraintArea schoolId="school-1" />);
+
+    const loading = await screen.findByText(/Loading constraints/);
+    expect(loading.getAttribute("aria-live")).toBe("polite");
+    held.resolve(overview());
+    await screen.findByText("Teacher double-booking");
+  });
+});

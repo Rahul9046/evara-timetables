@@ -86,6 +86,16 @@ vi.mock("./setup/SchoolSetup", () => ({
   SchoolSetup: () => <div data-testid="school-setup">School setup</div>,
 }));
 
+// The same for the other two areas: each has its own tests and its own backend, and the
+// shell's job is only to put the right one on screen.
+vi.mock("./constraints/ConstraintArea", () => ({
+  ConstraintArea: () => <div data-testid="constraints">Constraints</div>,
+}));
+
+vi.mock("./timetables/TimetableArea", () => ({
+  TimetableArea: () => <div data-testid="timetables">Timetables</div>,
+}));
+
 vi.mock("../ipc/setup", () => ({
   // The shell shows a school logo only when the project holds exactly one school,
   // so the brand mark now asks for the list first.
@@ -365,6 +375,36 @@ describe("an open campus", () => {
 
     await screen.findByTestId("school-setup");
     expect(openProject).toHaveBeenCalledWith("C:/Schools/Northgate Secondary.evaraproj");
+  });
+
+  it("offers three areas, in the order a school meets them", async () => {
+    await opened();
+
+    const rail = screen.getByRole("navigation", { name: "Areas" });
+    expect(
+      within(rail)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["School Setup", "Constraints", "Timetables"]);
+    // M13 added the middle one and must not have moved what was there.
+    expect(screen.getByTestId("school-setup")).toBeTruthy();
+  });
+
+  it("opens the Constraints area without disturbing School Setup", async () => {
+    const user = userEvent.setup();
+    await opened();
+
+    const constraints = screen.getByRole("button", { name: "Constraints" });
+    await user.click(constraints);
+
+    expect(await screen.findByTestId("constraints")).toBeTruthy();
+    expect(screen.queryByTestId("school-setup")).toBeNull();
+    expect(constraints.getAttribute("aria-current")).toBe("page");
+
+    // And back, with School Setup still reachable and still the thing it was.
+    await user.click(screen.getByRole("button", { name: "School Setup" }));
+    expect(await screen.findByTestId("school-setup")).toBeTruthy();
+    expect(screen.queryByTestId("constraints")).toBeNull();
   });
 
   it("warns about a synced folder in the new vocabulary", async () => {

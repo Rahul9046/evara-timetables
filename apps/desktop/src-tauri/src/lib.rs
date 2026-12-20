@@ -265,6 +265,19 @@ pub fn run() {
             commands::time_model::setup_calendar_non_working_days,
             commands::time_model::setup_calendar_day_update,
             commands::time_model::setup_calendar_day_delete,
+            // Constraint configuration — M13. Three of these write; the rest ask what the
+            // registry says, what a school has stored, and what the engine makes of it.
+            // Nothing here seeds a row: the nine rules are mandatory in the registry, so a
+            // configuration tunes one and a delete returns it to the shipped level.
+            commands::constraints::constraint_types,
+            commands::constraints::constraint_overview,
+            commands::constraints::constraint_list,
+            commands::constraints::constraint_get,
+            commands::constraints::constraint_validate,
+            commands::constraints::constraint_create,
+            commands::constraints::constraint_update,
+            commands::constraints::constraint_delete,
+            commands::constraints::constraint_scope_orphans,
             // Timetable generation — M8 stage 8A. `timetable_save` is the only one that writes.
             commands::solve::timetable_validate,
             commands::solve::timetable_generate_start,

@@ -16,6 +16,9 @@ evaluators keyed by `type_key`; it does not provide a list of hardcoded rules.
 > every implemented type whatever the database holds, and a `constraint_instance` row *tunes*
 > one. Constraints are still data — a weight, a term, a level, a parameter — and what is
 > withheld is only the ability to turn a safety rule off.
+>
+> **Since M13 there is a screen.** §6 below is the configuration surface: what it shows, what
+> it refuses, and the three facts about it that are not obvious.
 
 Every constraint type must have:
 
@@ -278,7 +281,61 @@ with a vendor-neutral name — never a vendor branch in the core.
 
 ---
 
-## 5. Legacy identifiers
+## 5. Configuring a rule — the screen
+
+The **Constraints** area of the desktop application, between School Setup and Timetables.
+Nine Tauri commands behind it, three of which write; no migration and no new rule.
+[adr/0069](adr/0069-the-configuration-surface-reads-the-registry.md) is the decision record
+and [CONSTRAINT-ENGINE.md](CONSTRAINT-ENGINE.md) §4 is what the engine does with what it
+writes.
+
+### 5.1 What it shows
+
+Every **registered** type, grouped by the family headings of §3 above — which is where the
+grouping comes from: `ConstraintType::family()` returns one of three values and the screen
+reads it, so this file and the application cannot disagree about which rules belong together.
+For each: its name and one-sentence description, the severity and weight **in force**, whether
+it is always evaluated, whether anything has been configured, and which term a configuration
+names.
+
+Three states a reader has to be able to tell apart, and the screen names each:
+
+| On screen | Means |
+| --- | --- |
+| *Evara default* | no stored row. The rule is running at the level and weight in §3's tables |
+| *In force* | a stored row is what the engine runs for this rule |
+| *Not in force* | a stored row exists and the engine is not running it — another row takes precedence, or the whole configuration will not compile |
+
+**An unconfigured rule is never shown as off.** There is no row to show, and the rule is
+running; a table of `constraint_instance` rows would be empty in every project that exists.
+
+### 5.2 What it refuses, and who refuses it
+
+Two authorities, and the screen keeps them apart because the remedies differ:
+
+- the **project** (`evara-db`) judges the `type_key`, the level, the weight, whether `params`
+  is an object and whether the term belongs to this school;
+- the **rule engine** (`evara-constraints`) judges the *shape* of `params`, against the JSON
+  Schema beside the evaluator — the one thing `evara-db` cannot see (ADR 0039 §5).
+
+Both run **before** the write, so an invalid configuration is never stored. A mandatory rule
+cannot be disabled or weakened, the severities below its floor are absent from the control
+rather than greyed out, and the sentence saying why is composed in Rust.
+
+### 5.3 Three things it deliberately does not do
+
+- **It seeds nothing.** Removing a configuration returns a rule to the level Evara ships; the
+  confirmation says so, because the obvious reading of *Remove* is the opposite.
+- **It offers no scope picker.** None of the nine can be narrowed (§2's note), so M13 ships the
+  explanation. The orphan sweep is exposed read-only — a dangling scope reference is evidence
+  about a record that was removed.
+- **It makes no rule soft in any useful sense.** `SOFT` is selectable for a type whose floor
+  permits it, and nothing optimises a soft violation today. The soft half of the catalogue
+  above is M14.
+
+---
+
+## 6. Legacy identifiers
 
 The prototype's Java `TimetableConstraintProvider` and the previous version of this file
 used `CORE-0xx` identifiers. They are retained as cross-references in the tables above so

@@ -869,6 +869,48 @@ impl School {
         id
     }
 
+    /// A `constraint_instance` row naming a rule this build does not implement.
+    ///
+    /// # The second fixture that writes SQL, and the same argument
+    ///
+    /// [`Constraints::create`](crate::Constraints) refuses an unknown `type_key` by design —
+    /// *"`{key}` is not a rule this version of Evara implements"* — so a row of this shape
+    /// cannot arise through the supported API, and that refusal is correct. It arises the
+    /// other way: a project **written by a newer Evara**, carrying a rule this build has no
+    /// evaluator for, opened here. `V16`'s header is explicit that the column is stored as
+    /// text precisely so such a project *"keeps rules this one does not recognise rather than
+    /// losing them"*, and `Registry::compile` refuses the whole compilation when it meets one.
+    ///
+    /// Constructing that project is therefore the fixture, not a shortcut around a guard. It
+    /// is what M13's *"an unknown stored type is reported, never discarded"* is tested on.
+    ///
+    /// Written through [`Database::write`], so it is a real transaction and the change-log
+    /// trigger fires on it like any other insert.
+    pub fn constraint_from_a_newer_build(&mut self, project: &mut Project, type_key: &str) -> Uuid {
+        let id = Uuid::now_v7();
+        let school = self.id;
+        project
+            .db()
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO constraint_instance
+                         (id, school_id, type_key, level, weight, enabled, params, term_id,
+                          created_at, updated_at, rev)
+                     VALUES (?, ?, ?, 'HARD', 1, 1, '{}', NULL, ?, ?, 1)",
+                    rusqlite::params![
+                        id.to_string(),
+                        school.to_string(),
+                        type_key,
+                        "2026-01-01T00:00:00.000Z",
+                        "2026-01-01T00:00:00.000Z",
+                    ],
+                )?;
+                Ok(())
+            })
+            .expect("write a rule from a newer build");
+        id
+    }
+
     /// Records an availability rule for an entity kind nothing schedules.
     ///
     /// A `RESOURCE` rule, written through the repository: a resource is a real entity and

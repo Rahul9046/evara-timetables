@@ -229,11 +229,53 @@ pub enum SetupError {
         message: String,
     },
 
+    /// The rule engine refused a constraint configuration.
+    ///
+    /// Its own kind, and **not** [`SetupError::Invalid`], because the two refusals a
+    /// constraint write can meet have different owners and the screen has to keep them
+    /// apart. `Invalid` is the **project's**: an unknown rule, a negative weight, a term
+    /// belonging to another school — all of it judged by `evara-db` from values it can read.
+    /// This one is the **registry's**: the shape of `params` is defined by a JSON Schema that
+    /// lives beside the evaluator, in a crate `evara-db` may not depend on, so only the layer
+    /// that can see both says whether an object fits (ADR 0039 §5).
+    ///
+    /// Collapsing them would make a mistyped parameter look like a database rule and send the
+    /// user to the wrong field. `part` says which control is wrong so the form can mark it,
+    /// and `type_key` names the rule because a bulk screen shows nine.
+    ///
+    /// **Nothing was written.** The check runs before the write, not after it.
+    ConstraintRefused {
+        /// The rule the refusal is about, as its stable key.
+        type_key: String,
+        /// Which part of the configuration the engine would not accept.
+        part: ConstraintRefusedPart,
+        /// Message to show.
+        message: String,
+    },
+
     /// Anything else.
     Failed {
         /// Message to show.
         message: String,
     },
+}
+
+/// Which part of a constraint configuration the rule engine refused.
+///
+/// One variant per [`evara_core::scheduling::ConstraintError`], so a screen can mark the
+/// control that is wrong rather than showing a banner over a form with five fields in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ConstraintRefusedPart {
+    /// The `type_key` names a rule this build does not implement.
+    Rule,
+    /// The level is not one of the three, or is weaker than a mandatory rule's floor.
+    Level,
+    /// The rule was narrowed to particular entities and cannot be.
+    Scope,
+    /// The parameters are not what the rule's schema defines.
+    Parameters,
 }
 
 impl From<DbError> for SetupError {

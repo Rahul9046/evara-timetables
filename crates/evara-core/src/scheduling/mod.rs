@@ -89,9 +89,9 @@ pub use availability::{
 pub use cancel::{Cancel, NeverCancel};
 pub use clock::{DurationPeriods, TimeInterval, TimeOfDay};
 pub use constraints::{
-    AffectedSet, CompiledConstraint, ConstraintError, ConstraintLevel, ConstraintOptions,
-    ConstraintScope, ConstraintType, Explanation, ScopeRef, StoredConstraint, Violation,
-    ViolationKey, ViolationSink,
+    AffectedSet, CompiledConstraint, ConstraintError, ConstraintFamily, ConstraintLevel,
+    ConstraintOptions, ConstraintScope, ConstraintType, Explanation, ScopeRef, StoredConstraint,
+    Violation, ViolationKey, ViolationSink,
 };
 pub use context::{
     BellScheduleFact, BellScheduleResolution, CampusFact, CycleDayFact, CycleFact, CycleKind,

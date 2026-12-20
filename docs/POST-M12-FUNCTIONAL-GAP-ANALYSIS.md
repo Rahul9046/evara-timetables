@@ -1,12 +1,13 @@
 # Post-M12 Functional Gap Analysis and Remaining Roadmap
 
-**Status: proposal. Nothing in §8 is approved.** §9 records work that *is* approved — the
-decision to defer manual acceptance — and §9 is the only part of this document that reports a
-decision rather than asking for one.
+**Status: §8's sequence is approved, and §8.1 (M13) is implemented.** §9 records the separate
+approved decision to defer manual acceptance.
 
-This document was written against `develop` at `947173f` (M12 Stage 2, PR #60, merged). It is
-documentation only: no production code, migration, dependency, workflow or configuration was
-changed to produce it.
+This document was written against `develop` at `947173f` (M12 Stage 2, PR #60, merged) and was
+documentation only. **One update has been made since**, by the M13 delivery: §2.9's **G-1** is
+closed and **G-5** corrected, and §8.1 carries what it shipped. Nothing else in the analysis
+has been rewritten — the measurements, the competitor tables and the reasoning are as they were
+when the roadmap was argued.
 
 ---
 
@@ -275,14 +276,16 @@ the code; each is a place a reader could be misled, and each is corrected by thi
 
 | # | Where | What it implies | What exists |
 | --- | --- | --- | --- |
-| **G-1** | `prompt-runs/M12-ACCEPTANCE-RECORD.md` **B-09** | a tester can set constraint weights, term scope and parameters on the installed application | no constraint command and no constraint screen. **The row is unsatisfiable for a reason other than deferral**, and should be reclassified rather than left ⏸ |
+| ~~**G-1**~~ | `prompt-runs/M12-ACCEPTANCE-RECORD.md` **B-09** | a tester can set constraint weights, term scope and parameters on the installed application | **✅ Closed by M13.** Nine `constraint_*` commands and a Constraints area. B-09 is now an ordinary deferred row: **implementable, awaiting the manual pass M22 owns** |
 | **G-2** | `CONSTRAINTS.md` §3 | a catalogue of ~54 constraint types with `Status` values | nine. The file's own banner says the column *"is a plan, not a record of what works"*, which is honest and easy to miss |
 | **G-3** | `CONSTRAINTS.md` §2 scope table | six `constraint_ref` roles, i.e. scoping by subject, year level, campus and part of the cycle | the table and repository exist; **no type can be narrowed** and a `constraint_ref` for one of the nine is refused |
 | **G-4** | `DATA-MODEL.md` §5.3, §6.3, §8 | `course_request`, `line`, `activity_link`, `activity_teacher`, `activity_room_candidate`, `activity_resource`, `absence`, `coverage` | **none is in any migration.** §8's header says *"schema reserved, not implemented in M1"*; §5.3 and §6.3 say *"not yet built"* and *"Not in V15"* |
-| **G-5** | `README.md` "What Milestone 1 delivers" | *"configure hard, medium and soft constraints"* | hard and medium are evaluated; **no soft constraint exists** and no screen configures any level |
+| ~~**G-5**~~ | `README.md` "What Milestone 1 delivers" | *"configure hard, medium and soft constraints"* | **✅ Corrected by M13.** The screen exists and configures a severity, but **no soft constraint type exists and nothing optimises a soft violation** — M14. The README now says what is true, and the half M13 did *not* deliver is named rather than implied |
 
-`docs/ROADMAP.md` and `docs/OPEN-DECISIONS.md` are updated by this delivery; G-1 and G-5 are
-recorded there as corrections.
+`docs/ROADMAP.md` and `docs/OPEN-DECISIONS.md` were updated by the analysis itself; **G-1 and
+G-5 were closed by M13**, which is the delivery that made the first true and the second
+honest. G-2, G-3 and G-4 stand: the catalogue is still a plan, no type can be narrowed, and
+none of §8's reserved tables is in a migration.
 
 ---
 
@@ -960,6 +963,25 @@ milestone the eleven-part treatment the brief asks for. **None of this is approv
 
 ### 8.1 M13 — Constraint configuration surface
 
+> **✅ Implemented.** Delivered as `feat/m13-constraint-configuration`, recorded in
+> [adr/0069](adr/0069-the-configuration-surface-reads-the-registry.md) and
+> `prompt-runs/M13-COMPLETION-REPORT.md`. The estimate below stands as written; **three
+> departures** from it, each argued in the ADR:
+>
+> 1. **Nine commands, not ten.** The tenth would have been a mutation for `constraint_ref`,
+>    and no implemented type can be narrowed — a write command with no caller is dead
+>    surface. The refusal it would have carried is asserted where it lives, on
+>    `Constraints::add_scope`, which is the method the first narrowable type arrives through.
+> 2. **The level floor moved to `ConstraintType`.** It was written out twice already and the
+>    screen needed it a third time, so `permits_level` and `permits_disabling` are now one
+>    predicate with three callers. Not foreseen by the estimate and strictly a reduction.
+> 3. **`ConstraintType` gained presentation.** `display_name`, `description` and `family`
+>    live in `evara-core` beside `key` and `default_level`, rather than in a view-layer
+>    table, so there is one authority per fact about a rule.
+>
+> Everything in **Explicit exclusions** held: no new type, no evaluator change, no migration,
+> no solver change, and a scope placeholder that explains rather than a picker that refuses.
+
 **Objective.** Make constraints configurable, so the architecture's claim that they are
 first-class data becomes true in the interface.
 
@@ -1000,7 +1022,7 @@ parameter shapes that do not yet exist, mitigated by generating from the schema 
 hand-writing nine forms. **Complexity: S.**
 
 **Definition of done.** The nine types are configurable; `npm run check` green; ROADMAP Phase 4's
-*"still to do in this phase: the screens"* is closed; G-1 and G-5 corrected.
+*"still to do in this phase: the screens"* is closed; G-1 and G-5 corrected. **All four met.**
 
 ### 8.2 M14 — Soft constraints and local search
 
@@ -1578,16 +1600,21 @@ deferred. **Risks:** **R2** solver quality baselines, outstanding · **R3** cons
 real scope — *this document is the measurement of R3, and it says 9 of ~54* · **R9** fixture
 realism.
 
-**And one correction this delivery makes rather than preserves:** acceptance row **B-09** is not
-pending for want of a tester. It depends on a constraint-configuration surface that does not exist
-(§2.9 G-1). It should be reclassified as blocked-on-M13, so the ⏸ set means one thing and not two.
+**And one correction this delivery made rather than preserved:** acceptance row **B-09** was not
+pending for want of a tester. It depended on a constraint-configuration surface that did not exist
+(§2.9 G-1), and was reclassified as blocked-on-M13 so the ⏸ set meant one thing and not two.
+
+**M13 has since built it.** B-09 is now an ordinary deferred row — **implementable, awaiting the
+manual pass** — and it rejoins the ⏸ set on the same footing as every M11 and M12 row. Nothing
+else in §9 has moved: no deferred row is closer to passing than it was at M12.
 
 ### 9.3 What this section must not be read as saying
 
 - **Not** that any deferred row is closer to passing than it was at M12.
-- **Not** that automated coverage substitutes for it. The repository holds 2 063 declared
-  `#[test]` functions and 1 717 passing TypeScript tests, and **not one of them has pressed
-  Print, installed an MSI, or launched a Mac binary.**
+- **Not** that automated coverage substitutes for it. The repository held 2 063 declared
+  `#[test]` functions and 1 717 passing TypeScript tests when this was written, and M13 has
+  since raised both — and **not one of them has pressed Print, installed an MSI, launched a
+  Mac binary, or opened the Constraints screen in a real window.**
 - **Not** that the ⏸ set will shrink on its own. §10 R-1 is the risk the approved deferral creates.
 
 ---

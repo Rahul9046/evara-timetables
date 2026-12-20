@@ -120,7 +120,7 @@ impl Registry {
         let mut compiled = Self::mandatory();
 
         for row in stored {
-            let tuned = compile_one(row)?;
+            let tuned = Self::compile_row(row)?;
             if !tuned.applies_to_term(term) {
                 continue;
             }
@@ -132,6 +132,30 @@ impl Registry {
             }
         }
         Ok(compiled)
+    }
+
+    /// Compiles one stored row, validating every stored value it reads.
+    ///
+    /// # Why this is public, and what calls it
+    ///
+    /// [`Registry::compile`]'s body, for one row. M13's configuration surface needs the
+    /// *shape* of `params` judged **before** a row is written, and the schemas live here —
+    /// `evara-db` may not depend on this crate, so the repository checks what it can and
+    /// this is the other half (ADR 0039 §5). Exposing the existing body rather than giving
+    /// the command layer its own validator is the whole point: a row this accepts is a row
+    /// [`Registry::compile`] accepts, because it is the same function.
+    ///
+    /// The term is **not** considered. A row naming another term is dropped by
+    /// [`Registry::compile`] rather than refused, which is a question about a solve and not
+    /// about whether the row is valid.
+    ///
+    /// # Errors
+    ///
+    /// The first [`ConstraintError`] the row produces: an unknown `type_key` or level, a
+    /// mandatory rule disabled or weakened, a narrowing the type does not support, or
+    /// parameters its schema does not define.
+    pub fn compile_row(row: &StoredConstraint) -> Result<CompiledConstraint, ConstraintError> {
+        compile_one(row)
     }
 }
 
@@ -149,19 +173,22 @@ fn compile_one(row: &StoredConstraint) -> Result<CompiledConstraint, ConstraintE
     // A mandatory rule may be tuned and may not be turned off or weakened. `enabled = 0` and
     // a level below the shipped one are the same mistake wearing two hats, and both are
     // refused with the same error so the message can say what the floor is.
-    if constraint_type.is_mandatory() {
+    //
+    // The two questions are `ConstraintType`'s, not this function's: M13's screen explains
+    // the same floor to the user, and a second copy of `level > shipped` here would be the
+    // place the explanation and the refusal drift apart.
+    let disabled = !row.enabled && !constraint_type.permits_disabling();
+    if disabled || !constraint_type.permits_level(level) {
         let shipped = constraint_type.default_level();
-        if !row.enabled || level > shipped {
-            return Err(ConstraintError::MandatoryWeakened {
-                key: constraint_type.key(),
-                shipped: shipped.stored(),
-                stored: if row.enabled {
-                    level.stored().to_owned()
-                } else {
-                    format!("{} and disabled", level.stored())
-                },
-            });
-        }
+        return Err(ConstraintError::MandatoryWeakened {
+            key: constraint_type.key(),
+            shipped: shipped.stored(),
+            stored: if row.enabled {
+                level.stored().to_owned()
+            } else {
+                format!("{} and disabled", level.stored())
+            },
+        });
     }
 
     if !row.applies_to.is_empty() && !constraint_type.supports_narrowing() {
@@ -391,6 +418,69 @@ mod tests {
             matches!(error, ConstraintError::InvalidParams { .. }),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn compile_row_is_the_body_compile_runs_and_not_a_second_opinion() {
+        // M13 writes a row only after `compile_row` has accepted it, so the two must agree
+        // about every row. Asserted over the refusals and over an acceptance, because an
+        // independent validator that happened to agree today is the defect ADR 0039 §5 is
+        // about.
+        let mut raised = row("activity-scheduled");
+        raised.level = "HARD".to_owned();
+
+        let mut weakened = row("teacher-clash");
+        weakened.level = "SOFT".to_owned();
+
+        let mut narrowed = row("room-clash");
+        narrowed.applies_to.push(ScopeRef {
+            kind: EntityKind::Room,
+            id: Uuid::from_u128(3),
+        });
+
+        let mut bad_params = row("duration-contiguous");
+        bad_params.params = "{\"allowBreakSpan\": 7}".to_owned();
+
+        for candidate in [
+            row("teacher-clash"),
+            raised,
+            weakened,
+            narrowed,
+            bad_params,
+            row("room-capacity"),
+        ] {
+            let one = Registry::compile_row(&candidate);
+            let whole = Registry::compile(std::slice::from_ref(&candidate), candidate.term);
+            match (one, whole) {
+                (Ok(tuned), Ok(set)) => assert!(
+                    set.contains(&tuned),
+                    "{} compiled alone but is absent from the set",
+                    candidate.type_key
+                ),
+                (Err(alone), Err(together)) => assert_eq!(
+                    alone.to_string(),
+                    together.to_string(),
+                    "{} is refused two different ways",
+                    candidate.type_key
+                ),
+                (one, whole) => panic!(
+                    "{} disagrees: alone {one:?}, in a set {whole:?}",
+                    candidate.type_key
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn compile_row_judges_the_row_and_not_the_term_it_names() {
+        // A row for another term is dropped by `compile`, which is a fact about a solve. It
+        // is not a reason to refuse the configuration, or a school could not configure next
+        // term's rules while this term is running.
+        let mut next_term = row("room-clash");
+        next_term.term = Some(Uuid::from_u128(77));
+        let compiled = Registry::compile_row(&next_term).expect("a term is not a refusal");
+        assert_eq!(compiled.scope.term, Some(Uuid::from_u128(77)));
+        assert!(!compiled.applies_to_term(None));
     }
 
     #[test]
