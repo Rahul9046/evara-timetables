@@ -75,6 +75,7 @@ tempted to undo it without knowing why.
 | [0067](0067-a-long-day-axis-is-paginated-never-narrowed.md) | A long day axis is paginated into balanced groups of at most five days, in the view, never by narrowing the document | Accepted |
 | [0068](0068-the-compiled-capability-surface-is-what-ships.md) | The compiled capability surface is what ships, so packaging verifies that rather than a bundled file that does not exist | Accepted — supersedes M12 proposal §10.4 step 5 |
 | [0069](0069-the-configuration-surface-reads-the-registry.md) | The constraint configuration surface reads the registry, never seeds a row, and keeps the project's refusal and the engine's apart | Accepted — closes §2.9 G-1 |
+| [0070](0070-the-incremental-identity-requires-non-interference.md) | The incremental identity requires non-interference, not a two-occurrence arity; representability is decidable and nine of M14's thirteen rules fail it | Accepted — settles **D40** for four rules, raises **D50** for nine |
 
 Statuses: **Proposed** (awaiting a decision), **Accepted**, **Superseded by NNNN**,
 **Deprecated**. Accepted records are not edited to reflect a change of mind — a new

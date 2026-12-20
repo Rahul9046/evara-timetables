@@ -261,7 +261,13 @@ disagree about whether a placement is legal, the product is broken.
   one that can judge the shape of `params`. A parameter form is **generated from the schema**;
   an unsupported construct or an undeclared stored key is a named error, never a dropped field.
   [adr/0069](docs/adr/0069-the-configuration-surface-reads-the-registry.md),
-  [CONSTRAINTS.md](docs/CONSTRAINTS.md) §5.
+  [CONSTRAINTS.md](docs/CONSTRAINTS.md) §5. **All of that is written over nine types that are
+  every one mandatory**, and M14's first *optional* rule changes three answers:
+  `ConstraintType::is_mandatory` is a literal `true` rather than a match; `Registry::mandatory`
+  would run an optional rule in an unconfigured project; and a row with `enabled = 0` would
+  compile to an **enabled** constraint, because `CompiledConstraint` has nowhere to record that
+  a rule is off. Fix all three before registering the first optional type — never after.
+  [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](docs/M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §11.
 - **A clash is overlapping minutes, and an occupancy is resolved once.** Every clash rule
   compares `[start, end)` intervals on a cycle day, never a `timeslot_id` — two campuses on
   two bell schedules hold different slots over the same minutes, so the obvious
@@ -541,10 +547,23 @@ A constraint type is not "supported" until all six exist:
 
 The reference-vs-incremental scorer property test must stay green. It is the gate that
 keeps incremental scoring honest, and a wrong delta silently produces a wrong timetable.
-`crates/evara-constraints/src/differential.rs` is that gate, and one of its assertions is a
-**precondition of the whole design**: every violation names at most two occurrences. A rule whose
-violation named three would break the incremental identity silently, so the test is what turns
-that into a red build rather than a wrong timetable.
+`crates/evara-constraints/src/differential.rs` is that gate.
+
+**The precondition is non-interference, and the two-occurrence assertion is not it.** The
+identity `score(after) − score(before) = involving(after, a) − involving(before, a)` holds iff
+moving `a` changes the penalty of **no violation that does not name `a`**, and what implies that
+is **locality of determination**: a violation's existence and penalty is a function of the
+placements of the occurrences it *names*, and of nothing else that can move. A rule may name one
+occurrence and be determined by twenty — that is the shape of every counting rule, and
+`dependency.rs` runs one that satisfies every existing assertion and scores wrongly in a
+three-lesson day. So a new rule owes **five** things: a complete narrowed query, an honest one,
+arity ≤ 2, **locality**, and being **exercised** by the gate — a rule that produces no violation
+in it passes every other property vacuously, which two of the nine did for five milestones.
+Arity stays asserted, as necessary and not sufficient; never weaken it.
+[adr/0070](docs/adr/0070-the-incremental-identity-requires-non-interference.md),
+[M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](docs/M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §3.
+**Nine of M14's thirteen rules cannot satisfy locality in any phrasing** — the criterion is a
+multilinear degree and it is decidable — which is **D50**, open and gating M14 Stage 2.
 
 ## 5. Process
 

@@ -1355,7 +1355,7 @@ its conclusion, not a second version of its reasoning.
 | | Milestone | Scope in one line | Migration | Complexity |
 | --- | --- | --- | --- | --- |
 | **M13** | ✅ Constraint configuration surface | the screens Phase 4 owed — severity, weight, term, parameters from each type's JSON Schema. Nine commands, no migration. [adr/0069](adr/0069-the-configuration-surface-reads-the-registry.md) | — | **S** |
-| **M14** | **Soft constraints *and* local search** | eleven soft/medium types, LAHC behind the existing `SolverEngine` seam, and `evara bench` with committed baselines (**R2**) | — | **XL** |
+| **M14** | **Soft constraints *and* local search** — ◐ **Stage 1 of 6 done** | **thirteen** soft/medium types (the catalogue's count, not the eleven this row used to carry), LAHC behind the existing `SolverEngine` seam, and `evara bench` with committed baselines (**R2**). [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) | — | **XL** |
 | **M15** | Relationships, resources, non-lesson activities, multi-campus | `line` + `same-period`, `activity_link`, `resource-clash`, room candidates, `activity.kind` for assemblies and duties, campus travel, the first narrowable type | `V19` | **L** |
 | **M16** | Individual student sectioning and course requests | `course_request`, a sectioning solver, elective-line generation, request reports | `V20` | **XL** |
 | **M17** | Solver intelligence | alternatives by multi-start, relaxation-based suggestions (SOLVER.md §8 Layer 3), conflicting-pair identification, scale | — | **L** |
@@ -1375,6 +1375,41 @@ collects three preference inputs — `DISCOURAGED` availability, `teacher.max_pe
 and `max_periods_per_week` — and discards all three, because no soft constraint type exists
 and nothing optimises. M13 makes a soft level *configurable*; it does not make one *mean*
 anything, and nothing in this repository should say otherwise until M14 lands.
+
+### M14 — six stages, the first done
+
+[M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) is the
+plan and the evidence.
+
+| | Stage | State |
+| --- | --- | --- |
+| 1 | Scoring architecture and differential verification | ✅ **done** |
+| 2 | `periods-per-cycle`, the two teacher ceilings, and the optional-rule plumbing | blocked on **D50** |
+| 3 | `preferred-time` | blocked on **D52** |
+| 4 | LAHC local search and the move set | after Stage 2 or 3 |
+| 5 | The remaining nine distribution and comfort rules | blocked on **D50**, **D51** |
+| 6 | `evara bench`, committed baselines, the score breakdown by family | after 2–5 |
+
+**D39 is resolved and it binds this sequence: M14 is not complete until Stage 4 ships.**
+Intermediate stages may land in `develop` and must distinguish *scoring* support from
+*optimisation* support — *"a violation of this rule is found, reported and scored; nothing yet
+moves a lesson to avoid one"* — and no intermediate installer is regenerated or distributed.
+
+**Three things Stage 1 established that change the plan above.**
+
+- **The count is thirteen, not eleven.** The catalogue wins over this table's summary;
+  `CONSTRAINTS.md` §5.4 reconciles the three sources and names the three disagreements it
+  resolved.
+- **D40's recommended phrasing was wrong.** *"This occurrence is the n-th beyond the cap"*
+  satisfies every assertion the differential gate makes and produces a **silently wrong
+  score** — demonstrated in exact figures, not argued. Representability turns out to be
+  decidable, and **nine of the thirteen rules have no correct arity-≤2 formulation at all**.
+  [adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md); **D50** is the
+  proposed remedy and it gates Stage 2.
+- **Two of the nine existing rules had been passing the gate vacuously since M6.**
+  `duration-contiguous` and `no-teaching-in-period` never produced a violation in it, so every
+  property held for them trivially. Fixed, and a coverage property now refuses the next one.
+  R14. No production defect was found; the evidence was missing, which is what the gate is for.
 
 **Three departures from the obvious sequence, each with a reason:**
 

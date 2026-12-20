@@ -261,15 +261,28 @@ and is the gate on any new constraint.
 >   failure `CLAUDE.md` §2 exists to prevent — or a public API wide enough to make that copy easy
 >   for somebody else to write later.
 > - **There is no hand-written delta**, which is what makes the warning above not apply to it.
->   Every violation the eight rules produce names at most two occurrences, so
->   `score(after) − score(before) = involving(after, a) − involving(before, a)` is an identity;
->   the scorer applies a tentative placement, asks each rule what it now finds about that
->   occurrence, and puts the previous state back. `evaluate_involving` is a sixth trait member and
->   shares its body with each rule's full sweep, so no predicate is stated twice.
+>   `score(after) − score(before) = involving(after, a) − involving(before, a)` is an identity
+>   for the nine; the scorer applies a tentative placement, asks each rule what it now finds
+>   about that occurrence, and puts the previous state back. `evaluate_involving` is a sixth
+>   trait member and shares its body with each rule's full sweep, so no predicate is stated
+>   twice.
+>
+> **What makes the identity exact is non-interference, not arity.** This passage used to say
+> *"every violation names at most two occurrences, so …"*, and that step is invalid —
+> [ADR 0070](adr/0070-the-incremental-identity-requires-non-interference.md). The identity holds
+> iff moving an occurrence changes the penalty of no violation that does not name it, and what
+> implies that is **locality of determination**: a violation is a function of the placements of
+> the occurrences it names. A rule can name one occurrence and be determined by twenty — every
+> counting rule is — and `dependency.rs` runs one that satisfies every existing assertion and
+> scores wrongly. The two-occurrence assertion is unchanged; it is necessary, not sufficient.
 >
 > The property test is `evara-constraints`' `differential` module: the narrowed query against the
 > full sweep per rule and per fixture, a mutated occupancy against a rebuilt one, and the running
 > score against the reference score **after every single operation** of seeded random sequences.
+> Since **M14 Stage 1** it also asserts that every registered rule is **exercised** — two were
+> not, and had been passing vacuously since M6 — and covers swaps, undo, long repeated sequences
+> and the probe's violation identities. `dependency.rs` is the companion module that takes the
+> precondition apart, with two negative controls proving a deliberately wrong delta is caught.
 
 ---
 
@@ -305,7 +318,16 @@ pin and tries nothing else, and `activity-fixed` is the registered rule judging 
 so a pin honoured here and a pin checked there cannot disagree. A pin the arrangement makes
 impossible is **reported**, through the same `probe`, rather than forced.
 
-**Phase B — Local search.** **Not built.**
+**Phase B — Local search.** **Not built. Specified for M14 Stage 4**, and
+[M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §10 is the
+implementation contract: the construction's result as the starting point, deterministic move
+enumeration from the existing seeded `Rng`, count-only limits (`max_moves`,
+`max_unimproved_moves`), the caller's `Cancel` and no clock, pinned occurrences never a move's
+subject, a move whose `PlacementVerdict::allowed` is false never committed, **best tracked
+separately from current** because LAHC accepts a worsening move by design, and the returned best
+**never worse than the construction it started from** under the existing `Ord`. `LineMove` is
+excluded — `line` is M15.
+
 `SCHEDULING-ARCHITECTURE-DECISIONS.md` §6 keeps local search out of the MVP, so M6 constructs and
 does not improve. Late Acceptance Hill Climbing. Chosen over simulated
 annealing because it has effectively one parameter (the late-acceptance list length)
@@ -329,9 +351,9 @@ Moves that break a *structural* invariant (a pinned activity, a non-candidate ro
 hard unavailability) are never generated — filtering is cheaper than scoring and
 rejecting.
 
-**Phase C — Polish.** **Not built, and could not be:** no soft constraint is implemented, so
-there is nothing to polish against. Soft-only hill climb with hard constraints frozen, so the
-final run cannot trade feasibility for preference.
+**Phase C — Polish.** **Not built, and could not be** before M14: no soft constraint is
+implemented, so there is nothing to polish against. Soft-only hill climb with hard constraints
+frozen, so the final run cannot trade feasibility for preference. **M14 Stage 4**, with Phase B.
 
 ### Termination and determinism
 
