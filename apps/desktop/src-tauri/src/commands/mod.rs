@@ -80,7 +80,16 @@ pub struct AppInfo {
     pub version: &'static str,
     /// Whether this is a debug build.
     pub debug: bool,
-    /// Roadmap phase the codebase has reached.
+    /// The roadmap milestone the codebase has reached.
+    ///
+    /// **Informational only.** Nothing branches on it, nothing stores it and no user data
+    /// records it — the one value that reaches a project file is
+    /// [`AppInfo::version`](AppInfo), from `Cargo.toml`. It is a label for an About window,
+    /// and correcting it is a correction of a sentence rather than a change to a contract.
+    ///
+    /// Numbered by **milestone** rather than by the `ROADMAP.md` phase it used to name:
+    /// the roadmap's phases end at 11 and the sequence after Milestone 1 is M13 onwards, so a
+    /// phase number has nothing left to say.
     pub phase: &'static str,
 }
 
@@ -94,9 +103,15 @@ pub fn app_info() -> Result<AppInfo, String> {
     Ok(AppInfo {
         version: env!("CARGO_PKG_VERSION"),
         debug: cfg!(debug_assertions),
-        // Changed in M10 Stage 5, which is the stage a user can reach the phase's work
-        // from: Stages 1-4 were a library, a CLI and eleven commands with no screen.
-        phase: "9 — portable campus transfer",
+        // M13 is the last milestone a user can reach new work from. M11's output and M12's
+        // packaging landed after the string last moved and it was not updated for either, so
+        // it has been naming Phase 9 since M10 Stage 5 while three milestones went past.
+        //
+        // M14 is in progress and deliberately not named: its Stage 1 adds a verification gate
+        // and a proposal, and no soft constraint is evaluated or optimised yet. Saying "14 —
+        // soft constraints" would be the claim `ROADMAP.md` ends its M13 note by forbidding —
+        // *"nothing in this repository should say otherwise until M14 lands"*.
+        phase: "13 — constraint configuration",
     })
 }
 
@@ -109,6 +124,19 @@ mod tests {
         let info = app_info().expect("app_info is infallible");
         assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(info.debug, cfg!(debug_assertions));
+    }
+
+    #[test]
+    fn app_info_names_the_milestone_the_codebase_has_reached() {
+        // Asserted exactly, because the previous value went stale through three milestones
+        // with nothing to notice. A test that only checked the field was non-empty would have
+        // passed the whole time.
+        let info = app_info().expect("app_info is infallible");
+        assert_eq!(info.phase, "13 — constraint configuration");
+        assert!(
+            !info.phase.contains("portable campus transfer"),
+            "M10's label is three milestones out of date"
+        );
     }
 
     #[test]

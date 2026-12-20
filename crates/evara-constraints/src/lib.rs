@@ -88,6 +88,9 @@ pub use registry::{Registry, evaluator_for};
 
 mod evaluation;
 
+/// What the incremental identity requires beyond arity, and which M14 shapes can meet it.
+#[cfg(test)]
+mod dependency;
 #[cfg(test)]
 mod differential;
 /// What a candidate panel costs at the realistic upper end — R5's editing half.

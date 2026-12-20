@@ -13,6 +13,15 @@ version: string,
  */
 debug: boolean, 
 /**
- * Roadmap phase the codebase has reached.
+ * The roadmap milestone the codebase has reached.
+ *
+ * **Informational only.** Nothing branches on it, nothing stores it and no user data
+ * records it — the one value that reaches a project file is
+ * [`AppInfo::version`](AppInfo), from `Cargo.toml`. It is a label for an About window,
+ * and correcting it is a correction of a sentence rather than a change to a contract.
+ *
+ * Numbered by **milestone** rather than by the `ROADMAP.md` phase it used to name:
+ * the roadmap's phases end at 11 and the sequence after Milestone 1 is M13 onwards, so a
+ * phase number has nothing left to say.
  */
 phase: string, };

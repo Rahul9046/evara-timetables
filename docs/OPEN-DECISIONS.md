@@ -18,6 +18,19 @@ Resolved items move into [adr/](adr/).
 > **proposed and unapproved** roadmap, so none of them blocks anything currently authorised.
 > Four need an ADR before the code they govern.
 >
+> **M14 Stage 1 moved two of them and raised three more.** **D39 is resolved** — scoring and
+> optimisation ship together. **D40 is partly resolved**: its question asks for the wrong
+> property, its recommended phrasing is shown to produce a silently wrong score, and
+> representability turns out to be decidable — four of M14's thirteen rules pass and nine
+> cannot, in any phrasing.
+> [adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md) is the record.
+> **D50, D51 and D52** are below in their own section; the first gates M14 Stage 2 and needs an
+> ADR before the trait it changes is changed.
+>
+> **Two new risks, R13 and R14.** The second is already fixed and is recorded for what it says
+> about the gate: two of the nine implemented rules had been passing every differential
+> property **vacuously** since M6, and nothing said so.
+>
 > **One existing risk now has a number.** R3 below says *"constraint count is the real
 > scope"* and asks for a measurement. The measurement is **nine implemented of about
 > fifty-four catalogued**, and eleven of the fourteen capability families the market
@@ -966,12 +979,31 @@ Four of them must be recorded as **ADRs before** the migration or the code they 
 each rejects a reasonable alternative: **D43** before `V19`, **D42** before M16's solver,
 **D45** before `V21`, **D46** before any vendor adapter.
 
-### D39 — Does a soft constraint ever ship without the optimiser that reads it? ⏸ OPEN
+### D39 — Does a soft constraint ever ship without the optimiser that reads it? ✅ RESOLVED 2026-12-20
 
-**Gates M14, and therefore the whole proposed sequence.**
+**Resolved in M14 Stage 1. The answer is no: a soft constraint evaluator and the optimiser that
+reads its score ship in the same milestone, and M14 is not complete until both exist.** The same
+rule as R1 below, *"neither half may land without the other"*.
 
-**Recommendation: no — the same shipping rule as R1 below**, *"neither half may land without
-the other"*.
+What it binds, and the intermediate states it permits, is
+[M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §2.2 in
+full. The four clauses worth repeating here:
+
+- intermediate stages **may** land in `develop` — Stages 2, 3 and 5 each add evaluators before
+  Stage 4's search exists — but **M14 may not be described as complete** until Stage 4 has;
+- intermediate documentation **distinguishes scoring support from optimisation support**, in
+  these words: *"a violation of this rule is found, reported and scored; nothing yet moves a
+  lesson to avoid one"*;
+- **nothing claims a preference is optimised because its violation is scored**, which is the
+  sentence `ROADMAP.md` already carries for M13;
+- **no intermediate installer is regenerated or distributed**, and every safety rule in
+  `CLAUDE.md` §3 holds at every intermediate commit.
+
+The three inputs below were re-verified against the code at `471c0ca` and all three still hold;
+two of them are already compiled into `Problem` and read by nothing, which is the sharpest form
+of the defect.
+
+**The original argument, kept because it is the reason:**
 
 This is not a hypothetical. Three kinds of input are already **collected by the interface,
 written to the database, compiled into the solver's `Problem`, and then read by nothing**:
@@ -996,9 +1028,47 @@ thing that *reads* it ships in the same milestone.
 delivery grounds (ship the rules, let a later milestone optimise) and is exactly how the
 current defect arose.
 
-### D40 — How is a counting soft rule formulated so no violation names more than two occurrences? ⏸ OPEN
+### D40 — How is a counting soft rule formulated so no violation names more than two occurrences? ◐ PARTLY RESOLVED 2026-12-20
 
-**Gates M14's first task. The highest technical risk in the proposed sequence.**
+> **Answered in M14 Stage 1 for four of M14's thirteen rules, and shown to have no answer for
+> the other nine.** [adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md)
+> is the record and
+> [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §3 is the
+> evidence. Three findings, in the order they matter:
+>
+> **1. The question below asks for the wrong property.** The incremental identity does not need
+> a violation to *name* at most two occurrences; it needs moving an occurrence to change no
+> violation that does not name it — **non-interference**, implied by a violation being
+> *determined* by the occurrences it names. Arity is necessary and **not sufficient**, and the
+> gap between the two is exactly where a counting rule lives. The two-occurrence assertion is
+> untouched; it is now documented as the weaker of two obligations rather than as the whole
+> contract.
+>
+> **2. The recommended phrasing is wrong, and that is demonstrated rather than argued.**
+> *"This occurrence is the n-th beyond the cap"* has arity 1, a complete narrowed query and one
+> shared body — and produces a **silently wrong score**. Three lessons on a day, a cap of two:
+> the one violation names the third occurrence, withdrawing the **first** removes it, and the
+> identity applies a delta of zero because no violation named the occurrence that moved.
+> `dependency.rs`'s `a_cap_rule_phrased_as_the_nth_beyond_the_limit_breaks_the_identity` asserts
+> every figure in that paragraph.
+>
+> **3. Representability is decidable.** Over an aggregation cell, an arity-≤2 formulation
+> satisfying (D) is exactly a multilinear polynomial of degree ≤ 2, and that expansion is
+> unique — so a penalty of higher degree has **no** such formulation, not merely none yet found.
+> `w·k` and `w·C(k,2)` pass; `w·max(0, k − m)` (every ceiling), `w·|k − t|` and `w·[k > 0]` do
+> not. **Four of thirteen M14 rules pass; nine do not.**
+>
+> **What remains open is therefore not this question but what to do about the nine**, which
+> needs a change to `ConstraintEvaluator` and so an approval: **D50** below.
+>
+> **The gate was extended first, as this decision demanded** — two new properties in
+> `differential.rs`, a new `dependency.rs` with seven synthetic rules and two negative controls.
+> It found a live gap on its first run: `duration-contiguous` and `no-teaching-in-period` had
+> been passing every differential property **vacuously** since M6, because the gate's
+> arrangement generator only ever produced legal runs. Fixed, and prevented from recurring by
+> the coverage property.
+
+**The original question, kept because D50 is its remainder:**
 
 `crates/evara-constraints/src/differential.rs` is the gate that keeps incremental scoring
 honest, and one of its assertions is a **precondition of the whole design**: every violation
@@ -1156,6 +1226,81 @@ provenance that tells them apart.
 
 ---
 
+## Decisions raised by M14 Stage 1
+
+Three, all **open**, raised by
+[M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md). The first
+gates Stage 2 and needs an ADR before the trait it changes is changed; the other two are
+product decisions about what a rule *means*, which this repository does not invent.
+
+### D50 — May `ConstraintEvaluator` gain a dependency footprint and a cell driver? ⏸ OPEN
+
+**Gates M14 Stage 2, and so Stages 5 and 6. The remainder of D40.**
+
+Nine of M14's thirteen rules cannot be expressed as violations determined by the occurrences
+they name ([adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md) §4), so
+the incremental identity does not hold for them in any phrasing.
+
+**Recommendation: a declared dependency footprint and cell recomputation** — the smallest change
+that makes a counting rule correct, and a *generalisation* of the existing identity rather than
+a replacement. An evaluator that cannot satisfy locality declares the **cells** its contribution
+partitions into — a (teacher, day), a (teacher, cycle), a (group, subject, day) — and offers an
+`evaluate_cell` driver sharing one body with its full sweep. The scorer recomputes the cells a
+move touches, which is the same neighbourhood `probe` already walks:
+
+```text
+F = footprint(before, a) ∪ footprint(after, a)
+Δ = [involving(after, a) − involving(before, a)]                  over the local rules
+  + Σ over c in F  [contribution(after, c) − contribution(before, c)]
+```
+
+Two new gate properties come with it, both brute-forceable over the fixtures: the union of
+`evaluate_cell` over every cell equals `evaluate`, and the footprint contains **every** cell
+whose contribution changed.
+
+**What would settle it:** an explicit answer, because it changes a trait three crates depend on
+and because the alternative is defensible. **The alternative, if it is refused:**
+`IncrementalScorer` falls back to recomputing the reference score whenever a non-local rule is
+configured — correct, `O(occurrences)` per probe instead of `O(neighbourhood)`, and honest about
+being slow. The proposal's §4.3 lists the four alternatives that were rejected and why.
+
+**Needs an ADR before the trait changes.**
+
+### D51 — Is `spread-across-days` a penalty per same-day pair, or the excess beyond one a day? ⏸ OPEN
+
+**Gates M14 Stage 5.**
+
+**Recommendation: per same-day pair, `w · C(k, 2)`.**
+
+Three reasons and they agree. It is **representable today** — degree exactly 2, so it needs
+neither D50 nor a fallback. Its finding **names the two lessons a user would move**, which is
+what an explanation is for; an excess phrasing names one lesson and blames it for the others.
+And the two readings only disagree at three occurrences of one section on one day, which is
+already a timetable nobody wants.
+
+Against it: the excess reading `w · max(0, k − 1)` is the more natural English, and it says
+three on a day is twice as bad as two where the pair reading says three times. A school that
+wanted the first could not express it under the recommendation.
+
+### D52 — Does an unpreferred slot cost anything by default? ⏸ OPEN
+
+**Gates M14 Stage 3.**
+
+`CONSTRAINTS.md` describes `preferred-time` as *"reward/penalise"*, and **there is no reward
+available**: penalties are negative-going and `Score::PERFECT` is the top of the order, so a
+positive term would make a timetable score better than perfect and break the comparison every
+search depends on. Scoring only `DISCOURAGED` leaves `PREFERRED` inert, which is D39's complaint
+one level down.
+
+**Recommendation: two parameters, `discouragedWeight` defaulting to `1` and `unpreferredWeight`
+defaulting to `0`.** The second charges an occupied period that is *not* preferred, and **only
+for an entity that has stated at least one `PREFERRED` slot** — a teacher who marked their
+mornings has, by saying so, said afternoons are worse, while a school that entered no
+preferences scores zero. A default of `1` would change every existing project's generated
+timetable the day M14 shipped, which is a product decision and not an implementation one.
+
+---
+
 ## Technical risks
 
 ### R1 — Incremental scoring correctness (highest)
@@ -1188,12 +1333,22 @@ occurrence, and putting the previous state back. The rules answer against a real
 
 **What remains open**, and it is smaller than the original risk:
 
-- The identity depends on the two-occurrence property. A future constraint type whose violation
-  named three occurrences would break it **silently**. A test asserts the property over the whole
-  catalogue, so the breakage is a red test rather than a wrong timetable — but the assumption is
-  now load-bearing and is named here so it is not rediscovered.
+- ~~The identity depends on the two-occurrence property.~~ **Corrected in M14 Stage 1, and the
+  correction raises this risk rather than lowering it.** The identity depends on
+  **non-interference** — moving an occurrence must change no violation that does not name it —
+  which is implied by a violation being *determined* by the occurrences it names. Arity is
+  necessary and **not sufficient**, so a rule can pass the whole-catalogue assertion and still
+  produce a silently wrong score; `dependency.rs` demonstrates one in exact figures.
+  [adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md). The assertion is
+  unchanged and still runs; what changed is what it is understood to establish.
 - `evaluate_involving` is a sixth artefact every new constraint type owes, and a rule that
   narrowed too far would under-report. The union property test is what catches it, per rule.
+- **A property can hold vacuously.** R14 below: two of the nine rules had satisfied every
+  assertion in this gate without ever producing a violation in it. A coverage property now
+  refuses that, and a negative-control mutation test proves a deliberately wrong delta is
+  caught.
+- **Nine of M14's thirteen rules cannot satisfy the identity in any phrasing** — D50. Until it
+  is answered, this risk is the reason Stage 2 has not begun.
 
 ### R2 — Solver quality is open-ended work — *measured in M6, baselines still owed*
 
@@ -1213,6 +1368,14 @@ no opinion about whether a legal timetable is a good one.
 recorded in prose, which makes them checkable by a reader and not by CI. Until the baselines exist,
 a quality regression is argued about rather than measured — which is exactly what this risk
 predicts.
+
+**M14 Stage 1 measured the whole catalogue, and the measurement is not yet a baseline.**
+[M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §12 records
+placed, unplaced, score, termination and the four deterministic counters for all twenty-four
+fixtures at seed 42, with determinism evidence. Two things it shows: every fixture with usable
+inputs reaches `0, 0, 0` complete, and **the soft column is zero everywhere because no soft rule
+exists** — nothing in that table says anything about quality. `evara bench` and the committed
+baselines are M14 Stage 6, and R2 is discharged there and not before.
 
 ### R3 — Constraint count is the real scope
 
@@ -1542,3 +1705,60 @@ cannot be made authoritative without a daemon — which ADR 0001 forbids.
 **Residual.** Two installations writing one project file concurrently is already outside what
 single-file SQLite supports (R8's territory), and this risk is a narrower instance of it: the
 transfer path makes the collision *silent* on one platform rather than creating it.
+
+### R13 — A constraint weight near the integer ceiling wraps silently
+
+Raised by M14 Stage 1.
+
+`constraint_instance.weight` is `INTEGER NOT NULL DEFAULT 1 CHECK (weight >= 0)` (`V16:94`)
+with **no upper bound**. The repository refuses a negative weight
+(`repo/constraints.rs:728`) and M13's screen refuses one before the backend sees it; neither
+refuses a large one. An evaluator writes `penalty: -constraint.weight` and `Score::plus` is a
+plain `+`, so two violations of one rule at a weight above `i64::MAX / 2` overflow: a **panic**
+in a debug build, and in release a **silent wrap** that would rank a broken timetable above a
+clean one — the hard field going positive is the worst available outcome, because
+`is_feasible()` reads `hard == 0` and `Ord` reads the sign.
+
+**Reachability.** A school would have to type a nineteen-digit weight. Nothing derives a
+weight, no import writes one, and the shipped default is `1`. It is a latent arithmetic hazard
+rather than a live defect, which is why it is a risk and not a bug report.
+
+**Why it is not fixed here.** M14 Stage 1 changes no production scoring semantics, and both
+candidate fixes are one: a bound in the repository's `validate`, beside the negative check,
+where every other value-level rule already lives.
+`a_weight_near_the_integer_ceiling_is_a_known_limit_rather_than_a_silent_wrap` records the
+boundary without tripping over it.
+
+**Recommended fix: M14 Stage 6.** A documented upper bound on `weight` — a figure that cannot
+overflow when multiplied by the largest plausible violation count — refused by the repository
+and explained by the screen. Not a saturating `Score::plus`: saturation would silently
+compress two very different timetables into the same figure, which is the same class of lie
+one level quieter.
+
+### R14 — Two rules were passing the differential gate vacuously — **fixed in M14 Stage 1**
+
+`differential.rs`'s three properties are each of the form *"the violations the fixtures produce
+satisfy …"*. A rule that produces **no** violation therefore satisfies all three trivially, and
+nothing in the file said which rules were in that position.
+
+Two were. The gate's arrangement generator drew its slots from `runs_on`, so every placement it
+made began a legal run of teaching periods — which means `duration-contiguous` and
+`no-teaching-in-period` **could not fire**, and their incremental behaviour had been unverified
+since M6. Five milestones, two of nine rules, and a green gate throughout.
+
+**No production defect was found.** Both rules have unit tests in `tests.rs`, both are correct,
+and the reference and incremental scorers do agree about them. What was missing was the
+evidence, and the gate exists to be the evidence.
+
+**Fixed, two ways.** A second generator, `reckless`, places each occurrence at an arbitrary
+timeslot of the problem — teaching or not, adjacent to nothing — producing the short, broken
+and in-break spans `Occupancy`'s permissive resolver is documented to record and that a manual
+editor can ask for. Properties 1 and 4 run over both arrangement shapes and one step in four of
+property 3's sequences is drawn the same way. And a new **property 4** asserts that every
+registered type produces a violation somewhere in the gate, or is on a named exemption list
+with a reason — so the next rule that cannot fire is a red build rather than a silence. The
+exemption list is empty and is intended to stay so.
+
+**What remains.** The class of defect is *a property that holds vacuously*, and property 4
+closes it for constraint types only. Nothing yet asserts the equivalent for a fixture that has
+stopped exercising the feature it was written for.

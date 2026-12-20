@@ -52,7 +52,8 @@ evaluators also name.
 | `pinning.rs` | `activity-fixed` — M9A |
 | `evaluation.rs` | `evaluate`, `evaluate_placement`, `EvaluationReport` |
 | `incremental.rs` | `IncrementalScorer`, `PlacementVerdict` — M6 |
-| `differential.rs` | the gate: the incremental scorer against the reference one — M6 |
+| `differential.rs` | the gate: the incremental scorer against the reference one — M6, five properties since M14 Stage 1 |
+| `dependency.rs` | what the identity requires beyond arity, and which M14 shapes can meet it — M14 Stage 1 |
 
 ---
 
@@ -296,6 +297,14 @@ A rule that narrowed too far fails it by omission, and one that narrowed wrongly
 producing a violation `evaluate` does not. There is no third outcome, which is what makes it a
 gate rather than a smoke check.
 
+**And a rule that produces no violation at all passes it, which is not an outcome at all.**
+Every property in `differential.rs` is of the form *"the violations the fixtures produce
+satisfy …"*. M14 Stage 1 added a coverage property because two of the nine —
+`duration-contiguous` and `no-teaching-in-period` — had been satisfying all of them **vacuously
+since M6**: the gate's arrangement generator drew its slots from `runs_on`, so every placement
+it made began a legal run and neither rule could fire. A second generator that ignores the bell
+schedule fixes it, and the coverage property is what stops the next one recurring. R14.
+
 ## 4b. `IncrementalScorer`: a running score a search can afford
 
 `SOLVER.md` §4's second scorer, and [ADR 0041](adr/0041-the-incremental-scorer-lives-with-the-evaluators.md)
@@ -308,14 +317,29 @@ most important rule, broken where a solver usually breaks it — or a public API
 that copy easy later. `evara-solver` decides what to try and when to stop; deciding whether a
 placement is legal was never its job.
 
-**There is no hand-written delta.** Every violation the nine rules produce names at most two
-occurrences, so a violation that does not name `a` cannot change when `a` moves, and
+**There is no hand-written delta.** The identity
 
 ```text
 score(after) − score(before) = involving(after, a) − involving(before, a)
 ```
 
-is an identity rather than an approximation. `probe` applies a tentative placement, asks each rule
+is exact for the nine, rather than an approximation.
+
+> **What makes it exact is *not* the two-occurrence property.** This paragraph used to read
+> *"every violation names at most two occurrences, **so** a violation that does not name `a`
+> cannot change when `a` moves"*, and that inference is invalid —
+> [ADR 0070](adr/0070-the-incremental-identity-requires-non-interference.md), which corrects
+> four records including this one.
+>
+> The identity holds **iff** moving `a` changes the penalty of no violation that does not name
+> `a` (*non-interference*), and what implies that is **locality of determination**: a
+> violation's existence and penalty is a function of the placements of the occurrences it
+> **names**, and of nothing else that can move. All nine satisfy it. Arity is a separate,
+> weaker obligation — a rule can name one occurrence and be determined by twenty, which is the
+> shape of every counting rule, and `crates/evara-constraints/src/dependency.rs` runs one that
+> passes every existing assertion and produces a silently wrong score.
+>
+> The two-occurrence assertion is unchanged and still runs. It is necessary, not sufficient. `probe` applies a tentative placement, asks each rule
 what it now finds about that occurrence, and puts the previous state back — so a probe cannot
 disagree with the commit that follows it, and the per-rule arithmetic `SOLVER.md` §4 calls *"the
 single most bug-prone part of any solver"* does not exist.
@@ -461,7 +485,7 @@ apart would undo §2's distinction at the last step.
 | --- | --- |
 | ~~`activity-fixed`~~ | ✅ **Done in M9A** — §3, and [ADR 0045](adr/0045-a-lock-is-a-property-of-a-placement.md). The lock is `timetable_entry.is_locked`, not `activity.is_locked` |
 | `room-capacity` | ADR 0034 — with `class_section.expected_attendance` |
-| every soft type (`preferred-time`, `spread-across-days`, `teacher-min-gaps`, …) | After the MVP. Nothing in the engine optimises, and `ConstraintLevel::Soft` exists only because a level is stored per instance |
+| every soft type (`preferred-time`, `spread-across-days`, `teacher-min-gaps`, …) | **M14**, and the inventory is thirteen rather than the roadmap's approximate eleven — [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §5. Nothing in the engine optimises yet, and `ConstraintLevel::Soft` is still only selectable. **Four of the thirteen can be written against the engine as it stands; nine cannot** — ADR 0070 and **D50** |
 | `resource-clash`, `same-period`, the workload ceilings | CONSTRAINTS.md §3's `M1` set beyond the first nine |
 | ~~`IncrementalScorer` and the property test between the two scorers~~ | ✅ **Done in M6** — §4b, and [ADR 0041](adr/0041-the-incremental-scorer-lives-with-the-evaluators.md) |
 | ~~a configuration screen~~ | ✅ **Done in M13** — the Constraints area, nine commands, parameter forms generated from the schemas above. [CONSTRAINTS.md](CONSTRAINTS.md) §5 and [ADR 0069](adr/0069-the-configuration-surface-reads-the-registry.md) |

@@ -14,7 +14,14 @@
 //! finished and be wrong. So the assertions here are the reason the fast path may be used at
 //! all, and a failure in this module is never to be worked around by changing what it expects.
 //!
-//! # Three properties, in increasing strength
+//! # Five properties, in increasing strength
+//!
+//! Three since M6; the fourth and fifth were added in **M14 Stage 1**, before the first new
+//! rule, because a gate that silently stopped covering the rules it was built for is the worst
+//! outcome available (`POST-M12-FUNCTIONAL-GAP-ANALYSIS.md` §8.2). What the existing three do
+//! **not** establish is the precondition they rest on —
+//! [`dependency`](crate::dependency) is where that is taken apart, and it is the file to read
+//! before writing a counting rule.
 //!
 //! **1. Each rule's narrowed query is complete** —
 //! [`union_of_involving_is_the_full_evaluation`]. For every fixture and every configured rule,
@@ -34,6 +41,20 @@
 //! step. This is `SOLVER.md`'s *"applies thousands of random moves to random synthetic problems
 //! and asserts `IncrementalScorer == ReferenceScorer` after every single one"*.
 //!
+//! **4. Every registered rule is exercised** —
+//! [`every_registered_rule_is_exercised_by_this_gate`]. Properties 1 to 3 are all of the form
+//! *"the violations the fixtures produce satisfy …"*, so a rule that produces **none** passes
+//! every one of them vacuously. A type registered without a fixture that breaks it would
+//! therefore be silently unverified, and nothing above would have said so.
+//!
+//! **5. Composite moves and undo** —
+//! [`a_swap_leaves_the_running_score_equal_to_the_reference`],
+//! [`undoing_a_move_restores_the_score_and_the_violations_exactly`],
+//! [`a_long_repeated_sequence_does_not_drift`] and
+//! [`a_probe_agrees_with_the_reference_about_the_violations_and_not_only_the_score`]. M14's
+//! local search moves, swaps, scores and undoes thousands of times; a swap is two withdrawals
+//! and two placements, and the state between them is one no single-move property visits.
+//!
 //! # Seeded, never random
 //!
 //! The sequences come from [`Rng`], the same SplitMix64 the fixtures and the solver use, so a
@@ -42,8 +63,8 @@
 
 use evara_core::scheduling::fixtures::{all_fixtures, fixture};
 use evara_core::scheduling::{
-    ActivityIx, Assignment, CompiledConstraint, ConstraintType, Placement, Problem, Rng, RoomIx,
-    Score, TimeslotIx, Violation, ViolationKey, ViolationSink, runs_on,
+    ActivityIx, Assignment, CompiledConstraint, ConstraintLevel, ConstraintType, Placement,
+    Problem, Rng, RoomIx, Score, TimeslotIx, Violation, ViolationKey, ViolationSink, runs_on,
 };
 
 use crate::occupancy::Occupancy;
@@ -133,6 +154,56 @@ fn some_placement(problem: &Problem, activity: ActivityIx, rng: &mut Rng) -> Opt
     })
 }
 
+/// An arrangement that ignores the bell schedule entirely.
+///
+/// # Why [`crowded`] is not enough, and how this file found that out
+///
+/// [`some_placement`] draws its slot from [`runs_on`], so every placement it makes starts a
+/// legal run of teaching periods. That is realistic — it is where a solver's candidates come
+/// from — and it means `duration-contiguous` and `no-teaching-in-period` can **never fire** in
+/// an arrangement built from it. Until M14 Stage 1 added
+/// [`every_registered_rule_is_exercised_by_this_gate`] nothing said so, and the incremental
+/// identity for those two rules was being asserted over arrangements that broke neither:
+/// two of the nine were passing every property in this file vacuously.
+///
+/// So this generator picks **any** timeslot of the problem, teaching or not, ordinal-adjacent
+/// to nothing. The spans it produces are short, broken, in breaks and across schedules — every
+/// shape [`Occupancy`]'s permissive resolver is documented to record rather than refuse, and
+/// exactly the shapes a manual editor can ask for.
+fn reckless(problem: &Problem, seed: u64) -> Assignment {
+    let mut rng = Rng::new(seed);
+    let mut assignment = Assignment::empty(problem.activities.len());
+    let slots: Vec<usize> = (0..problem.timeslots.len()).collect();
+
+    for activity in problem.activity_indices() {
+        let Some(at) = rng.pick(&slots) else { continue };
+        let timeslot = TimeslotIx::new(u32::try_from(*at).unwrap_or(0));
+        let room = problem
+            .sections
+            .get(
+                problem
+                    .activities
+                    .get(activity.get())
+                    .map_or(usize::MAX, |fact| fact.section.get()),
+            )
+            .filter(|section| !section.room_candidates.is_empty() && !rng.chance(1, 4))
+            .and_then(|section| rng.pick(&section.room_candidates).copied());
+        assignment.place(activity, Placement { timeslot, room });
+    }
+    assignment
+}
+
+/// The arrangements every whole-catalogue property is asserted over.
+///
+/// Both generators, because neither reaches what the other does: [`crowded`] produces the
+/// clashes a solver meets and [`reckless`] produces the broken runs an editor can ask for.
+fn arrangements(problem: &Problem, seed: u64) -> [(&'static str, Assignment); 2] {
+    [
+        ("crowded", crowded(problem, seed)),
+        ("reckless", reckless(problem, seed)),
+    ]
+}
+
 // =======================================================================================
 // Property 1 — each rule's narrowed query is complete
 // =======================================================================================
@@ -145,30 +216,32 @@ fn union_of_involving_is_the_full_evaluation() {
     let rules = rules();
     for found in all_fixtures(2026) {
         for (n, problem) in found.problems.iter().enumerate() {
-            let assignment = crowded(problem, 11);
-            let occupancy = Occupancy::of(problem, &assignment);
-            assert!(
-                occupancy.invalid_references().is_empty(),
-                "{} problem {n}: the generated arrangement must be readable",
-                found.name
-            );
-
-            for constraint in &rules {
-                let swept = keys(&swept_one(problem, &occupancy, constraint));
-
-                let mut narrowed = Vec::new();
-                for activity in problem.activity_indices() {
-                    narrowed.extend(involving_one(problem, &occupancy, constraint, activity));
-                }
-                let narrowed = keys(&narrowed);
-
-                assert_eq!(
-                    narrowed,
-                    swept,
-                    "{} problem {n}, rule {}: the narrowed query and the sweep disagree",
-                    found.name,
-                    constraint.constraint_type.key()
+            for (shape, assignment) in arrangements(problem, 11) {
+                let occupancy = Occupancy::of(problem, &assignment);
+                assert!(
+                    occupancy.invalid_references().is_empty(),
+                    "{} problem {n} ({shape}): the generated arrangement must be readable",
+                    found.name
                 );
+
+                for constraint in &rules {
+                    let swept = keys(&swept_one(problem, &occupancy, constraint));
+
+                    let mut narrowed = Vec::new();
+                    for activity in problem.activity_indices() {
+                        narrowed.extend(involving_one(problem, &occupancy, constraint, activity));
+                    }
+                    let narrowed = keys(&narrowed);
+
+                    assert_eq!(
+                        narrowed,
+                        swept,
+                        "{} problem {n} ({shape}), rule {}: the narrowed query and the sweep \
+                         disagree",
+                        found.name,
+                        constraint.constraint_type.key()
+                    );
+                }
             }
         }
     }
@@ -353,7 +426,19 @@ fn one_step(
         scorer.withdraw(activity);
         return Some(format!("withdrew {activity:?}"));
     }
-    let placement = some_placement(problem, activity, rng)?;
+    // One step in four ignores the bell schedule, for the reason `reckless` exists: a sequence
+    // drawn only from legal runs never asks `duration-contiguous` or `no-teaching-in-period`
+    // anything, so their deltas would be asserted over an arrangement neither can be broken in.
+    let placement = if rng.chance(1, 4) {
+        let slots: Vec<usize> = (0..problem.timeslots.len()).collect();
+        let at = *rng.pick(&slots)?;
+        Placement {
+            timeslot: TimeslotIx::new(u32::try_from(at).unwrap_or(0)),
+            room: None,
+        }
+    } else {
+        some_placement(problem, activity, rng)?
+    };
     if rng.chance(1, 4) {
         scorer.probe(activity, placement);
         return Some(format!("probed {activity:?} at {placement:?}"));
@@ -750,4 +835,294 @@ fn probing_a_move_of_a_locked_occurrence_is_refused() {
             .any(|v| v.constraint_type == ConstraintType::ActivityFixed),
         "and the refusal is the pin rule's"
     );
+}
+
+// =======================================================================================
+// Property 4 — coverage: a registered rule cannot escape this gate
+// =======================================================================================
+
+/// Every type the gate's own arrangements actually produce a violation of.
+///
+/// `pinned` decides whether the pinned variant is included, which is the only way
+/// `activity-fixed` ever fires.
+fn exercised(pinned: bool) -> Vec<ConstraintType> {
+    let rules = rules();
+    let mut seen: Vec<ConstraintType> = Vec::new();
+
+    for found in all_fixtures(2026) {
+        for problem in &found.problems {
+            for seed in [5_u64, 11, 13] {
+                for (_, assignment) in arrangements(problem, seed) {
+                    let mut problems = vec![problem.clone()];
+                    if pinned && let Some(variant) = pinned_variant(problem, &assignment) {
+                        problems.push(variant);
+                    }
+                    for problem in &problems {
+                        for violation in evaluate(problem, &assignment, &rules).violations {
+                            if !seen.contains(&violation.constraint_type) {
+                                seen.push(violation.constraint_type);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    seen.sort_unstable();
+    seen
+}
+
+/// Types this gate cannot make fire, and why. **Empty, and intended to stay so.**
+const EXEMPT_FROM_COVERAGE: &[(ConstraintType, &str)] = &[];
+
+#[test]
+fn every_registered_rule_is_exercised_by_this_gate() {
+    // **The coverage mechanism.** Everything above is a property over "the violations the
+    // fixtures produce", and a rule that produces none passes all of them vacuously. So a
+    // newly registered type whose fixture nobody wrote would be *silently* unverified — which
+    // `POST-M12-FUNCTIONAL-GAP-ANALYSIS.md` §8.2 names as the worst outcome available to M14,
+    // and which no assertion in this file would have caught before this one.
+    //
+    // A type may be absent only by being on the list above, with a reason. Adding a type to
+    // that list is a visible decision in a reviewed diff; forgetting a fixture is not.
+    let exercised = exercised(true);
+
+    let mut missing = Vec::new();
+    for kind in ConstraintType::all() {
+        if exercised.contains(kind) {
+            continue;
+        }
+        if let Some((_, why)) = EXEMPT_FROM_COVERAGE
+            .iter()
+            .find(|(exempt, _)| exempt == kind)
+        {
+            println!("{} is exempt: {why}", kind.key());
+            continue;
+        }
+        missing.push(kind.key());
+    }
+
+    assert!(
+        missing.is_empty(),
+        "no arrangement in this gate produces a violation of {missing:?}, so every property \
+         above passes vacuously for them. Add a fixture or an arrangement that breaks the \
+         rule, or add it to EXEMPT_FROM_COVERAGE with a reason"
+    );
+}
+
+#[test]
+fn the_pinned_variant_is_what_exercises_activity_fixed() {
+    // The coverage test above is only honest if its `pinned` argument is load-bearing. The
+    // catalogue pins nothing, so `activity-fixed` is reachable through `pinned_variant` alone
+    // — and a future change that dropped that call would leave the rule unverified while the
+    // coverage test still passed.
+    assert!(
+        !exercised(false).contains(&ConstraintType::ActivityFixed),
+        "the catalogue pins nothing, so this rule must be unreachable without the variant"
+    );
+    assert!(
+        exercised(true).contains(&ConstraintType::ActivityFixed),
+        "and reachable with it"
+    );
+}
+
+// =======================================================================================
+// Property 5 — swaps, compound moves and undo
+// =======================================================================================
+
+/// Swaps where two occurrences sit, through the scorer's own operations.
+///
+/// A swap is not a primitive: it is two withdrawals and two placements, and M14's
+/// `SwapTimeslots` will be exactly that. Asserting the identity over the **composition** is
+/// what catches a scorer whose single steps are each right and whose intermediate state is
+/// not — the both-withdrawn moment is a state no single-move test visits.
+fn swap(scorer: &mut IncrementalScorer<'_>, left: ActivityIx, right: ActivityIx) -> bool {
+    let Some((_, was_left)) = scorer.withdraw(left) else {
+        return false;
+    };
+    let Some((_, was_right)) = scorer.withdraw(right) else {
+        scorer.place(left, was_left);
+        return false;
+    };
+    scorer.place(left, was_right);
+    scorer.place(right, was_left);
+    true
+}
+
+#[test]
+fn a_swap_leaves_the_running_score_equal_to_the_reference() {
+    // M14's `SwapTimeslots` and `SwapRooms`, in the only form the scorer will ever see them.
+    // The violation **identities** are compared as well as the score, because two timetables
+    // can carry the same penalty and different clashes and a search that could not tell them
+    // apart would report a repair as no change.
+    let rules = rules();
+    for name in [
+        "tiny",
+        "two-campuses-different-bells",
+        "custom-rotating-cycle",
+    ] {
+        let found = fixture(name, 2026).unwrap_or_else(|| panic!("{name} is in the catalogue"));
+        let problem = found.problem();
+        let assignment = crowded(problem, 23);
+        let mut scorer =
+            IncrementalScorer::of(problem, &assignment, &rules).expect("a readable arrangement");
+        let mut rng = Rng::new(71);
+        let activities: Vec<ActivityIx> = problem.activity_indices().collect();
+
+        for step in 0..40 {
+            let left = *rng.pick(&activities).expect("a problem has activities");
+            let right = *rng.pick(&activities).expect("a problem has activities");
+            if left == right || !swap(&mut scorer, left, right) {
+                continue;
+            }
+            let reference = evaluate(problem, &scorer.assignment(), &rules);
+            assert_eq!(
+                scorer.score(),
+                reference.score,
+                "{name} step {step}: a swap of {left:?} and {right:?} left the reference behind"
+            );
+            assert_eq!(
+                keys(&scorer.report().violations),
+                keys(&reference.violations),
+                "{name} step {step}: the violation identities disagree after a swap"
+            );
+        }
+    }
+}
+
+#[test]
+fn undoing_a_move_restores_the_score_and_the_violations_exactly() {
+    // §9's fourth comparison: the state after an undo. M14's local search does a move, scores
+    // it, and puts it back thousands of times, so a scorer that did not return to the figure
+    // it left would drift — invisibly, and in a direction that looks like progress.
+    let rules = rules();
+    for name in [
+        "tiny",
+        "two-campuses-different-bells",
+        "overlapping-group-membership",
+    ] {
+        let found = fixture(name, 2026).unwrap_or_else(|| panic!("{name} is in the catalogue"));
+        let problem = found.problem();
+        let assignment = crowded(problem, 37);
+        let mut scorer =
+            IncrementalScorer::of(problem, &assignment, &rules).expect("a readable arrangement");
+        let mut rng = Rng::new(53);
+        let activities: Vec<ActivityIx> = problem.activity_indices().collect();
+
+        for step in 0..60 {
+            let activity = *rng.pick(&activities).expect("a problem has activities");
+            let before_score = scorer.score();
+            let before_keys = keys(&scorer.report().violations);
+            let before_arrangement = scorer.assignment();
+
+            // Both shapes of undo: a withdrawal put straight back, and a move elsewhere and
+            // then back. The second is the one a local search performs.
+            let detour = rng
+                .chance(1, 2)
+                .then(|| some_placement(problem, activity, &mut rng));
+            let Some((_, was)) = scorer.withdraw(activity) else {
+                continue;
+            };
+            if let Some(Some(elsewhere)) = detour {
+                scorer.place(activity, elsewhere);
+                scorer.withdraw(activity);
+            }
+            scorer.place(activity, was);
+
+            assert_eq!(
+                scorer.score(),
+                before_score,
+                "{name} step {step}: an undo did not restore the score"
+            );
+            assert_eq!(
+                scorer.assignment(),
+                before_arrangement,
+                "{name} step {step}: an undo did not restore the arrangement"
+            );
+            assert_eq!(
+                keys(&scorer.report().violations),
+                before_keys,
+                "{name} step {step}: an undo did not restore the violations"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_long_repeated_sequence_does_not_drift() {
+    // Repetition is its own property: a per-step error of zero is not the same as a running
+    // figure that survives four hundred steps, because the counts are maintained by saturating
+    // arithmetic and a double-count would only show as a divergence once it accumulated.
+    let rules = rules();
+    let found = fixture("tiny", 2026).expect("tiny is in the catalogue");
+    let problem = found.problem();
+    let mut scorer = IncrementalScorer::empty(problem, &rules);
+    let mut rng = Rng::new(404);
+
+    for _ in 0..400 {
+        one_step(problem, &mut scorer, &mut rng);
+    }
+    let reference = evaluate(problem, &scorer.assignment(), &rules);
+    assert_eq!(scorer.score(), reference.score, "the score drifted");
+    for kind in ConstraintType::all() {
+        assert_eq!(
+            u64::from(scorer.count_of(*kind)),
+            reference.count_of(*kind) as u64,
+            "the count of {} drifted",
+            kind.key()
+        );
+    }
+}
+
+#[test]
+fn a_probe_agrees_with_the_reference_about_the_violations_and_not_only_the_score() {
+    // §9's third comparison. `PlacementVerdict::blocking` is what the editor shows and what
+    // the constructor refuses on, so it has to be the hard violations the reference finds
+    // naming that occurrence — not merely a list of the right length.
+    let rules = rules();
+    let found = fixture("tiny", 2026).expect("tiny is in the catalogue");
+    let problem = found.problem();
+    let assignment = crowded(problem, 59);
+    let mut scorer =
+        IncrementalScorer::of(problem, &assignment, &rules).expect("a readable arrangement");
+    let mut rng = Rng::new(83);
+    let activities: Vec<ActivityIx> = problem.activity_indices().collect();
+
+    for step in 0..50 {
+        let activity = *rng.pick(&activities).expect("a problem has activities");
+        let Some(placement) = some_placement(problem, activity, &mut rng) else {
+            continue;
+        };
+        let verdict = scorer.probe(activity, placement);
+
+        // What the reference says about the same arrangement, reached for real.
+        let was = scorer.withdraw(activity).map(|(_, placement)| placement);
+        scorer.place(activity, placement);
+        let reference = evaluate(problem, &scorer.assignment(), &rules);
+        let truth: Vec<Violation> = reference
+            .violations
+            .iter()
+            .filter(|found| {
+                found.level == ConstraintLevel::Hard && found.activities.contains(&activity)
+            })
+            .cloned()
+            .collect();
+
+        assert_eq!(
+            keys(&verdict.blocking),
+            keys(&truth),
+            "step {step}: the probe's blocking list is not what the reference finds"
+        );
+        assert_eq!(
+            verdict.blocking.iter().map(|v| v.penalty).sum::<i64>(),
+            truth.iter().map(|v| v.penalty).sum::<i64>(),
+            "step {step}: the probe's penalties disagree with the reference's"
+        );
+
+        // Put it back, so the next step starts where this one did.
+        scorer.withdraw(activity);
+        if let Some(placement) = was {
+            scorer.place(activity, placement);
+        }
+    }
 }

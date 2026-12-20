@@ -333,6 +333,41 @@ rather than greyed out, and the sentence saying why is composed in Rust.
   permits it, and nothing optimises a soft violation today. The soft half of the catalogue
   above is M14.
 
+### 5.4 What M14 adds, and what Stage 1 found
+
+[M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) is the
+plan. Four things from it belong here, because they change how the tables above read.
+
+**The count is thirteen, not the roadmap's approximate eleven.** §5 of the proposal reconciles
+`ROADMAP.md`'s summary against §4.A of the gap analysis and this file, and resolves the three
+places they disagreed: A-13's break requirement is in (the matrix assigns it to M14 and a
+summary paragraph omitted it); A-12's three things become `teacher-free-day`, a new generic
+`free-block` — *an entity has at least `count` unbroken free runs of at least `periods`
+periods* — and **no new type at all** for a morning-versus-afternoon preference, which is
+`PREFERRED` availability scored by `preferred-time`; and A-08's per-day gap cap is a parameter
+of `teacher-min-gaps` rather than a second type.
+
+**Every one of the thirteen is optional**, which is the first time that has been true. All nine
+today are mandatory in the registry, `ConstraintType::is_mandatory` is a literal `true`, and
+§5.1's *"an unconfigured rule is never shown as off"* stops being true the moment an optional
+rule ships off. Proposal §11 is the list of what the screen and the registry owe before the
+first one lands — including the one defect in it: a disabled optional row would currently
+compile to an **enabled** constraint, because `CompiledConstraint` has nowhere to record that a
+rule is off.
+
+**Nine of the thirteen cannot be written against the engine as it stands.** Every ceiling,
+indicator, run and gap rule in the tables above — `teacher-max-per-day`, `max-per-day`,
+`teacher-min-gaps`, `teacher-room-stability`, `teacher-free-day` and the rest — has a penalty
+whose multilinear expansion has degree above two, and an arity-≤2 formulation of such a penalty
+does not exist. [adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md) is
+the proof and **D50** is the proposed remedy. The four that can be written today are
+`preferred-time`, `subject-time-window`, `periods-per-cycle` and `spread-across-days`.
+
+**`periods-per-cycle` charges less than its name suggests, deliberately.** A course's shortfall
+splits into *declared minus demand* — rows that do not exist — and *demand minus scheduled* —
+rows that were not placed. The second is exactly what `activity-scheduled` already reports, so
+this rule charges only the first and reports the whole figure in its detail. Proposal §8.3.
+
 ---
 
 ## 6. Legacy identifiers
