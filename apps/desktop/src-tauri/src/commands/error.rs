@@ -276,6 +276,8 @@ pub enum ConstraintRefusedPart {
     Scope,
     /// The parameters are not what the rule's schema defines.
     Parameters,
+    /// The weight is beyond what the score arithmetic can carry safely. R13.
+    Weight,
 }
 
 impl From<DbError> for SetupError {

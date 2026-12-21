@@ -1355,7 +1355,7 @@ its conclusion, not a second version of its reasoning.
 | | Milestone | Scope in one line | Migration | Complexity |
 | --- | --- | --- | --- | --- |
 | **M13** | ✅ Constraint configuration surface | the screens Phase 4 owed — severity, weight, term, parameters from each type's JSON Schema. Nine commands, no migration. [adr/0069](adr/0069-the-configuration-surface-reads-the-registry.md) | — | **S** |
-| **M14** | **Soft constraints *and* local search** — ◐ **Stage 1 of 6 done** | **thirteen** soft/medium types (the catalogue's count, not the eleven this row used to carry), LAHC behind the existing `SolverEngine` seam, and `evara bench` with committed baselines (**R2**). [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) | — | **XL** |
+| **M14** | **Soft constraints *and* local search** — ◐ **Stages 1–2 of 6 done** | **thirteen** soft/medium types (the catalogue's count, not the eleven this row used to carry), LAHC behind the existing `SolverEngine` seam, and `evara bench` with committed baselines (**R2**). [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) | — | **XL** |
 | **M15** | Relationships, resources, non-lesson activities, multi-campus | `line` + `same-period`, `activity_link`, `resource-clash`, room candidates, `activity.kind` for assemblies and duties, campus travel, the first narrowable type | `V19` | **L** |
 | **M16** | Individual student sectioning and course requests | `course_request`, a sectioning solver, elective-line generation, request reports | `V20` | **XL** |
 | **M17** | Solver intelligence | alternatives by multi-start, relaxation-based suggestions (SOLVER.md §8 Layer 3), conflicting-pair identification, scale | — | **L** |
@@ -1376,7 +1376,7 @@ and `max_periods_per_week` — and discards all three, because no soft constrain
 and nothing optimises. M13 makes a soft level *configurable*; it does not make one *mean*
 anything, and nothing in this repository should say otherwise until M14 lands.
 
-### M14 — six stages, the first done
+### M14 — six stages, the first two done
 
 [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) is the
 plan and the evidence.
@@ -1384,11 +1384,19 @@ plan and the evidence.
 | | Stage | State |
 | --- | --- | --- |
 | 1 | Scoring architecture and differential verification | ✅ **done** |
-| 2 | `periods-per-cycle`, the two teacher ceilings, and the optional-rule plumbing | blocked on **D50** |
+| 2 | `periods-per-cycle`, the two teacher ceilings, and the optional-rule plumbing | ✅ **done** — **D50 resolved**, **R13 closed** |
 | 3 | `preferred-time` | blocked on **D52** |
-| 4 | LAHC local search and the move set | after Stage 2 or 3 |
-| 5 | The remaining nine distribution and comfort rules | blocked on **D50**, **D51** |
-| 6 | `evara bench`, committed baselines, the score breakdown by family | after 2–5 |
+| 4 | LAHC local search and the move set | next |
+| 5 | The remaining nine distribution and comfort rules | unblocked by **D50**; `spread-across-days` still blocked on **D51** |
+| 6 | `evara bench`, committed baselines, the score breakdown by family | after 3–5 |
+
+**Stage 2 took the registry to twelve implemented types** — nine mandatory and three optional —
+and gave `ConstraintEvaluator` a declared dependency footprint and a cell driver
+([adr/0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md)), which is what unblocks
+Stage 5's seven remaining counting rules. **The three it added are off unless a school turns
+them on**, so an existing project's generated timetable is unchanged by installing this build —
+asserted as whole-outcome equality, not argued. **Nothing yet moves a lesson to avoid a
+violation of any of them:** M14 is not complete until Stage 4, and no record may say otherwise.
 
 **D39 is resolved and it binds this sequence: M14 is not complete until Stage 4 ships.**
 Intermediate stages may land in `develop` and must distinguish *scoring* support from
@@ -1404,8 +1412,11 @@ moves a lesson to avoid one"* — and no intermediate installer is regenerated o
   satisfies every assertion the differential gate makes and produces a **silently wrong
   score** — demonstrated in exact figures, not argued. Representability turns out to be
   decidable, and **nine of the thirteen rules have no correct arity-≤2 formulation at all**.
-  [adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md); **D50** is the
-  proposed remedy and it gates Stage 2.
+  [adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md); **D50 was the
+  proposed remedy, approved and built in Stage 2** —
+  [adr/0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md). Two of the nine are
+  implemented against it and the other seven are Stage 5's, each owing cell closure and
+  footprint completeness of its own.
 - **Two of the nine existing rules had been passing the gate vacuously since M6.**
   `duration-contiguous` and `no-teaching-in-period` never produced a violation in it, so every
   property held for them trivially. Fixed, and a coverage property now refuses the next one.

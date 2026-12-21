@@ -2451,10 +2451,31 @@ dialog.confirm.xfer h4 {
   padding: 2px 8px;
 }
 
+.constraintBadge--off {
+  color: var(--text-faint);
+}
+
 .constraintFacts {
   display: flex;
   gap: 26px;
   margin: 0;
+}
+
+/* Why a rule is or is not running, under its figures. Sized as prose rather than as a
+   fact, because it is a sentence the user has to read rather than a number to scan. */
+.constraintStatusNote {
+  margin: 8px 0 0;
+  max-width: 76ch;
+  font-size: 13px;
+  color: var(--text-faint);
+}
+
+/* The disclosure that a stored value is not being applied. Not an error — nothing is
+   wrong — so it is marked by a rule rather than by an alarming colour. */
+.constraintStatusNote--attention {
+  color: var(--text);
+  border-left: 3px solid var(--accent);
+  padding-left: 10px;
 }
 
 .constraintFacts dt {

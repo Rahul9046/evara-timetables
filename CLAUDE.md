@@ -261,12 +261,16 @@ disagree about whether a placement is legal, the product is broken.
   one that can judge the shape of `params`. A parameter form is **generated from the schema**;
   an unsupported construct or an undeclared stored key is a named error, never a dropped field.
   [adr/0069](docs/adr/0069-the-configuration-surface-reads-the-registry.md),
-  [CONSTRAINTS.md](docs/CONSTRAINTS.md) §5. **All of that is written over nine types that are
-  every one mandatory**, and M14's first *optional* rule changes three answers:
-  `ConstraintType::is_mandatory` is a literal `true` rather than a match; `Registry::mandatory`
-  would run an optional rule in an unconfigured project; and a row with `enabled = 0` would
-  compile to an **enabled** constraint, because `CompiledConstraint` has nowhere to record that
-  a rule is off. Fix all three before registering the first optional type — never after.
+  [CONSTRAINTS.md](docs/CONSTRAINTS.md) §5. **All of that was written over nine types that were
+  every one mandatory**, and M14 Stage 2's three optional ones paid the three answers it owed
+  — `is_mandatory` is a match rather than a literal, `defaults()` is split from `mandatory()`,
+  and a disabled row is omitted from the compiled set — before the first one was registered,
+  which is the only order in which those are fixes rather than migrations. The screen now has
+  **five** states, not three: *Evara default*, *Configured*, *Available, not switched on*,
+  *Switched off*, *Nothing is in force*, computed in Rust as `ConstraintRuleStatus` and never
+  recombined in TypeScript from `mandatory`, `instances` and `effective`. A rule that is not
+  running shows **no** severity and **no** weight, because a level printed beside an inactive
+  rule reads as the level it is being enforced at.
   [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](docs/M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §11.
 - **A clash is overlapping minutes, and an occupancy is resolved once.** Every clash rule
   compares `[start, end)` intervals on a cycle day, never a `timeslot_id` — two campuses on
@@ -533,7 +537,7 @@ disagree about whether a placement is legal, the product is broken.
 
 ## 4. Definition of done for a constraint
 
-A constraint type is not "supported" until all six exist:
+A constraint type is not "supported" until all seven exist:
 
 1. a stable `type_key` and a registry entry in `crates/evara-constraints/`
 2. a JSON Schema for its parameters, next to the evaluator
@@ -544,6 +548,10 @@ A constraint type is not "supported" until all six exist:
    full sweep rather than restating the check. Since M6 this is a trait member rather than a
    convention, so a type without one cannot be registered; it is what lets the incremental
    scorer ask about a single occurrence, and the union property test is what proves it complete.
+7. a `dependency()`, a `footprint()` and an `evaluate_cell()` — the rule's answer to *what am I
+   determined by*. Since M14 Stage 2 these are trait members too, so a counting rule cannot be
+   registered having silently inherited `Local` and scored wrongly. A local rule answers in
+   four lines; a cell rule takes on cell closure and footprint completeness, below.
 
 The reference-vs-incremental scorer property test must stay green. It is the gate that
 keeps incremental scoring honest, and a wrong delta silently produces a wrong timetable.
@@ -556,14 +564,52 @@ is **locality of determination**: a violation's existence and penalty is a funct
 placements of the occurrences it *names*, and of nothing else that can move. A rule may name one
 occurrence and be determined by twenty — that is the shape of every counting rule, and
 `dependency.rs` runs one that satisfies every existing assertion and scores wrongly in a
-three-lesson day. So a new rule owes **five** things: a complete narrowed query, an honest one,
-arity ≤ 2, **locality**, and being **exercised** by the gate — a rule that produces no violation
-in it passes every other property vacuously, which two of the nine did for five milestones.
-Arity stays asserted, as necessary and not sufficient; never weaken it.
+three-lesson day. So a **local** rule owes **five** things: a complete narrowed query, an honest
+one, arity ≤ 2, **locality**, and being **exercised** by the gate — a rule that produces no
+violation in it passes every other property vacuously, which two of the nine did for five
+milestones. Arity stays asserted, as necessary and not sufficient; never weaken it.
 [adr/0070](docs/adr/0070-the-incremental-identity-requires-non-interference.md),
 [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](docs/M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §3.
+
 **Nine of M14's thirteen rules cannot satisfy locality in any phrasing** — the criterion is a
-multilinear degree and it is decidable — which is **D50**, open and gating M14 Stage 2.
+multilinear degree and it is decidable — so **a rule that cannot declares what it *is*
+determined by.** `ConstraintEvaluator::dependency` returns `Dependency::Local` or the
+aggregation **cells** the contribution partitions into; `footprint` says which of them one
+occurrence is in; `evaluate_cell` evaluates one, **sharing one body** with the other two
+drivers. The scorer recomputes `footprint(before, a) ∪ footprint(after, a)` — the **union**,
+because a cell the occurrence *left* is the one a move away from an overloaded day is supposed
+to improve — and sums that with the local rules' delta. Such a rule owes two more things,
+asserted and not trusted: **cell closure**, every violation in exactly one cell and determined
+by it (gate **property A**, the union of `evaluate_cell` with **no deduplication**, so a
+double count fails as loudly as a missing one), and **footprint completeness**, the union
+containing every cell whose contribution changed (gate **property B**, brute-forced over the
+fixtures and **never** in the candidate loop). A footprint is **never** inferred from
+`Violation::activities` — that conflation is ADR 0070's defect — and there is **no per-cell
+cache**, because a cache plus an invalidation rule is a hand-written delta wearing a different
+hat. `Dependency::nothing()` is a third shape, not `Local`: cells exist and this occurrence is
+in none, which is how `periods-per-cycle` derives a zero delta rather than special-casing one.
+[adr/0071](docs/adr/0071-a-cell-rule-declares-what-it-depends-on.md), **D50 resolved**.
+**D40 is not closed by it** — each future counting rule owes cell closure and footprint
+completeness on its own evidence.
+
+**An optional rule ships off, and `mandatory()` is not `defaults()`.** `Registry::mandatory()`
+is what is always evaluated; `Registry::defaults()` is what an unconfigured project runs, and
+M14's three optional types are absent from both because they ship **off**. A row with
+`enabled = 0` is **omitted from the compiled set** rather than compiled to a constraint with
+nowhere to record that it is off, so a disabled rule contributes to no score, rejects no
+candidate and appears in no finding — and its parameters are kept so switching it on restores
+them. For an optional type a row *is* the rule: *Remove* means **stop running it**, which is
+the opposite of what it means for a mandatory one, and the screen says which from
+`is_mandatory` rather than guessing. A value a school has entered that an inactive rule would
+read is **disclosed with its count and never acted on** (`ConstraintOverview.unenforced`).
+
+**Score arithmetic is bounded, not assumed.** `CompiledConstraint::MAX_WEIGHT` is 10⁶, a larger
+stored weight is **refused and never clamped**, the worst aggregate is proven to need more than
+42 000 occurrences to overflow an `i64`, and `penalty` uses `checked_mul` while `Score::plus`
+and `Score::minus` saturate *beneath* that premise — unreachable for any accepted configuration
+and degrading towards *worse*, so lexicographic order, score direction and `Score::PERFECT`
+survive. A release build cannot rank an invalid timetable above a valid one through overflow.
+**R13 closed; no migration and no persisted-format change.**
 
 ## 5. Process
 

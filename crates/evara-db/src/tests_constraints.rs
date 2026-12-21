@@ -17,7 +17,9 @@
 use std::path::PathBuf;
 
 use evara_core::calendar::WorkingDays;
-use evara_core::scheduling::{ConstraintLevel, ConstraintType, EntityKind, ScopeRef};
+use evara_core::scheduling::{
+    CompiledConstraint, ConstraintLevel, ConstraintType, EntityKind, ScopeRef,
+};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -204,14 +206,14 @@ fn a_mandatory_rule_cannot_be_turned_off() {
     let mut project = Project::new();
     let school = project.school("Northgate Secondary");
 
-    for constraint_type in ConstraintType::all() {
+    for constraint_type in ConstraintType::all().iter().filter(|k| k.is_mandatory()) {
         let mut input = tuning(school, *constraint_type);
         input.enabled = false;
         let error = project
             .db()
             .constraints()
             .create(&input)
-            .expect_err("every implemented type is mandatory");
+            .expect_err("a mandatory type cannot be turned off");
         let message = error.to_string();
         assert!(message.contains(constraint_type.key()), "{message}");
         assert!(
@@ -220,6 +222,58 @@ fn a_mandatory_rule_cannot_be_turned_off() {
             constraint_type.key()
         );
     }
+}
+
+#[test]
+fn an_optional_rule_can_be_stored_turned_off() {
+    // The other half of M14 Stage 2's activation model, and the case the repository has to
+    // permit for "off" to be a saveable state at all. The row keeps its weight, level and
+    // parameters, so re-enabling is one flag — `Registry::compile` is what leaves a disabled
+    // row out of the set the engine evaluates.
+    let mut project = Project::new();
+    let school = project.school("Northgate Secondary");
+
+    for constraint_type in ConstraintType::all().iter().filter(|k| !k.is_mandatory()) {
+        let mut input = tuning(school, *constraint_type);
+        input.enabled = false;
+        let stored = project
+            .db()
+            .constraints()
+            .create(&input)
+            .unwrap_or_else(|e| panic!("{} must be storable as off: {e}", constraint_type.key()));
+        assert!(!stored.enabled, "{}", constraint_type.key());
+        assert_eq!(stored.type_key, constraint_type.key());
+    }
+}
+
+#[test]
+fn a_weight_beyond_the_safe_bound_is_refused_while_the_user_is_making_the_mistake() {
+    // R13, at the authority that can say so first. The engine refuses it too — the two are
+    // deliberately both, for the reason ADR 0039 §5 gives about every other stored value.
+    let mut project = Project::new();
+    let school = project.school("Northgate Secondary");
+
+    let mut input = tuning(school, ConstraintType::TeacherClash);
+    input.weight = CompiledConstraint::MAX_WEIGHT + 1;
+    let error = project
+        .db()
+        .constraints()
+        .create(&input)
+        .expect_err("beyond the bound");
+    let message = error.to_string();
+    assert!(message.contains("score safely"), "{message}");
+    assert!(
+        message.contains(&CompiledConstraint::MAX_WEIGHT.to_string()),
+        "the bound belongs in the sentence: {message}"
+    );
+
+    // And the bound itself is accepted, so the refusal is a ceiling rather than a fence.
+    input.weight = CompiledConstraint::MAX_WEIGHT;
+    project
+        .db()
+        .constraints()
+        .create(&input)
+        .expect("the bound is inclusive");
 }
 
 #[test]
@@ -1002,4 +1056,94 @@ fn change_count(db: &mut Database, table: &str) -> usize {
         .into_iter()
         .filter(|change| change.entity_table == table)
         .count()
+}
+
+// =======================================================================================
+// M14 Stage 2 — the inputs an optional rule reads, counted
+// =======================================================================================
+
+/// What `populated_inputs` is asked and why: see `Constraints::populated_inputs`.
+#[test]
+fn a_populated_ceiling_is_counted_and_an_absent_one_is_not() {
+    use crate::fixtures::seed::{Project as Seeded, School as SeededSchool};
+
+    let mut project = Seeded::named("counts");
+    let mut school = SeededSchool::new(&mut project, "Northgate High", &["Main"], 5);
+
+    let capped = school.teacher(&mut project, "Okafor");
+    let daily_only = school.teacher(&mut project, "Pereira");
+    let zero = school.teacher(&mut project, "Quill");
+    // Carries nothing, which is what makes the counts below different from the roster.
+    school.teacher(&mut project, "Rahman");
+
+    school.cap_teacher(&mut project, capped, Some(5), Some(22));
+    school.cap_teacher(&mut project, daily_only, Some(4), None);
+    // `0` is *no teaching at all* and is a real statement a rule that is off is not making,
+    // so it is counted. Conflating it with `NULL` is the defect this asserts against.
+    school.cap_teacher(&mut project, zero, Some(0), Some(0));
+
+    let subject = school.subject(&mut project, "Mathematics");
+    school.section(&mut project, subject, "9MAT-A", None, None, Some(4), false);
+    school.section(&mut project, subject, "9MAT-B", None, None, Some(3), false);
+    school.section(&mut project, subject, "9MAT-C", None, None, None, false);
+
+    let counts = project
+        .db()
+        .constraints()
+        .populated_inputs(school.id)
+        .expect("count the populated inputs");
+
+    assert_eq!(
+        counts.teachers_with_daily_limit, 3,
+        "three hold a value, one of them zero; the fourth holds NULL and is not a ceiling"
+    );
+    assert_eq!(counts.teachers_with_cycle_limit, 2);
+    assert_eq!(counts.courses_with_declared_target, 2);
+}
+
+#[test]
+fn another_schools_values_are_not_counted_as_this_ones() {
+    use crate::fixtures::seed::{Project as Seeded, School as SeededSchool};
+
+    let mut project = Seeded::named("two-schools");
+    let mut first = SeededSchool::new(&mut project, "Northgate High", &["Main"], 5);
+    let mut second = SeededSchool::new(&mut project, "Southmoor Academy", &["Main"], 5);
+
+    let theirs = second.teacher(&mut project, "Okafor");
+    second.cap_teacher(&mut project, theirs, Some(5), Some(22));
+    let their_subject = second.subject(&mut project, "Mathematics");
+    second.section(
+        &mut project,
+        their_subject,
+        "9MAT-A",
+        None,
+        None,
+        Some(4),
+        false,
+    );
+
+    let ours = project
+        .db()
+        .constraints()
+        .populated_inputs(first.id)
+        .expect("count");
+    assert_eq!(ours.teachers_with_daily_limit, 0);
+    assert_eq!(ours.teachers_with_cycle_limit, 0);
+    assert_eq!(
+        ours.courses_with_declared_target, 0,
+        "a course's school is resolved through its subject, never by a second column"
+    );
+
+    // Named so the fixture's teacher list is used and the first school is not empty by
+    // accident of never having been touched.
+    first.teacher(&mut project, "Pereira");
+    assert_eq!(
+        project
+            .db()
+            .constraints()
+            .populated_inputs(second.id)
+            .expect("count")
+            .teachers_with_daily_limit,
+        1
+    );
 }

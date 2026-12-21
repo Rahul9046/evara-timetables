@@ -33,8 +33,8 @@
 //! and `SUBJECT` never reach the index at all; the loader reports them as not scheduled.
 
 use evara_core::scheduling::{
-    ActivityIx, AffectedSet, AvailabilityEntity, CompiledConstraint, ConstraintType, EntityKind,
-    EntityRef, Explanation, Problem, TimeslotIx, Violation, ViolationSink,
+    ActivityIx, AffectedSet, AvailabilityEntity, CellKey, CompiledConstraint, ConstraintType,
+    Dependency, EntityKind, EntityRef, Explanation, Problem, TimeslotIx, Violation, ViolationSink,
 };
 
 use crate::occupancy::{Occupancy, Placed, day_label};
@@ -92,6 +92,41 @@ impl ConstraintEvaluator for EntityUnavailable {
         // Local: whether an occurrence sits where its people are free depends on where *it*
         // is and on nothing any other occurrence does.
         AffectedSet::of(vec![changed])
+    }
+
+    /// An availability refusal is determined by the one occurrence it names.
+    ///
+    /// ADR 0070's locality, stated rather than assumed: this rule is scored through the
+    /// occurrences its violations name, and ADR 0071's cell machinery never touches it.
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Local, so one occurrence's footprint is the occurrence itself.
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Unreachable for a local rule: the scorer reads [`Self::dependency`] first.
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
     }
 
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {

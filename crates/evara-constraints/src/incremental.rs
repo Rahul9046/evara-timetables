@@ -13,53 +13,66 @@
 //! property test between them are one deliverable: *"neither half may land without the
 //! other."*
 //!
-//! # There is no hand-written delta in this file
+//! # There is still no hand-written delta in this file
 //!
 //! That is the whole design, and it is why the warning above does not apply to it. A delta is
 //! usually written as *per-rule arithmetic* — "a teacher clash adds one, unless the pair was
 //! already counted" — and that arithmetic is what goes wrong. Here the delta is derived from a
-//! property of the rules instead:
+//! property each rule **declares**, and the rules themselves compute both sides of it against
+//! a real arrangement.
 //!
-//! **Every violation any implemented rule produces names at most two occurrences.** So a
-//! violation that does not name `a` cannot change when `a` moves, and
+//! ## Two kinds of rule, one identity
+//!
+//! **A local rule** is one whose violations are *determined* by the occurrences they name
+//! (ADR 0070's locality). Ten of the twelve are. For those,
 //!
 //! ```text
 //! score(after) − score(before) = involving(after, a) − involving(before, a)
 //! ```
 //!
-//! is an identity rather than an approximation. [`ConstraintEvaluator::evaluate_involving`] is
-//! the narrowed query, implemented by each rule **through the same body** its full sweep uses,
-//! so there is no second statement of any predicate anywhere — `CLAUDE.md` §2's most important
-//! rule, applied to the one place a solver usually breaks it.
+//! is exact, because a violation that does not name `a` cannot change when `a` moves.
 //!
-//! What remains to be checked is therefore much smaller than a delta: that each rule's narrowed
-//! query really returns everything naming the occurrence. [`crate::tests`] asserts exactly that
-//! over every fixture — the union of `evaluate_involving` over all occurrences, deduplicated,
-//! equals `evaluate` — and then asserts the running score against a full re-evaluation after
-//! every operation of a seeded random sequence.
+//! **A cell rule** is one that cannot offer that, and no ceiling, gap, run or indicator can
+//! in **any** phrasing — over an aggregation cell its penalty is a set function of degree
+//! above two, and an arity-≤2 formulation of one does not exist (ADR 0070 §4). Such a rule
+//! declares the cells it partitions into, and the identity generalises rather than being
+//! replaced (ADR 0071):
+//!
+//! ```text
+//! F = footprint(before, a) ∪ footprint(after, a)
+//! Δ = Σ over c ∈ F  [contribution(after, c) − contribution(before, c)]
+//! ```
+//!
+//! The local case is the special case where a cell is a violation's own occurrence list, which
+//! is why both run through one function here and not two.
+//!
+//! **What is asserted rather than assumed:** that each rule's narrowed query is complete
+//! (property 1), that the union of its cells is its whole sweep with nothing missing and
+//! nothing counted twice (property A), and that `F` contains **every** cell whose contribution
+//! changed (property B, by brute force over the fixtures). `crate::differential` is where, and
+//! a failure there is never to be worked around by changing what it expects.
+//!
+//! # Measured by doing it, undoing it, and measuring again
+//!
+//! Every operation goes through [`IncrementalScorer::measure`], which applies the move, reads
+//! the cells it touched on both sides, and **leaves the arrangement as it found it**. A commit
+//! then re-applies; a probe does not. So a probe cannot disagree with the commit that follows
+//! it — the two read the same function over the same states — and the four extra occupancy
+//! mutations that costs are index updates over short vectors.
 //!
 //! # What it maintains, and what it recomputes
 //!
-//! Maintained: the [`Occupancy`] (one placement at a time, not rebuilt), the running
-//! [`Score`], and a count per [`ConstraintType`].
+//! Maintained: the [`Occupancy`] (one placement at a time, not rebuilt), the running [`Score`],
+//! and a count per [`ConstraintType`].
 //!
 //! Recomputed on demand: the violation **list**. [`IncrementalScorer::report`] runs the
 //! reference scorer. That is deliberate rather than lazy — a solver asks for the score
 //! thousands of times and for the list once, at the end, and a maintained list would be bug
-//! surface bought for nothing. §6 of `CONSTRAINT-ENGINE.md` says a caller needs more than one
-//! question answered; this type answers the cheap one cheaply and defers the expensive one to
-//! the implementation that was always going to be the reference.
-//!
-//! # Tentative, accept, revert
-//!
-//! [`IncrementalScorer::probe`] answers *"what would this break?"* **without mutating
-//! anything** a caller can observe — it places, asks, and puts the previous state back — so a
-//! construction solver can try a dozen candidates and commit one. [`IncrementalScorer::place`]
-//! and [`IncrementalScorer::withdraw`] are the committing pair.
+//! surface bought for nothing.
 
 use evara_core::scheduling::{
-    ActivityIx, Assignment, CompiledConstraint, ConstraintLevel, ConstraintType, Placement,
-    Problem, Score, Violation, ViolationSink,
+    ActivityIx, Assignment, CellKey, CompiledConstraint, ConstraintLevel, ConstraintType,
+    Placement, Problem, Score, Violation, ViolationSink,
 };
 
 use crate::evaluation::{EvaluationReport, evaluate};
@@ -86,8 +99,21 @@ pub struct PlacementVerdict {
     /// now. They differ for a move of an already-placed lesson that was illegal before and is
     /// still illegal after: "adds" would call that allowed. A construction solver must never
     /// accept a placement that leaves the occurrence clashing, so the stricter reading is the
-    /// one implemented, and M11's editor inherits it: a drop target that was already broken is
+    /// one implemented, and the editor inherits it: a drop target that was already broken is
     /// not a legal drop target.
+    ///
+    /// # A cell rule needs the same reading in cell terms
+    ///
+    /// A ceiling's violation names at most two of the occurrences in its cell, chosen by index
+    /// order — so *"a hard violation naming this occurrence"* would miss a breach this very
+    /// placement caused, and a constructor would commit it. What is asked instead is whether
+    /// the result carries a hard violation **in a cell this occurrence is in after the move**,
+    /// which is the same question the local reading asks and the only one that cannot be
+    /// evaded by an index.
+    ///
+    /// Deliberately **not** every cell in `F`: a cell the occurrence has just *left* can still
+    /// be over its limit from other lessons, and blocking on that would refuse every move away
+    /// from an overloaded day — a deadlock, and exactly backwards.
     pub allowed: bool,
     /// How the score would change, at all three levels.
     ///
@@ -97,8 +123,7 @@ pub struct PlacementVerdict {
     /// The hard violations the occurrence would be in, in rule order.
     ///
     /// Empty exactly when [`PlacementVerdict::allowed`]. Carried rather than counted so a
-    /// refusal can be explained — `SOLVER.md` §6's `MoveVerdict::blocking` is the same list,
-    /// and M11's `validate_move` is the other caller this type exists for.
+    /// refusal can be explained — `SOLVER.md` §6's `MoveVerdict::blocking` is the same list.
     pub blocking: Vec<Violation>,
     /// The medium and soft violations the placement would newly introduce.
     ///
@@ -120,11 +145,33 @@ pub struct PlacementVerdict {
 pub struct IncrementalScorer<'p> {
     occupancy: Occupancy<'p>,
     constraints: Vec<CompiledConstraint>,
+    /// The rules scored through the occurrences their violations name.
+    ///
+    /// Partitioned once, at construction: which kind a rule is depends on the rule and on the
+    /// problem's shape, not on the arrangement, and asking twelve evaluators on every probe
+    /// would be the cost this design exists to avoid.
+    local: Vec<CompiledConstraint>,
+    /// The rules scored by recomputing the cells a move touches. ADR 0071.
+    partitioned: Vec<CompiledConstraint>,
     /// The running total. Maintained by the identity in this module's header.
     score: Score,
     /// How many violations of each type the current arrangement carries, in
     /// [`ConstraintType::all`] order.
     counts: Vec<u32>,
+}
+
+/// What one move does, measured on both sides of it.
+struct Measured {
+    /// Where the occurrence was, so a caller can put it back.
+    was: Option<Placement>,
+    /// The violations over `F` before the move.
+    before: Vec<Violation>,
+    /// The violations over `F` after it.
+    after: Vec<Violation>,
+    /// The violations in the cells the occurrence was in **before**, plus its local ones.
+    before_own: Vec<Violation>,
+    /// The violations in the cells it is in **after**, plus its local ones.
+    after_own: Vec<Violation>,
 }
 
 impl<'p> IncrementalScorer<'p> {
@@ -136,12 +183,7 @@ impl<'p> IncrementalScorer<'p> {
     /// placement's delta meaningful.
     #[must_use]
     pub fn empty(problem: &'p Problem, constraints: &[CompiledConstraint]) -> Self {
-        let mut scorer = Self {
-            occupancy: Occupancy::empty(problem),
-            constraints: constraints.to_vec(),
-            score: Score::PERFECT,
-            counts: vec![0; ConstraintType::all().len()],
-        };
+        let mut scorer = Self::over(Occupancy::empty(problem), constraints);
         scorer.recount();
         scorer
     }
@@ -162,14 +204,35 @@ impl<'p> IncrementalScorer<'p> {
         if !occupancy.invalid_references().is_empty() {
             return None;
         }
-        let mut scorer = Self {
-            occupancy,
-            constraints: constraints.to_vec(),
-            score: Score::PERFECT,
-            counts: vec![0; ConstraintType::all().len()],
-        };
+        let mut scorer = Self::over(occupancy, constraints);
         scorer.recount();
         Some(scorer)
+    }
+
+    /// Builds a scorer and partitions its rule set, without scoring anything yet.
+    fn over(occupancy: Occupancy<'p>, constraints: &[CompiledConstraint]) -> Self {
+        let mut local = Vec::new();
+        let mut partitioned = Vec::new();
+        for constraint in constraints {
+            let dependency = evaluator_for(constraint.constraint_type).dependency(
+                occupancy.problem(),
+                &occupancy,
+                constraint,
+            );
+            if dependency.is_local() {
+                local.push(constraint.clone());
+            } else {
+                partitioned.push(constraint.clone());
+            }
+        }
+        Self {
+            occupancy,
+            constraints: constraints.to_vec(),
+            local,
+            partitioned,
+            score: Score::PERFECT,
+            counts: vec![0; ConstraintType::all().len()],
+        }
     }
 
     /// The running score.
@@ -235,49 +298,40 @@ impl<'p> IncrementalScorer<'p> {
     /// # Implemented by doing it and undoing it
     ///
     /// Rather than predicting the effect, the scorer applies the placement, asks each rule
-    /// what it now finds about that occurrence, and puts the previous state back. That is both
-    /// cheaper and far safer than a predictive delta: the question is answered by the rules
-    /// themselves against a real arrangement, so a probe cannot disagree with the commit that
-    /// follows it. The cost is bounded by the occurrence's own neighbourhood, not by the
-    /// timetable.
+    /// what it now finds — about that occurrence for a local rule, and about the cells it
+    /// touched for a partitioned one — and puts the previous state back. That is both cheaper
+    /// and far safer than a predictive delta: the question is answered by the rules themselves
+    /// against a real arrangement, so a probe cannot disagree with the commit that follows it.
+    /// The cost is bounded by the occurrence's own neighbourhood, not by the timetable.
     ///
     /// The scorer is observably unchanged afterwards — same occupancy, same score, same counts
     /// — which a test asserts over random sequences, because a probe that leaked state would
     /// corrupt every placement after it.
     pub fn probe(&mut self, activity: ActivityIx, placement: Placement) -> PlacementVerdict {
-        // Measured against the arrangement as it stands, which for a placed occurrence means
-        // "what would moving it there cost?" and not "what would putting it there from nowhere
-        // cost?". The two differ by whatever the occurrence is already in.
-        let before = self.involving(activity);
-        let restore = self.occupancy.withdraw(activity);
-
-        if !self.occupancy.place(activity, placement) {
-            // The placement cannot be read against this problem. Put the previous state back
-            // and refuse without a violation: an unreadable candidate is a caller bug, not a
-            // rule being broken, and inventing a violation for it would misreport it.
-            self.restore(activity, restore);
+        let Some(measured) = self.measure(activity, Some(placement)) else {
+            // The placement cannot be read against this problem. The measurement put the
+            // previous state back already; refuse without a violation, because an unreadable
+            // candidate is a caller bug rather than a rule being broken and inventing a
+            // violation for it would misreport it.
             return PlacementVerdict {
                 allowed: false,
                 delta: Score::PERFECT,
                 blocking: Vec::new(),
                 warnings: Vec::new(),
             };
-        }
-        let after = self.involving(activity);
+        };
 
-        self.occupancy.withdraw(activity);
-        self.restore(activity, restore);
-
-        let blocking: Vec<Violation> = after
+        let blocking: Vec<Violation> = measured
+            .after_own
             .iter()
             .filter(|found| found.level == ConstraintLevel::Hard)
             .cloned()
             .collect();
         PlacementVerdict {
             allowed: blocking.is_empty(),
-            delta: subtract(total(&after), total(&before)),
+            delta: total(&measured.after).minus(total(&measured.before)),
             blocking,
-            warnings: introduced(&before, &after),
+            warnings: introduced(&measured.before_own, &measured.after_own),
         }
     }
 
@@ -289,27 +343,170 @@ impl<'p> IncrementalScorer<'p> {
     ///
     /// Returns `None`, changing nothing, when the placement cannot be read against the problem.
     pub fn place(&mut self, activity: ActivityIx, placement: Placement) -> Option<Score> {
-        let before = self.involving(activity);
-        if !self.occupancy.place(activity, placement) {
-            return None;
-        }
-        let after = self.involving(activity);
-        Some(self.apply(&before, &after))
+        let measured = self.measure(activity, Some(placement))?;
+        // `measure` left the arrangement as it found it, so the move is applied here.
+        self.occupancy.withdraw(activity);
+        self.occupancy.place(activity, placement);
+        Some(self.apply(&measured.before, &measured.after))
     }
 
     /// Unschedules `activity`, updating the running score.
     ///
     /// Returns the change to the score, and where the occurrence had been.
     pub fn withdraw(&mut self, activity: ActivityIx) -> Option<(Score, Placement)> {
-        let before = self.involving(activity);
-        let was = self.occupancy.withdraw(activity)?;
-        let after = self.involving(activity);
-        Some((self.apply(&before, &after), was))
+        let measured = self.measure(activity, None)?;
+        let was = measured.was?;
+        self.occupancy.withdraw(activity);
+        Some((self.apply(&measured.before, &measured.after), was))
+    }
+
+    /// Measures a move on both sides of it, **leaving the arrangement as it found it**.
+    ///
+    /// `None` when the target placement cannot be read against the problem, and then nothing
+    /// changed — not even the occurrence's previous placement.
+    ///
+    /// The union `F` is taken over the footprints either side, because a cell the occurrence
+    /// *left* still holds other lessons and its contribution is part of the delta. Taking only
+    /// the new footprint would score a move away from an overloaded day as free.
+    fn measure(&mut self, activity: ActivityIx, to: Option<Placement>) -> Option<Measured> {
+        let was = self
+            .occupancy
+            .at(activity)
+            .map(|placed| placed.span.placement());
+
+        let cells_before = self.footprint_of(activity);
+        let before_own = self.snapshot(activity, &cells_before);
+
+        self.occupancy.withdraw(activity);
+        if let Some(placement) = to
+            && !self.occupancy.place(activity, placement)
+        {
+            self.restore(activity, was);
+            return None;
+        }
+
+        let cells_after = self.footprint_of(activity);
+        let after_own = self.snapshot(activity, &cells_after);
+        let mut cells = cells_before;
+        cells.extend_from_slice(&cells_after);
+        cells.sort_unstable();
+        cells.dedup();
+        let after = self.snapshot(activity, &cells);
+
+        // Back where we started, so `before` is read over the same cells as `after`.
+        self.occupancy.withdraw(activity);
+        self.restore(activity, was);
+        let before = self.snapshot(activity, &cells);
+
+        Some(Measured {
+            was,
+            before,
+            after,
+            before_own,
+            after_own,
+        })
+    }
+
+    /// Every cell every partitioned rule says `activity` contributes to, in one sorted list.
+    ///
+    /// Deterministic: the rules are visited in [`ConstraintType::all`] order and each returns a
+    /// [`Dependency`] its own constructor has already sorted, so the same move produces the
+    /// same walk on every machine.
+    fn footprint_of(&self, activity: ActivityIx) -> Vec<CellKey> {
+        let mut cells = Vec::new();
+        for constraint_type in ConstraintType::all() {
+            for constraint in self
+                .partitioned
+                .iter()
+                .filter(|c| c.constraint_type == *constraint_type)
+            {
+                let found = evaluator_for(*constraint_type).footprint(
+                    self.occupancy.problem(),
+                    &self.occupancy,
+                    constraint,
+                    activity,
+                );
+                cells.extend_from_slice(found.cells());
+            }
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        cells
+    }
+
+    /// Everything that can change when `activity` moves: its local violations, and the
+    /// contributions of `cells`.
+    ///
+    /// The two halves are **not** deduplicated against each other, and must not be: a local
+    /// rule and a cell rule are different types, so their keys differ, and deduplicating
+    /// across cells is precisely what would hide a broken partition.
+    fn snapshot(&self, activity: ActivityIx, cells: &[CellKey]) -> Vec<Violation> {
+        let mut found = self.involving(activity);
+        found.extend(self.contributions(cells));
+        found
+    }
+
+    /// Every violation of every **local** rule that names `activity`.
+    ///
+    /// Runs the rules in [`ConstraintType::all`] order so the list is deterministic, and
+    /// deduplicates for the reason [`evaluate`] does: one evaluator can meet the same pair
+    /// twice while narrowing.
+    fn involving(&self, activity: ActivityIx) -> Vec<Violation> {
+        let mut sink = ViolationSink::new();
+        for constraint_type in ConstraintType::all() {
+            for constraint in self
+                .local
+                .iter()
+                .filter(|c| c.constraint_type == *constraint_type)
+            {
+                evaluator_for(*constraint_type).evaluate_involving(
+                    self.occupancy.problem(),
+                    &self.occupancy,
+                    constraint,
+                    activity,
+                    &mut sink,
+                );
+            }
+        }
+        sink.deduplicate();
+        sink.into_violations()
+    }
+
+    /// What the partitioned rules find in `cells`, as the arrangement stands.
+    ///
+    /// Each cell is asked of the rule that owns it — a rule ignores a key that is not its own
+    /// — and each cell is visited once, which together are cell closure's half of the bargain.
+    /// **No deduplication**: two cells of one rule must not be able to produce the same
+    /// violation, and silently merging them if they did would turn a partition defect into a
+    /// plausible number.
+    fn contributions(&self, cells: &[CellKey]) -> Vec<Violation> {
+        let mut sink = ViolationSink::new();
+        for constraint_type in ConstraintType::all() {
+            for constraint in self
+                .partitioned
+                .iter()
+                .filter(|c| c.constraint_type == *constraint_type)
+            {
+                for cell in cells
+                    .iter()
+                    .filter(|cell| cell.constraint_type == *constraint_type)
+                {
+                    evaluator_for(*constraint_type).evaluate_cell(
+                        self.occupancy.problem(),
+                        &self.occupancy,
+                        constraint,
+                        *cell,
+                        &mut sink,
+                    );
+                }
+            }
+        }
+        sink.into_violations()
     }
 
     /// Applies the identity in this module's header to the running figures.
     fn apply(&mut self, before: &[Violation], after: &[Violation]) -> Score {
-        let delta = subtract(total(after), total(before));
+        let delta = total(after).minus(total(before));
         self.score = self.score.plus(delta);
         for found in before {
             if let Some(at) = position_of(found.constraint_type) {
@@ -329,32 +526,6 @@ impl<'p> IncrementalScorer<'p> {
         if let Some(placement) = was {
             self.occupancy.place(activity, placement);
         }
-    }
-
-    /// Every violation, of every configured rule, that names `activity`.
-    ///
-    /// Runs the rules in [`ConstraintType::all`] order so the list is deterministic, and
-    /// deduplicates for the reason [`evaluate`] does: one evaluator can meet the same pair
-    /// twice while narrowing.
-    fn involving(&self, activity: ActivityIx) -> Vec<Violation> {
-        let mut sink = ViolationSink::new();
-        for constraint_type in ConstraintType::all() {
-            for constraint in self
-                .constraints
-                .iter()
-                .filter(|c| c.constraint_type == *constraint_type)
-            {
-                evaluator_for(*constraint_type).evaluate_involving(
-                    self.occupancy.problem(),
-                    &self.occupancy,
-                    constraint,
-                    activity,
-                    &mut sink,
-                );
-            }
-        }
-        sink.deduplicate();
-        sink.into_violations()
     }
 
     /// Recomputes the score and the counts from scratch.
@@ -385,15 +556,6 @@ fn total(violations: &[Violation]) -> Score {
     violations
         .iter()
         .fold(Score::PERFECT, |sum, found| sum.plus(found.score()))
-}
-
-/// `left − right`, level by level.
-const fn subtract(left: Score, right: Score) -> Score {
-    Score::new(
-        left.hard - right.hard,
-        left.medium - right.medium,
-        left.soft - right.soft,
-    )
 }
 
 /// The non-hard violations in `after` that were not already in `before`.

@@ -2,10 +2,18 @@
 //!
 //! # What a row is *for*, when every rule already runs
 //!
-//! The eight implemented types are mandatory in the **registry** — `evara-constraints` runs
+//! The nine **mandatory** types are mandatory in the **registry** — `evara-constraints` runs
 //! them whatever this table holds, so an unconfigured project is fully checked and no row's
-//! deletion can switch a safety rule off. A row here therefore does not *add* a rule; it
-//! **tunes** one. A weight, a term, a level a school has raised.
+//! deletion can switch a safety rule off. A row here therefore does not *add* one of those; it
+//! **tunes** it. A weight, a term, a level a school has raised.
+//!
+//! **M14 Stage 2's three optional types are the other case**, and the distinction is in the
+//! registry rather than here: an optional rule ships **off**, so for one of those a row is
+//! what makes it run at all and removing the row stops it. This repository treats both the
+//! same way — it stores what it is given and refuses what `ConstraintType` refuses — and
+//! [`ConstraintType::permits_disabling`] is the one predicate that tells them apart. The
+//! consequence worth naming is that a school can hold a teacher ceiling in `teacher` and no
+//! row to enforce it; [`Constraints::populated_inputs`] is how a screen finds that out.
 //!
 //! That is ADR 0005's reason for constraints-as-data standing unchanged — *"schools genuinely
 //! disagree about which rules are hard, and that disagreement is the product"* — with ADR
@@ -50,7 +58,7 @@
 //! [`Registry::compile`]: https://docs.rs/evara-constraints
 
 use evara_core::scheduling::{
-    ConstraintLevel, ConstraintType, EntityKind, ScopeRef, StoredConstraint,
+    CompiledConstraint, ConstraintLevel, ConstraintType, EntityKind, ScopeRef, StoredConstraint,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use uuid::Uuid;
@@ -136,6 +144,24 @@ impl super::row::FromColumn for ScopeRole {
             _ => Err(corrupt("constraint_ref.role", index, raw)),
         }
     }
+}
+
+/// How many of the inputs M14's optional rules read a school has filled in.
+///
+/// Returned by [`Constraints::populated_inputs`], whose documentation says what each figure
+/// counts and why it is a count rather than a list. Nothing here knows whether the
+/// corresponding rule is running; joining the two is the caller's job, because the answer
+/// lives in `evara-constraints` and this crate may not depend on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PopulatedInputs {
+    /// Teachers employed here holding a `max_periods_per_day`, `0` included.
+    pub teachers_with_daily_limit: i64,
+    /// Teachers employed here holding a `max_periods_per_cycle`, `0` included.
+    pub teachers_with_cycle_limit: i64,
+    /// This school's courses declaring a `periods_per_cycle`.
+    pub courses_with_declared_target: i64,
 }
 
 /// What kind of row a scope reference names.
@@ -659,6 +685,73 @@ impl Constraints<'_> {
         })
     }
 
+    /// How many of the inputs M14's optional rules read this school has actually filled in.
+    ///
+    /// # Why a count, and why here
+    ///
+    /// A school can hold a teacher ceiling in `teacher.max_periods_per_day` and no
+    /// `constraint_instance` row to enforce it — in fact that is the **ordinary** state after
+    /// upgrading, because the columns have existed since `V10`, the spreadsheet importer has
+    /// always written them, and `teacher-max-per-day` ships **off**. A screen that showed the
+    /// rule as merely *available* would be letting a school believe a number it entered is
+    /// doing something. These counts are what lets it say otherwise, with a figure.
+    ///
+    /// It is a **count and not a list**: the disclosure is *"this is not being enforced"*, and
+    /// naming the teachers would be a roster on a configuration screen. The remedy is the same
+    /// whether it is one teacher or ninety.
+    ///
+    /// # What each figure counts
+    ///
+    /// - the two ceilings: teachers with an **active** membership at this school — the same
+    ///   population `evara_db::scheduling` compiles into `Problem::teachers` — holding a
+    ///   non-`NULL` column. `NULL` is *no ceiling* (`V11`'s rule restated) so it is not
+    ///   counted, and **`0` is counted**, because *no teaching at all* is a real statement a
+    ///   rule that is off is not making;
+    /// - the target: this school's courses declaring a `periods_per_cycle`, resolved through
+    ///   `subject.school_id` because no table in the lesson chain carries a `school_id`
+    ///   (ADR 0029).
+    ///
+    /// Nothing here judges whether the rule is on. That is the registry's answer and the
+    /// caller joins the two, because this crate may not depend on `evara-constraints`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any database failure.
+    pub fn populated_inputs(&self, school_id: Uuid) -> Result<PopulatedInputs> {
+        self.db.read(|conn| {
+            // The two ceilings are spelled out rather than parameterised by column name: two
+            // literals read more plainly than one `format!`, and no SQL in this repository is
+            // assembled from a string where a constant will do.
+            let teachers = |sql: &str| -> rusqlite::Result<i64> {
+                conn.query_row(sql, [text(school_id)], |row| row.get(0))
+            };
+            Ok(PopulatedInputs {
+                teachers_with_daily_limit: teachers(
+                    "SELECT COUNT(*)
+                     FROM teacher        t
+                     JOIN teacher_school ts ON ts.teacher_id = t.id
+                     WHERE ts.school_id = ?1 AND ts.is_active = 1
+                       AND t.max_periods_per_day IS NOT NULL",
+                )?,
+                teachers_with_cycle_limit: teachers(
+                    "SELECT COUNT(*)
+                     FROM teacher        t
+                     JOIN teacher_school ts ON ts.teacher_id = t.id
+                     WHERE ts.school_id = ?1 AND ts.is_active = 1
+                       AND t.max_periods_per_cycle IS NOT NULL",
+                )?,
+                courses_with_declared_target: conn.query_row(
+                    "SELECT COUNT(*)
+                     FROM course  co
+                     JOIN subject su ON su.id = co.subject_id
+                     WHERE su.school_id = ?1 AND co.periods_per_cycle IS NOT NULL",
+                    [text(school_id)],
+                    |row| row.get(0),
+                )?,
+            })
+        })
+    }
+
     /// Scope rows whose entity no longer exists.
     ///
     /// `entity_id` is polymorphic and so carries no foreign key — the same hole
@@ -728,6 +821,19 @@ fn validate(input: &ConstraintInstanceInput) -> Result<()> {
     if input.weight < 0 {
         return Err(DbError::Invalid {
             message: String::from("a constraint's weight is a penalty and cannot be negative"),
+        });
+    }
+    // R13's upper bound, refused here as well as by the compiler for the reason every other
+    // value-level check is in both places: a school hears about the mistake while making it,
+    // and a row arriving from an import or a newer build is still refused by the engine.
+    // Never clamped — rewriting a stored number to make a build start is a silent repair.
+    if input.weight > CompiledConstraint::MAX_WEIGHT {
+        return Err(DbError::Invalid {
+            message: format!(
+                "a weight of {} is beyond what Evara can score safely; the largest is {}",
+                input.weight,
+                CompiledConstraint::MAX_WEIGHT
+            ),
         });
     }
 

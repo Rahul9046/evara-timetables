@@ -9,4 +9,4 @@
  * their first type lands, which is a compiler error in every `match` rather than a silently
  * ungrouped rule.
  */
-export type ConstraintFamily = "clashes-and-capacity" | "availability-and-time" | "frequency-and-distribution";
+export type ConstraintFamily = "clashes-and-capacity" | "availability-and-time" | "frequency-and-distribution" | "teacher-workload-and-comfort";

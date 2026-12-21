@@ -72,7 +72,8 @@ pub(super) fn teachers(
     let mut facts = Vec::new();
 
     let mut employed = conn.prepare(
-        "SELECT t.id, t.given_name, t.family_name
+        "SELECT t.id, t.given_name, t.family_name,
+                t.max_periods_per_day, t.max_periods_per_cycle
          FROM teacher        t
          JOIN teacher_school ts ON ts.teacher_id = t.id
          WHERE ts.school_id = ?1 AND ts.is_active = 1
@@ -80,13 +81,14 @@ pub(super) fn teachers(
     )?;
     let rows = employed.query_map([text(selection.school_id)], read_teacher)?;
     for row in rows {
-        append_teacher(row?, index, &mut facts)?;
+        append_teacher(&row?, index, &mut facts)?;
     }
     drop(employed);
     let active = facts.len();
 
     let mut assigned = conn.prepare(&format!(
-        "SELECT DISTINCT t.id, t.given_name, t.family_name
+        "SELECT DISTINCT t.id, t.given_name, t.family_name,
+                         t.max_periods_per_day, t.max_periods_per_cycle
          FROM class_teacher ct
          JOIN class_section cs ON cs.id = ct.class_section_id
          JOIN course        co ON co.id = cs.course_id
@@ -100,7 +102,7 @@ pub(super) fn teachers(
         read_teacher,
     )?;
     for row in rows {
-        append_teacher(row?, index, &mut facts)?;
+        append_teacher(&row?, index, &mut facts)?;
     }
     drop(assigned);
 
@@ -114,21 +116,27 @@ pub(super) fn teachers(
 
 /// Appends one teacher, or leaves the table alone if it already holds them.
 fn append_teacher(
-    row: (String, String, String),
+    row: &TeacherRow,
     index: &mut ProblemIndex,
     facts: &mut Vec<TeacherFact>,
 ) -> Result<()> {
-    let (raw, given_name, family_name) = row;
-    let id = parse_id_text("teacher.id", &raw)?;
+    let id = parse_id_text("teacher.id", &row.id)?;
     if index.teachers.index_of(id).is_some() {
         return Ok(());
     }
     index.teachers.intern(id);
     facts.push(TeacherFact {
         id,
-        name: format!("{given_name} {family_name}"),
+        name: format!("{} {}", row.given_name, row.family_name),
         eligible_campuses: None,
         also_at: Vec::new(),
+        // Carried verbatim, from `V10:69-70`. Project-level, like the identity they sit on:
+        // a ceiling is a fact about a person's contract rather than about one school's
+        // timetable, and `teacher-max-per-day` counts only this school's placements against
+        // it (ADR 0032 rule 3). Written by `repo::people` and by the spreadsheet importer,
+        // and read here by the same two columns, so both routes reach one representation.
+        max_periods_per_day: row.max_periods_per_day,
+        max_periods_per_cycle: row.max_periods_per_cycle,
     });
     Ok(())
 }
@@ -417,6 +425,28 @@ fn group_kind(raw: &str) -> Result<GroupKind> {
 }
 
 /// Reads one teacher row.
-fn read_teacher(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, String, String)> {
-    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+fn read_teacher(row: &rusqlite::Row<'_>) -> rusqlite::Result<TeacherRow> {
+    Ok(TeacherRow {
+        id: row.get(0)?,
+        given_name: row.get(1)?,
+        family_name: row.get(2)?,
+        // `NULL`, `0` and a positive integer are three different answers and `Option<i64>`
+        // carries all three. A `get::<i64>` with a default would collapse the first two,
+        // which would cap every teacher at a school that never filled the field.
+        max_periods_per_day: row.get(3)?,
+        max_periods_per_cycle: row.get(4)?,
+    })
+}
+
+/// One `teacher` row, as the two queries above select it.
+///
+/// A struct rather than a five-tuple: the two ceilings are both `Option<i64>` and adjacent,
+/// so a positional read would let them be swapped without a compiler error — and a daily
+/// ceiling applied to a cycle would refuse almost every timetable while looking plausible.
+struct TeacherRow {
+    id: String,
+    given_name: String,
+    family_name: String,
+    max_periods_per_day: Option<i64>,
+    max_periods_per_cycle: Option<i64>,
 }

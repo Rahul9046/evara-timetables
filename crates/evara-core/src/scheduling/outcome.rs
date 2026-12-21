@@ -95,13 +95,53 @@ impl Score {
     }
 
     /// Adds two scores level by level.
+    ///
+    /// # Saturating, and why that is the safe direction
+    ///
+    /// Plain `+` panicked in a debug build and **wrapped in release**, and a wrapped hard
+    /// field goes positive — which makes [`Score::is_feasible`] true for a broken timetable
+    /// and makes [`Ord`] rank it above a clean one. That is the worst failure available to a
+    /// scoring system, and it was reachable from a stored weight nobody bounded (R13).
+    ///
+    /// Saturation is the second half of the fix and not the whole of it.
+    /// [`CompiledConstraint::MAX_WEIGHT`](super::CompiledConstraint::MAX_WEIGHT) carries the
+    /// proof that no configuration any authority accepts can reach the bound; this makes the
+    /// unreachable case degrade **downwards** — towards `i64::MIN`, the worst score there is —
+    /// rather than wrapping upwards into feasibility. Two catastrophic timetables can merge
+    /// into one figure; a catastrophic one can never outrank a clean one.
     #[must_use]
     pub const fn plus(self, other: Self) -> Self {
         Self {
-            hard: self.hard + other.hard,
-            medium: self.medium + other.medium,
-            soft: self.soft + other.soft,
+            hard: self.hard.saturating_add(other.hard),
+            medium: self.medium.saturating_add(other.medium),
+            soft: self.soft.saturating_add(other.soft),
         }
+    }
+
+    /// `self − other`, level by level, saturating for the reason [`Score::plus`] does.
+    ///
+    /// **The one implementation of a score difference.** Before M14 Stage 2 the incremental
+    /// scorer kept a private copy of this, which meant the delta a search compares and the
+    /// total it accumulates had two different overflow behaviours.
+    #[must_use]
+    pub const fn minus(self, other: Self) -> Self {
+        Self {
+            hard: self.hard.saturating_sub(other.hard),
+            medium: self.medium.saturating_sub(other.medium),
+            soft: self.soft.saturating_sub(other.soft),
+        }
+    }
+
+    /// Whether any level has reached the saturation floor.
+    ///
+    /// `false` for every configuration the authorities accept — see
+    /// [`CompiledConstraint::MAX_WEIGHT`](super::CompiledConstraint::MAX_WEIGHT)'s premise —
+    /// and asserted so by the gate over every fixture. Exposed rather than assumed, because a
+    /// saturated figure is the one state in which two different timetables score the same and
+    /// a caller is entitled to know it is looking at one.
+    #[must_use]
+    pub const fn is_saturated(&self) -> bool {
+        self.hard == i64::MIN || self.medium == i64::MIN || self.soft == i64::MIN
     }
 }
 

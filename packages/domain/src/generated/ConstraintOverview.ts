@@ -2,6 +2,7 @@
 import type { ConstraintConfiguredView } from "./ConstraintConfiguredView";
 import type { ConstraintRefusalView } from "./ConstraintRefusalView";
 import type { ConstraintRuleView } from "./ConstraintRuleView";
+import type { UnenforcedInputView } from "./UnenforcedInputView";
 
 /**
  * One school's constraint configuration, as a screen needs it.
@@ -30,4 +31,11 @@ unsupported: Array<ConstraintConfiguredView>,
 /**
  * Why the engine would refuse this school's configuration, if it would.
  */
-refusal: ConstraintRefusalView | null, };
+refusal: ConstraintRefusalView | null, 
+/**
+ * Values this school has entered that no rule is currently reading.
+ *
+ * Empty when every optional rule whose inputs are populated is running, which is the
+ * state a school reaches by turning the rules on.
+ */
+unenforced: Array<UnenforcedInputView>, };

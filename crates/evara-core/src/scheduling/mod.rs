@@ -56,6 +56,7 @@
 
 pub mod availability;
 pub mod cancel;
+mod cell;
 pub mod clock;
 pub mod constraints;
 pub mod context;
@@ -87,6 +88,7 @@ pub use availability::{
     AvailabilityStatus, EffectiveWindow, SlotAvailability, SlotMask, UnavailabilityIndex,
 };
 pub use cancel::{Cancel, NeverCancel};
+pub use cell::{CellKey, CellKind, Dependency};
 pub use clock::{DurationPeriods, TimeInterval, TimeOfDay};
 pub use constraints::{
     AffectedSet, CompiledConstraint, ConstraintError, ConstraintFamily, ConstraintLevel,

@@ -29,8 +29,8 @@
 //! it reports the gap and lets the report say which question was being asked.
 
 use evara_core::scheduling::{
-    ActivityIx, AffectedSet, CompiledConstraint, ConstraintType, EntityKind, EntityRef,
-    Explanation, Problem, Violation, ViolationSink,
+    ActivityIx, AffectedSet, CellKey, CompiledConstraint, ConstraintType, Dependency, EntityKind,
+    EntityRef, Explanation, Problem, Violation, ViolationSink,
 };
 
 use crate::occupancy::Occupancy;
@@ -103,6 +103,41 @@ impl ConstraintEvaluator for ActivityScheduled {
         // The one rule in the MVP that is about the timetable as a whole: placing anything
         // changes how many things are unplaced, so every occurrence's contribution can move.
         AffectedSet::everything()
+    }
+
+    /// Whether an occurrence is placed is determined by that occurrence.
+    ///
+    /// ADR 0070's locality, stated rather than assumed: this rule is scored through the
+    /// occurrences its violations name, and ADR 0071's cell machinery never touches it.
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Local, so one occurrence's footprint is the occurrence itself.
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Unreachable for a local rule: the scorer reads [`Self::dependency`] first.
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
     }
 
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {

@@ -535,7 +535,25 @@ fn cause_of(verdict: &PlacementVerdict) -> UnplacedCause {
             // impossible — which is a property of the arrangement around it, not of the
             // occurrence. `BlockedByPlacements` is already the default and is the honest
             // answer; naming an impossibility here would overclaim.
-            ConstraintType::ActivityFixed | ConstraintType::ActivityScheduled => {}
+            //
+            // `periods-per-cycle` reaches the same arm for a different reason: it is
+            // structural and names **no** occurrence, so it can never appear in a
+            // candidate's blocking list at all. Both are spelled out rather than left to a
+            // `_`, because the enum is a stored contract and a wildcard would stop the
+            // compiler asking about the next type.
+            ConstraintType::ActivityFixed
+            | ConstraintType::ActivityScheduled
+            | ConstraintType::PeriodsPerCycle => {}
+            // A workload ceiling refused this candidate because the teacher's day or cycle
+            // is full. That is a property of the **arrangement** — another lesson elsewhere
+            // could move and free the capacity — so it is `BlockedByPlacements` and never an
+            // impossibility. `UnplacedCause::is_impossible` is the one place that difference
+            // is decided and only a property of the *problem* may be phrased as impossible;
+            // a ceiling the demand genuinely cannot fit under is M3's counting argument to
+            // make, not this one's.
+            ConstraintType::TeacherMaxPerDay | ConstraintType::TeacherMaxPerCycle => {
+                return UnplacedCause::BlockedByPlacements;
+            }
         }
     }
     cause

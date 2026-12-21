@@ -24,12 +24,19 @@ Resolved items move into [adr/](adr/).
 > representability turns out to be decidable — four of M14's thirteen rules pass and nine
 > cannot, in any phrasing.
 > [adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md) is the record.
-> **D50, D51 and D52** are below in their own section; the first gates M14 Stage 2 and needs an
-> ADR before the trait it changes is changed.
+> **D50, D51 and D52** are below in their own section.
 >
-> **Two new risks, R13 and R14.** The second is already fixed and is recorded for what it says
-> about the gate: two of the nine implemented rules had been passing every differential
-> property **vacuously** since M6, and nothing said so.
+> **M14 Stage 2 resolved D50 and closed R13.** `ConstraintEvaluator` gained a declared
+> dependency footprint and a cell driver —
+> [adr/0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md) — which is the mechanism
+> D40's remainder was waiting for; **D40 itself stays partly resolved**, because cell closure
+> is an obligation each counting rule takes on and only two of the nine are written. R13's
+> fix is a bound, a proof that the aggregate fits, and checked arithmetic beneath both.
+> **D51 and D52 remain open** and gate Stages 5 and 3.
+>
+> **Two new risks, R13 and R14, both now fixed.** R14 is recorded for what it says about the
+> gate: two of the nine implemented rules had been passing every differential property
+> **vacuously** since M6, and nothing said so.
 >
 > **One existing risk now has a number.** R3 below says *"constraint count is the real
 > scope"* and asks for a measurement. The measurement is **nine implemented of about
@@ -1028,7 +1035,19 @@ thing that *reads* it ships in the same milestone.
 delivery grounds (ship the rules, let a later milestone optimise) and is exactly how the
 current defect arose.
 
-### D40 — How is a counting soft rule formulated so no violation names more than two occurrences? ◐ PARTLY RESOLVED 2026-12-20
+### D40 — How is a counting soft rule formulated so no violation names more than two occurrences? ◐ PARTLY RESOLVED 2026-12-20 · mechanism closed 2026-12-21
+
+> **M14 Stage 2 update.** The *"what to do about the nine"* half is closed:
+> [adr/0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md) is the mechanism, D50 below
+> is the approval, and two of the nine — `teacher-max-per-day` and `teacher-max-per-cycle` —
+> are implemented against it and verified by differential properties A and B.
+>
+> **D40 is not fully resolved and must not be recorded as such.** The mechanism exists and two
+> rules satisfy it; the other seven are unwritten. Cell closure and footprint completeness are
+> obligations a rule takes on one at a time, not properties the architecture confers, so each
+> future counting rule owes its own evidence and the gate is what collects it. What Stage 2
+> settles is that the obligations are **expressible and checkable**, which is what was in
+> doubt.
 
 > **Answered in M14 Stage 1 for four of M14's thirteen rules, and shown to have no answer for
 > the other nine.** [adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md)
@@ -1233,15 +1252,27 @@ Three, all **open**, raised by
 gates Stage 2 and needs an ADR before the trait it changes is changed; the other two are
 product decisions about what a rule *means*, which this repository does not invent.
 
-### D50 — May `ConstraintEvaluator` gain a dependency footprint and a cell driver? ⏸ OPEN
+### D50 — May `ConstraintEvaluator` gain a dependency footprint and a cell driver? ✅ RESOLVED 2026-12-21
 
-**Gates M14 Stage 2, and so Stages 5 and 6. The remainder of D40.**
+**Approved and implemented in M14 Stage 2.
+[adr/0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md) is the record.**
 
-Nine of M14's thirteen rules cannot be expressed as violations determined by the occurrences
-they name ([adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md) §4), so
-the incremental identity does not hold for them in any phrasing.
+`ConstraintEvaluator` gained three members — `dependency`, `footprint` and `evaluate_cell` —
+and `evara_core::scheduling::cell` the vocabulary they are stated in. Ten of the twelve
+registered types answer `Dependency::Local` and are scored exactly as they were before;
+`teacher-max-per-day` and `teacher-max-per-cycle` partition into (teacher, day) and
+(teacher, cycle) cells, and `periods-per-cycle` has cells and an **empty** footprint, which is
+how *"no move can change this"* is expressed rather than asserted. Differential properties A
+and B hold the two obligations — cell closure and footprint completeness — and three negative
+controls prove the gate can fail. No hand-written per-rule delta was added, so ADR 0041 stands.
 
-**Recommendation: a declared dependency footprint and cell recomputation** — the smallest change
+**D40's remainder closes with it**, for the two rules Stage 2 implements and for no others: the
+contract is per rule, and each future counting rule owes cell closure and footprint
+completeness independently. See D40 above.
+
+**The recommendation as it stood, kept because the reasoning is what was approved:**
+
+**A declared dependency footprint and cell recomputation** — the smallest change
 that makes a counting rule correct, and a *generalisation* of the existing identity rather than
 a replacement. An evaluator that cannot satisfy locality declares the **cells** its contribution
 partitions into — a (teacher, day), a (teacher, cycle), a (group, subject, day) — and offers an
@@ -1258,13 +1289,12 @@ Two new gate properties come with it, both brute-forceable over the fixtures: th
 `evaluate_cell` over every cell equals `evaluate`, and the footprint contains **every** cell
 whose contribution changed.
 
-**What would settle it:** an explicit answer, because it changes a trait three crates depend on
-and because the alternative is defensible. **The alternative, if it is refused:**
-`IncrementalScorer` falls back to recomputing the reference score whenever a non-local rule is
-configured — correct, `O(occurrences)` per probe instead of `O(neighbourhood)`, and honest about
-being slow. The proposal's §4.3 lists the four alternatives that were rejected and why.
-
-**Needs an ADR before the trait changes.**
+**The alternative, had it been refused:** `IncrementalScorer` falls back to recomputing the
+reference score whenever a non-local rule is configured — correct, `O(occurrences)` per probe
+instead of `O(neighbourhood)`, and honest about being slow. The proposal's §4.3 lists the four
+alternatives that were rejected and why; ADR 0071 adds a fifth that was found while building it
+(inferring the footprint from the violations a cell produces, which cannot work because a cell
+under its limit produces none and is still a cell a move can change).
 
 ### D51 — Is `spread-across-days` a penalty per same-day pair, or the excess beyond one a day? ⏸ OPEN
 
@@ -1347,8 +1377,11 @@ occurrence, and putting the previous state back. The rules answer against a real
   assertion in this gate without ever producing a violation in it. A coverage property now
   refuses that, and a negative-control mutation test proves a deliberately wrong delta is
   caught.
-- **Nine of M14's thirteen rules cannot satisfy the identity in any phrasing** — D50. Until it
-  is answered, this risk is the reason Stage 2 has not begun.
+- **Nine of M14's thirteen rules cannot satisfy the identity in any phrasing** — D50, resolved
+  in Stage 2 by giving a rule a way to declare what it *is* determined by
+  ([adr/0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md)). Two of the nine are
+  implemented and the gate holds them to cell closure and footprint completeness; the other
+  seven owe their own evidence, so this risk is reduced rather than retired.
 
 ### R2 — Solver quality is open-ended work — *measured in M6, baselines still owed*
 
@@ -1706,9 +1739,40 @@ cannot be made authoritative without a daemon — which ADR 0001 forbids.
 single-file SQLite supports (R8's territory), and this risk is a narrower instance of it: the
 transfer path makes the collision *silent* on one platform rather than creating it.
 
-### R13 — A constraint weight near the integer ceiling wraps silently
+### R13 — A constraint weight near the integer ceiling wraps silently — **fixed in M14 Stage 2**
 
-Raised by M14 Stage 1.
+Raised by M14 Stage 1, brought forward from Stage 6 and closed.
+
+> **The fix, as shipped.** Three parts, because a bound alone is not enough — the brief is
+> right that *"a repository weight bound alone is insufficient unless the maximum aggregate
+> penalty is also proven to fit"*:
+>
+> 1. **A bound, refused and never clamped.** `CompiledConstraint::MAX_WEIGHT` is `1_000_000`,
+>    checked by the repository (beside the negative check, where every other value-level rule
+>    lives) and again by `Registry::compile_row`, so a row that got past an older build is
+>    refused on read rather than rewritten. An existing project holding a larger weight gets
+>    `ConstraintError::WeightTooLarge` naming the bound, and M13's screen shows it as the
+>    configuration the engine will not run, against the **weight** control. Nothing clamps,
+>    nothing migrates, nothing is silently repaired.
+> 2. **The aggregate is proven to fit.** One violation contributes at most
+>    `MAX_WEIGHT × MAX_PERIODS` = 10⁶ × 10⁴ = 10¹⁰. `i64::MAX` is 9.22 × 10¹⁸, so a level
+>    overflows only above 9.2 × 10⁸ violations; the densest rules are pairwise at
+>    `n(n−1)/2`, which needs **n > 42 000 occurrences** — twenty times the largest problem
+>    this engine has been measured at. `the_arithmetic_premise_holds` asserts the figures
+>    rather than leaving them in prose.
+> 3. **Checked arithmetic underneath, in the safe direction.** `CompiledConstraint::penalty`
+>    multiplies with `checked_mul` and yields `i64::MIN` rather than wrapping;
+>    `Score::plus` and `Score::minus` saturate. Saturation is **defence in depth beneath a
+>    proven premise**, not the primary mechanism, which answers Stage 1's objection to it: it
+>    is reachable only by a problem beyond the premise, and it degrades towards *worse* —
+>    `a_saturated_score_is_still_worse_than_any_reachable_one` asserts the direction, so
+>    lexicographic ordering, score direction and `Score::PERFECT` all survive. A release
+>    build cannot rank an invalid timetable above a valid one through overflow.
+>
+> **No migration and no persisted-format change.** `weight` is still `INTEGER`, a stored score
+> is still three `i64`s, and every existing project remains readable.
+
+**The risk as raised, kept for the record:**
 
 `constraint_instance.weight` is `INTEGER NOT NULL DEFAULT 1 CHECK (weight >= 0)` (`V16:94`)
 with **no upper bound**. The repository refuses a negative weight
@@ -1723,17 +1787,19 @@ clean one — the hard field going positive is the worst available outcome, beca
 weight, no import writes one, and the shipped default is `1`. It is a latent arithmetic hazard
 rather than a live defect, which is why it is a risk and not a bug report.
 
-**Why it is not fixed here.** M14 Stage 1 changes no production scoring semantics, and both
-candidate fixes are one: a bound in the repository's `validate`, beside the negative check,
-where every other value-level rule already lives.
-`a_weight_near_the_integer_ceiling_is_a_known_limit_rather_than_a_silent_wrap` records the
+**Why it was not fixed in Stage 1.** M14 Stage 1 changed no production scoring semantics, and
+both candidate fixes are one: a bound in the repository's `validate`, beside the negative
+check, where every other value-level rule already lives.
+`a_weight_near_the_integer_ceiling_is_a_known_limit_rather_than_a_silent_wrap` recorded the
 boundary without tripping over it.
 
-**Recommended fix: M14 Stage 6.** A documented upper bound on `weight` — a figure that cannot
-overflow when multiplied by the largest plausible violation count — refused by the repository
-and explained by the screen. Not a saturating `Score::plus`: saturation would silently
-compress two very different timetables into the same figure, which is the same class of lie
-one level quieter.
+**Stage 1's recommendation, and where it was right and wrong.** It recommended a documented
+upper bound and argued **against** a saturating `Score::plus`, on the grounds that saturation
+*"would silently compress two very different timetables into the same figure"*. That objection
+is correct about saturation used **as the mechanism** and does not apply to saturation used
+**beneath a proven bound**: with §2's premise in place the saturating path is unreachable for
+any configuration the repository accepts, and the two timetables it would merge are both
+already catastrophic. Stage 2 took both, in that order.
 
 ### R14 — Two rules were passing the differential gate vacuously — **fixed in M14 Stage 1**
 

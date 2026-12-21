@@ -31,8 +31,8 @@
 //! `timeslot.is_teaching` rather than inferring teachability from a period's label.
 
 use evara_core::scheduling::{
-    ActivityIx, AffectedSet, CompiledConstraint, ConstraintType, EntityKind, EntityRef,
-    Explanation, Problem, TimeslotIx, Violation, ViolationSink, runs_on,
+    ActivityIx, AffectedSet, CellKey, CompiledConstraint, ConstraintType, Dependency, EntityKind,
+    EntityRef, Explanation, Problem, TimeslotIx, Violation, ViolationSink, runs_on,
 };
 
 use crate::occupancy::{Occupancy, Placed, day_label};
@@ -93,6 +93,41 @@ impl ConstraintEvaluator for DurationContiguous {
         AffectedSet::of(vec![changed])
     }
 
+    /// A run is determined by the one occurrence that occupies it.
+    ///
+    /// ADR 0070's locality, stated rather than assumed: this rule is scored through the
+    /// occurrences its violations name, and ADR 0071's cell machinery never touches it.
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Local, so one occurrence's footprint is the occurrence itself.
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Unreachable for a local rule: the scorer reads [`Self::dependency`] first.
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
+    }
+
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
         explanation(
             problem,
@@ -144,6 +179,41 @@ impl ConstraintEvaluator for NoTeachingInPeriod {
         changed: ActivityIx,
     ) -> AffectedSet {
         AffectedSet::of(vec![changed])
+    }
+
+    /// A run is determined by the one occurrence that occupies it.
+    ///
+    /// ADR 0070's locality, stated rather than assumed: this rule is scored through the
+    /// occurrences its violations name, and ADR 0071's cell machinery never touches it.
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Local, so one occurrence's footprint is the occurrence itself.
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Unreachable for a local rule: the scorer reads [`Self::dependency`] first.
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
     }
 
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {

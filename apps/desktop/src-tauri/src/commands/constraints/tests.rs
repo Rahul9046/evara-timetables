@@ -51,12 +51,25 @@ impl Harness {
         Self::with_unsupported(&[])
     }
 
+    /// The same campus, plus the stored values M14's optional rules read.
+    ///
+    /// Two teachers with a daily ceiling and one of those also with a cycle ceiling, and one
+    /// course declaring a target. The asymmetry is the point: the three figures are counted
+    /// independently and a test that made them equal could not tell them apart.
+    fn with_populated_inputs() -> Self {
+        Self::build(&[], true)
+    }
+
     /// The same campus, plus rows naming rules this build does not implement.
     ///
     /// Seeded through the fixture rather than through a command, because no command can
     /// create one: `Constraints::create` refuses an unknown `type_key`, and that refusal is
     /// the behaviour being relied on. See `School::constraint_from_a_newer_build`.
     fn with_unsupported(keys: &[&str]) -> Self {
+        Self::build(keys, false)
+    }
+
+    fn build(keys: &[&str], populate: bool) -> Self {
         let mut project = Project::named("northgate");
         let mut first = School::new(&mut project, "Northgate High", &["Main"], 5);
         first.with_term(&mut project);
@@ -67,6 +80,21 @@ impl Harness {
             .iter()
             .map(|key| first.constraint_from_a_newer_build(&mut project, key))
             .collect();
+
+        if populate {
+            let capped = first.teacher(&mut project, "Okafor");
+            let daily_only = first.teacher(&mut project, "Pereira");
+            // A third with nothing, so "every teacher" and "the ones with a ceiling" are
+            // different numbers and a count that returned the roster would fail.
+            first.teacher(&mut project, "Quill");
+            first.cap_teacher(&mut project, capped, Some(5), Some(22));
+            first.cap_teacher(&mut project, daily_only, Some(4), None);
+
+            let subject = first.subject(&mut project, "Mathematics");
+            first.section(&mut project, subject, "9MAT-A", None, None, Some(4), false);
+            // A section declaring nothing, for the same reason.
+            first.section(&mut project, subject, "9MAT-B", None, None, None, false);
+        }
 
         let directory = project.directory().to_path_buf();
         let path = project.path().to_path_buf();
@@ -150,7 +178,7 @@ fn kind_of(error: &SetupError) -> &'static str {
 #[test]
 fn every_registered_type_is_exposed_with_the_registrys_own_answers() {
     let exposed = registered_types();
-    assert_eq!(exposed.len(), 9, "all nine, and nothing invented");
+    assert_eq!(exposed.len(), 12, "all twelve, and nothing invented");
 
     for (view, kind) in exposed.iter().zip(Registry::types()) {
         assert_eq!(view.key, kind.key(), "order follows evaluation order");
@@ -198,34 +226,103 @@ fn every_published_schema_is_the_json_a_form_can_be_generated_from() {
 }
 
 #[test]
-fn an_unconfigured_school_shows_every_rule_at_its_shipped_level() {
-    // ADR 0039: the nine are mandatory in the registry. No row exists, and every one of them
-    // is nevertheless in force — which is exactly what the screen must not render as "off".
+fn an_unconfigured_school_runs_the_mandatory_rules_and_no_optional_one() {
+    // ADR 0039: the nine mandatory rules are mandatory in the registry. No row exists, and
+    // every one of them is nevertheless in force — which is exactly what the screen must not
+    // render as "off".
+    //
+    // **And the three optional rules are off**, which the screen must not render as a defect.
+    // The two blanks look identical in `effective` and are told apart by `status`.
     let harness = Harness::new();
     let overview = harness.overview();
 
-    assert_eq!(overview.rules.len(), 9);
+    assert_eq!(overview.rules.len(), 12);
     assert!(overview.refusal.is_none());
     assert!(overview.unsupported.is_empty());
 
+    let mut running = 0;
+    let mut inactive = 0;
     for rule in &overview.rules {
         assert!(rule.instances.is_empty(), "{} has no row", rule.meta.key);
-        let effective = rule
-            .effective
-            .as_ref()
-            .expect("an unconfigured school compiles");
-        assert_eq!(effective.level, rule.meta.default_level);
-        assert_eq!(effective.weight, rule.meta.default_weight);
-        assert_eq!(
-            effective.instance_id, None,
-            "{} runs from the registry, not from a row",
-            rule.meta.key
-        );
+
+        if rule.meta.mandatory {
+            running += 1;
+            assert_eq!(rule.status, ConstraintRuleStatus::ShippedDefault);
+            let effective = rule
+                .effective
+                .as_ref()
+                .expect("a mandatory rule runs with no row");
+            assert_eq!(effective.level, rule.meta.default_level);
+            assert_eq!(effective.weight, rule.meta.default_weight);
+            assert_eq!(
+                effective.instance_id, None,
+                "{} runs from the registry, not from a row",
+                rule.meta.key
+            );
+        } else {
+            inactive += 1;
+            assert_eq!(
+                rule.status,
+                ConstraintRuleStatus::InactiveDefault,
+                "{} must be off and visibly so",
+                rule.meta.key
+            );
+            assert!(
+                rule.effective.is_none(),
+                "{} is not running, so nothing may imply a level it runs at",
+                rule.meta.key
+            );
+        }
     }
+    assert_eq!((running, inactive), (9, 3));
 }
 
 #[test]
-fn the_nine_group_into_the_three_families_the_catalogue_names() {
+fn turning_an_optional_rule_on_and_off_is_two_distinguishable_states() {
+    // §12's five states, and the two that did not exist before M14. *Remove* means something
+    // different in each, so a screen that could not tell them apart would offer the wrong
+    // confirmation.
+    let harness = Harness::new();
+    let kind = ConstraintType::TeacherMaxPerDay;
+
+    let on = tuning(harness.school, kind);
+    let created = create(&harness.state, &on).expect("an optional rule can be turned on");
+
+    let overview = harness.overview();
+    let rule = overview
+        .rules
+        .iter()
+        .find(|r| r.meta.key == "teacher-max-per-day")
+        .expect("registered");
+    assert_eq!(rule.status, ConstraintRuleStatus::Configured);
+    assert!(rule.effective.is_some(), "it is running");
+
+    // And off again, through the same row.
+    let mut off = tuning(harness.school, kind);
+    off.enabled = false;
+    update(&harness.state, created.id, off, created.rev).expect("and turned off again");
+
+    let overview = harness.overview();
+    let rule = overview
+        .rules
+        .iter()
+        .find(|r| r.meta.key == "teacher-max-per-day")
+        .expect("registered");
+    assert_eq!(
+        rule.status,
+        ConstraintRuleStatus::TurnedOff,
+        "off because somebody said so, not because it ships that way"
+    );
+    assert!(rule.effective.is_none(), "and nothing claims it is running");
+    assert_eq!(
+        rule.instances.len(),
+        1,
+        "the row is kept, so it can come back"
+    );
+}
+
+#[test]
+fn the_twelve_group_into_the_four_families_the_catalogue_names() {
     let mut seen: Vec<&str> = registered_types()
         .iter()
         .map(|view| view.family.key())
@@ -237,7 +334,8 @@ fn the_nine_group_into_the_three_families_the_catalogue_names() {
         vec![
             "availability-and-time",
             "clashes-and-capacity",
-            "frequency-and-distribution"
+            "frequency-and-distribution",
+            "teacher-workload-and-comfort"
         ]
     );
 }
@@ -725,21 +823,35 @@ fn a_stored_rule_this_build_cannot_run_is_reported_and_never_discarded() {
 #[test]
 fn existing_evaluation_behaviour_is_unchanged_by_this_milestone() {
     // Test 17. The configuration surface must not have moved what the engine does: an
-    // unconfigured project compiles to exactly `Registry::mandatory()`, and the overview is
+    // unconfigured project compiles to exactly `Registry::defaults()`, and the overview is
     // a projection of that rather than a second answer.
+    //
+    // **M14 Stage 2's own version of the same promise.** Three types joined the registry and
+    // an unconfigured project evaluates exactly what it evaluated before — nine rules, at the
+    // same levels and the same weights. A school that upgrades and opens its project gets the
+    // timetable it got yesterday.
     let harness = Harness::new();
     let compiled = Registry::compile(&[], None).expect("no rows is always valid");
-    assert_eq!(compiled, Registry::mandatory());
+    assert_eq!(compiled, Registry::defaults());
+    assert_eq!(compiled.len(), 9, "the nine that were there before M14");
 
     let overview = harness.overview();
     for rule in &overview.rules {
-        let shipped = compiled
+        match compiled
             .iter()
             .find(|c| c.constraint_type.key() == rule.meta.key)
-            .expect("one per type");
-        let effective = rule.effective.as_ref().expect("compiles");
-        assert_eq!(effective.level, shipped.level);
-        assert_eq!(effective.weight, shipped.weight);
+        {
+            Some(shipped) => {
+                let effective = rule.effective.as_ref().expect("compiles and runs");
+                assert_eq!(effective.level, shipped.level);
+                assert_eq!(effective.weight, shipped.weight);
+            }
+            None => assert!(
+                !rule.meta.mandatory && rule.effective.is_none(),
+                "{} is absent from the compiled set, so it must be an optional rule that is                  off — a mandatory one missing here would be a safety rule silently gone",
+                rule.meta.key
+            ),
+        }
     }
 }
 
@@ -870,5 +982,198 @@ fn reading_one_row_back_is_what_a_conflicted_form_offers() {
             .expect("read"),
         None,
         "a row that is gone is `null`, not an error"
+    );
+}
+
+// =======================================================================================
+// M14 Stage 2 — optional rules, their five states, and the values nothing is reading
+// =======================================================================================
+
+/// The rule view for one type, from an overview already taken.
+fn row(overview: &ConstraintOverview, kind: ConstraintType) -> &ConstraintRuleView {
+    overview
+        .rules
+        .iter()
+        .find(|rule| rule.meta.key == kind.key())
+        .expect("every registered rule is listed")
+}
+
+#[test]
+fn an_unconfigured_optional_rule_is_inactive_and_an_unconfigured_mandatory_one_is_not() {
+    // The defect proposal §11.2 names, asserted from the surface a user sees. Before Stage 2
+    // `Registry::mandatory()` returned every type, so this rule would have been `in force`
+    // at its shipped weight in a project that never asked for it.
+    let harness = Harness::new();
+    let overview = harness.overview();
+
+    for kind in [
+        ConstraintType::TeacherMaxPerDay,
+        ConstraintType::TeacherMaxPerCycle,
+        ConstraintType::PeriodsPerCycle,
+    ] {
+        let rule = row(&overview, kind);
+        assert!(!rule.meta.mandatory, "{} ships optional", kind.key());
+        assert_eq!(
+            rule.status,
+            ConstraintRuleStatus::InactiveDefault,
+            "{} must be off in a project that configured nothing",
+            kind.key()
+        );
+        assert!(
+            rule.effective.is_none(),
+            "{} must run nothing, at no level and no weight",
+            kind.key()
+        );
+    }
+
+    let mandatory = row(&overview, ConstraintType::TeacherClash);
+    assert_eq!(mandatory.status, ConstraintRuleStatus::ShippedDefault);
+    assert!(
+        mandatory.effective.is_some(),
+        "ADR 0039 is unchanged for the nine"
+    );
+}
+
+#[test]
+fn switching_an_optional_rule_on_and_off_moves_it_between_two_different_offs() {
+    let harness = Harness::new();
+    let mut input = tuning(harness.school, ConstraintType::TeacherMaxPerDay);
+    let stored = create(&harness.state, &input).expect("create");
+
+    let on = harness.overview();
+    let rule = row(&on, ConstraintType::TeacherMaxPerDay);
+    assert_eq!(rule.status, ConstraintRuleStatus::Configured);
+    assert_eq!(
+        rule.effective.as_ref().map(|held| held.level),
+        Some(ConstraintLevel::Hard),
+        "an enabled optional row is what makes the rule run"
+    );
+
+    input.enabled = false;
+    update(&harness.state, stored.id, input, stored.rev).expect("disable");
+
+    let off = harness.overview();
+    let rule = row(&off, ConstraintType::TeacherMaxPerDay);
+    assert_eq!(
+        rule.status,
+        ConstraintRuleStatus::TurnedOff,
+        "a deliberate off is not the same state as never having asked"
+    );
+    assert!(
+        rule.effective.is_none(),
+        "proposal §11.2's second defect: a disabled row must not compile to an active rule"
+    );
+    assert_eq!(
+        rule.instances.len(),
+        1,
+        "and the configuration is kept, so switching it back on restores it"
+    );
+}
+
+#[test]
+fn a_stored_ceiling_no_rule_is_reading_is_disclosed_with_its_figure() {
+    let harness = Harness::with_populated_inputs();
+    let overview = harness.overview();
+
+    let daily = overview
+        .unenforced
+        .iter()
+        .find(|held| held.type_key == ConstraintType::TeacherMaxPerDay.key())
+        .expect("two teachers hold a daily ceiling and no rule reads it");
+    assert_eq!(daily.count, 2);
+    assert_eq!(daily.records, "teachers");
+
+    let cycle = overview
+        .unenforced
+        .iter()
+        .find(|held| held.type_key == ConstraintType::TeacherMaxPerCycle.key())
+        .expect("one teacher holds a cycle ceiling");
+    assert_eq!(cycle.count, 1, "the three figures are counted separately");
+
+    let target = overview
+        .unenforced
+        .iter()
+        .find(|held| held.type_key == ConstraintType::PeriodsPerCycle.key())
+        .expect("one course declares a target");
+    assert_eq!(target.count, 1);
+    assert_eq!(target.records, "courses");
+}
+
+#[test]
+fn the_disclosure_goes_away_when_the_rule_is_switched_on() {
+    // What makes it a disclosure rather than a warning: the remedy removes it, and nothing
+    // in Evara applies the remedy on the user's behalf.
+    let harness = Harness::with_populated_inputs();
+    create(
+        &harness.state,
+        &tuning(harness.school, ConstraintType::TeacherMaxPerDay),
+    )
+    .expect("switch the daily ceiling on");
+
+    let overview = harness.overview();
+    assert!(
+        !overview
+            .unenforced
+            .iter()
+            .any(|held| held.type_key == ConstraintType::TeacherMaxPerDay.key()),
+        "the rule is reading the values now"
+    );
+    assert!(
+        overview
+            .unenforced
+            .iter()
+            .any(|held| held.type_key == ConstraintType::TeacherMaxPerCycle.key()),
+        "and the one still switched off is still disclosed"
+    );
+}
+
+#[test]
+fn a_school_that_entered_nothing_is_told_nothing() {
+    let harness = Harness::new();
+    assert!(
+        harness.overview().unenforced.is_empty(),
+        "an empty list is the ordinary answer: there is no value going unapplied"
+    );
+}
+
+#[test]
+fn an_unreadable_row_puts_every_rule_in_the_not_compiled_state() {
+    // Compilation is all-or-nothing, so one bad row is not one bad rule. The screen showing
+    // twelve shipped defaults here would be describing an engine that is not running.
+    let harness = Harness::with_unsupported(&["a-rule-from-the-future"]);
+    let overview = harness.overview();
+    assert!(overview.refusal.is_some());
+    assert!(
+        overview
+            .rules
+            .iter()
+            .all(|rule| rule.status == ConstraintRuleStatus::NotCompiled),
+        "every rule, mandatory ones included"
+    );
+}
+
+#[test]
+fn a_rule_naming_another_term_still_runs_its_shipped_default() {
+    // The distinction between *not in force for this term* and *not in force at all*, which
+    // the five states have to keep apart for a mandatory rule as well as an optional one.
+    let harness = Harness::new();
+    let mut input = tuning(harness.school, ConstraintType::TeacherClash);
+    input.term_id = Some(harness.term);
+    input.weight = 7;
+    create(&harness.state, &input).expect("create");
+
+    let whole_year = harness.overview_for(None);
+    let rule = row(&whole_year, ConstraintType::TeacherClash);
+    assert_eq!(
+        rule.status,
+        ConstraintRuleStatus::ShippedDefault,
+        "the row applies elsewhere, so what runs is the registry's own"
+    );
+    assert_eq!(rule.effective.as_ref().map(|held| held.weight), Some(1));
+
+    let in_term = harness.overview_for(Some(harness.term));
+    assert_eq!(
+        row(&in_term, ConstraintType::TeacherClash).status,
+        ConstraintRuleStatus::Configured
     );
 }

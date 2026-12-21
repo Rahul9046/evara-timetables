@@ -76,6 +76,7 @@ tempted to undo it without knowing why.
 | [0068](0068-the-compiled-capability-surface-is-what-ships.md) | The compiled capability surface is what ships, so packaging verifies that rather than a bundled file that does not exist | Accepted — supersedes M12 proposal §10.4 step 5 |
 | [0069](0069-the-configuration-surface-reads-the-registry.md) | The constraint configuration surface reads the registry, never seeds a row, and keeps the project's refusal and the engine's apart | Accepted — closes §2.9 G-1 |
 | [0070](0070-the-incremental-identity-requires-non-interference.md) | The incremental identity requires non-interference, not a two-occurrence arity; representability is decidable and nine of M14's thirteen rules fail it | Accepted — settles **D40** for four rules, raises **D50** for nine |
+| [0071](0071-a-cell-rule-declares-what-it-depends-on.md) | A rule that cannot satisfy locality declares the aggregation cells it partitions into, and the scorer recomputes the cells a move touches | Accepted — settles **D50**, completes [0070](0070-the-incremental-identity-requires-non-interference.md)'s half of **D40** |
 
 Statuses: **Proposed** (awaiting a decision), **Accepted**, **Superseded by NNNN**,
 **Deprecated**. Accepted records are not edited to reflect a change of mind — a new

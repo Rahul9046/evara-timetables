@@ -15,7 +15,7 @@ and understand exactly why a change is or is not allowed.
 > **Status: in development.** Phases 0–10 of Milestone 1 are implemented — a project is
 > created, set up, validated, generated, viewed, edited by hand, repaired, moved between
 > installations as a portable file, and **written out as a CSV, an Excel workbook or a printed
-> page** — and the nine scheduling rules Evara enforces are now **configurable** from a
+> page** — and the scheduling rules Evara enforces are now **configurable** from a
 > Constraints screen. Packaging is built but unaccepted.
 >
 > One limitation is worth knowing before you rely on printing: Evara prints through the
@@ -57,15 +57,23 @@ told precisely why an invalid move is invalid; save, close and reopen without lo
 whole project and import it into another installation; print and export timetable views.
 
 > **What "configure the scheduling rules" does and does not mean today.** Evara implements
-> **nine** of the fifty-four types catalogued in
-> [docs/CONSTRAINTS.md](docs/CONSTRAINTS.md), all of them correctness rules at `HARD` or
-> `MEDIUM`. They are evaluated whether or not you configure anything — configuring one changes
-> how much it matters, never whether it is checked, and a rule that keeps a timetable usable
-> cannot be weakened below the level Evara ships.
+> **twelve** of the fifty-four types catalogued in
+> [docs/CONSTRAINTS.md](docs/CONSTRAINTS.md), and they divide two ways.
 >
-> **No soft constraint type exists, and nothing optimises a preference.** A discouraged time
-> and a teacher's maximum periods per day are recorded and are not yet scheduled around. That
-> is the next milestone's work, and this file will say so until it lands.
+> **Nine are correctness rules** at `HARD` or `MEDIUM`, evaluated whether or not you configure
+> anything — configuring one changes how much it matters, never whether it is checked, and a
+> rule that keeps a timetable usable cannot be weakened below the level Evara ships.
+>
+> **Three are optional and ship switched off**: a teacher's maximum teaching periods a day,
+> their maximum a cycle, and whether a course has as many lessons entered as it says it needs.
+> Installing this version changes no existing timetable; those rules do nothing until a school
+> turns them on in the Constraints screen, and if you have already entered teacher limits or
+> course targets that screen tells you how many and that nothing is applying them yet.
+>
+> **Nothing optimises a preference yet.** A discouraged time is still recorded and not
+> scheduled around, and even for the three new rules Evara *finds, reports and scores* a
+> violation rather than moving a lesson to avoid one. The optimiser is later work in the same
+> milestone, and this file will say so until it lands.
 
 ## Platforms
 

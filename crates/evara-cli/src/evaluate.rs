@@ -100,7 +100,10 @@ fn evaluate_fixture(name: &str, seed: u64, json: bool) -> Result<Outcome, String
         format!("no fixture is called {name:?}. Run `evara evaluate --list` to see them.")
     })?;
 
-    let rules = Registry::mandatory();
+    // A fixture carries no stored configuration, so this is the question `Registry::defaults`
+    // answers: what an unconfigured project evaluates. Nine of the twelve — M14 Stage 2 ships
+    // its three optional types off, so `evara evaluate <fixture>` scores exactly what it did.
+    let rules = Registry::defaults();
     let mut broken = false;
     for (n, problem) in found.problems.iter().enumerate() {
         // A fixture's arrangement names which problem it is for, and only one of a

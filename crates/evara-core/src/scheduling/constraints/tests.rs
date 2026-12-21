@@ -86,8 +86,8 @@ fn an_unimplemented_key_is_unknown_rather_than_guessed_at() {
     for key in [
         "room-capacity",
         "resource-clash",
-        "teacher-max-per-day",
         "spread-across-days",
+        "preferred-time",
         "",
         "Teacher-Clash",
     ] {
@@ -104,16 +104,25 @@ fn an_unimplemented_key_is_unknown_rather_than_guessed_at() {
 // =======================================================================================
 
 #[test]
-fn eight_types_are_hard_and_activity_scheduled_is_medium() {
+fn ten_types_are_hard_and_two_are_medium() {
     // `SCHEDULING-ARCHITECTURE-DECISIONS.md` §6's split, asserted rather than assumed. The
     // original M5 brief called `activity-scheduled` hard; the accepted record makes it MEDIUM,
     // and this is the test that stops it drifting back.
+    //
+    // M14 Stage 2 added two HARD ceilings — the roadmap's choice, and safe during
+    // construction because a load only ever moves *towards* a limit — and `periods-per-cycle`
+    // at MEDIUM, which is `SOLVER.md` §3's own example of what that level is for.
     let hard: Vec<&str> = ConstraintType::all()
         .iter()
         .filter(|k| k.default_level() == ConstraintLevel::Hard)
         .map(|k| k.key())
         .collect();
-    assert_eq!(hard.len(), 8, "{hard:?}");
+    assert_eq!(hard.len(), 10, "{hard:?}");
+    assert_eq!(
+        ConstraintType::PeriodsPerCycle.default_level(),
+        ConstraintLevel::Medium,
+        "an unmet period count is MEDIUM's own example"
+    );
     assert!(
         hard.contains(&"activity-fixed"),
         "§6's eighth hard type, which arrived with locks: {hard:?}"
@@ -182,14 +191,76 @@ fn a_penalty_lands_only_in_its_own_level() {
 // =======================================================================================
 
 #[test]
-fn every_implemented_type_is_mandatory_and_unnarrowable() {
+fn nine_types_are_mandatory_three_are_optional_and_none_is_narrowable() {
     // The answer to the brief's §8: the MVP set is mandatory in the registry, not stored as
     // rows, so there is no row whose deletion could disable a safety rule.
+    //
+    // **M14 Stage 2 broke the "every type" half of that and kept the rest.** Three optional
+    // types joined the registry, and the distinction they force is between *mandatory* ("no
+    // row can turn this off") and *default* ("this runs with no row at all"). All three
+    // optional types ship **off**, so the two sets happen to coincide today — asserted
+    // separately, because coinciding is a fact about this release and not a property.
+    let mandatory: Vec<&str> = ConstraintType::all()
+        .iter()
+        .filter(|k| k.is_mandatory())
+        .map(|k| k.key())
+        .collect();
+    let optional: Vec<&str> = ConstraintType::all()
+        .iter()
+        .filter(|k| !k.is_mandatory())
+        .map(|k| k.key())
+        .collect();
+
+    assert_eq!(mandatory.len(), 9, "{mandatory:?}");
+    assert_eq!(
+        optional,
+        vec![
+            "teacher-max-per-day",
+            "teacher-max-per-cycle",
+            "periods-per-cycle"
+        ],
+        "M14 Stage 2's three, and nothing else"
+    );
+
     for kind in ConstraintType::all() {
-        assert!(kind.is_mandatory(), "{} must be mandatory", kind.key());
+        assert_eq!(
+            kind.runs_unconfigured(),
+            kind.is_mandatory(),
+            "{} — every optional type ships off in this release",
+            kind.key()
+        );
         assert!(
             !kind.supports_narrowing(),
             "{} is a property of the whole timetable",
+            kind.key()
+        );
+    }
+}
+
+#[test]
+fn an_optional_type_can_be_disabled_and_run_at_any_level() {
+    // The three answers that come apart the moment a type is not mandatory, read off the one
+    // predicate the compiler, the repository and the screen all call.
+    for kind in [
+        ConstraintType::TeacherMaxPerDay,
+        ConstraintType::TeacherMaxPerCycle,
+        ConstraintType::PeriodsPerCycle,
+    ] {
+        assert!(!kind.is_mandatory(), "{}", kind.key());
+        assert!(
+            kind.permits_disabling(),
+            "{} must be switchable off — that is what optional means",
+            kind.key()
+        );
+        assert_eq!(
+            kind.permitted_levels(),
+            ConstraintLevel::all().to_vec(),
+            "{} has no floor, so all three levels are offered",
+            kind.key()
+        );
+        assert!(
+            !kind.runs_unconfigured(),
+            "{} must not reshape a timetable nobody configured it for",
             kind.key()
         );
     }
@@ -236,7 +307,7 @@ fn every_type_belongs_to_a_family_and_every_family_has_a_member() {
         assert_ne!(family.label().trim(), "");
     }
     let keys: Vec<&str> = ConstraintFamily::all().iter().map(|f| f.key()).collect();
-    assert_eq!(keys.len(), 3, "three families hold the nine types");
+    assert_eq!(keys.len(), 4, "four families hold the twelve types");
     for key in &keys {
         assert_eq!(*key, key.to_lowercase(), "{key} must be kebab-case");
         assert_eq!(keys.iter().filter(|other| *other == key).count(), 1);
@@ -255,7 +326,7 @@ fn a_mandatory_type_permits_its_shipped_level_and_everything_stronger() {
         "MEDIUM may be raised to HARD and never dropped to SOFT"
     );
 
-    for kind in ConstraintType::all() {
+    for kind in ConstraintType::all().iter().filter(|k| k.is_mandatory()) {
         assert!(
             kind.permits_level(kind.default_level()),
             "{} must permit the level it ships at",
@@ -303,13 +374,26 @@ fn the_three_levels_are_listed_strongest_first() {
 }
 
 #[test]
-fn only_duration_contiguous_reads_options() {
+fn exactly_three_types_read_options() {
+    // Drives `takes_parameters` on the configuration screen, which is how a form says
+    // "nothing to configure" rather than rendering an empty box.
     let readers: Vec<&str> = ConstraintType::all()
         .iter()
         .filter(|k| k.reads_options())
         .map(|k| k.key())
         .collect();
-    assert_eq!(readers, vec!["duration-contiguous"]);
+    assert_eq!(
+        readers,
+        vec![
+            "duration-contiguous",
+            "teacher-max-per-day",
+            "teacher-max-per-cycle"
+        ]
+    );
+    assert!(
+        !ConstraintType::PeriodsPerCycle.reads_options(),
+        "its figures are the course's data, not configuration"
+    );
 }
 
 #[test]

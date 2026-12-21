@@ -485,6 +485,50 @@ impl School {
         id
     }
 
+    /// Puts a workload ceiling on an existing teacher.
+    ///
+    /// Separate from [`School::teacher`] rather than two more parameters on it: the ceilings
+    /// matter to exactly one family of rules and every other fixture would have to pass
+    /// `None, None` to say nothing. `None` here is *no ceiling* and `Some(0)` is *no teaching
+    /// at all* — the distinction M14's workload rules turn on, so a fixture has to be able to
+    /// express both.
+    pub fn cap_teacher(
+        &mut self,
+        project: &mut Project,
+        teacher: Uuid,
+        per_day: Option<i64>,
+        per_cycle: Option<i64>,
+    ) {
+        let held = project
+            .db()
+            .people()
+            .teacher(teacher)
+            .expect("read the teacher")
+            .expect("the teacher exists");
+        project
+            .db()
+            .people()
+            .update_teacher(
+                teacher,
+                crate::Expected::Rev(held.rev),
+                &TeacherInput {
+                    school_id: self.id,
+                    code: held.code,
+                    given_name: held.given_name,
+                    family_name: held.family_name,
+                    email: held.email,
+                    home_campus_id: held.home_campus_id,
+                    fte_percent: held.fte_percent,
+                    max_periods_per_day: per_day,
+                    max_periods_per_cycle: per_cycle,
+                    max_consecutive_periods: held.max_consecutive_periods,
+                    notes: held.notes,
+                    is_active: held.is_active,
+                },
+            )
+            .expect("cap the teacher");
+    }
+
     /// Adds a student group with a declared size.
     ///
     /// `size` of `None` means *membership is the truth*, which is a different statement from

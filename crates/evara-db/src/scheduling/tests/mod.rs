@@ -1974,3 +1974,120 @@ fn the_summary_predicts_how_many_pairs_an_answer_would_settle() {
         "nothing is left to predict once the question has been answered"
     );
 }
+
+// =======================================================================================
+// Teacher workload ceilings — M14 Stage 2
+// =======================================================================================
+
+#[test]
+fn a_stored_workload_ceiling_reaches_the_compiled_problem_verbatim() {
+    // ADR 0037 §2's widening, asserted rather than assumed: the two columns have existed
+    // since `V10:69-70` and were named by nothing in scheduling until M14 Stage 2.
+    let (mut project, mut school) = tiny();
+    let first = *school.teachers.first().expect("the fixture employs two");
+    let second = *school.teachers.get(1).expect("the fixture employs two");
+
+    school.cap_teacher(&mut project, first, Some(4), Some(18));
+    // The second is capped on one axis and not the other, so a test cannot pass by carrying
+    // whichever column it happened to read into both fields.
+    school.cap_teacher(&mut project, second, None, Some(20));
+
+    let assembly = assemble(&project, &school);
+    let fact_of = |id: Uuid| {
+        assembly
+            .problem
+            .teachers
+            .iter()
+            .find(|fact| fact.id == id)
+            .expect("an employed teacher is in the problem")
+    };
+
+    assert_eq!(fact_of(first).max_periods_per_day, Some(4));
+    assert_eq!(fact_of(first).max_periods_per_cycle, Some(18));
+    assert_eq!(
+        fact_of(second).max_periods_per_day,
+        None,
+        "`NULL` is no ceiling and must not be filled in from the other column"
+    );
+    assert_eq!(fact_of(second).max_periods_per_cycle, Some(20));
+}
+
+#[test]
+fn a_zero_ceiling_is_carried_as_zero_and_never_as_absent() {
+    // The distinction every workload rule turns on: `NULL` is *no ceiling* and `0` is *no
+    // teaching at all*. A loader that mapped `0` to `None` — or `None` to `0` — would make
+    // the two indistinguishable by the time any evaluator saw them.
+    let (mut project, mut school) = tiny();
+    let teacher = *school.teachers.first().expect("the fixture employs two");
+    school.cap_teacher(&mut project, teacher, Some(0), Some(0));
+
+    let assembly = assemble(&project, &school);
+    let fact = assembly
+        .problem
+        .teachers
+        .iter()
+        .find(|held| held.id == teacher)
+        .expect("employed");
+    assert_eq!(fact.max_periods_per_day, Some(0));
+    assert_eq!(fact.max_periods_per_cycle, Some(0));
+}
+
+#[test]
+fn an_unset_ceiling_is_absent_rather_than_defaulted() {
+    // The ordinary state, and the one a default would quietly destroy: every teacher in the
+    // catalogue fixtures is uncapped, so a default of `0` would make the whole catalogue
+    // unschedulable the moment a ceiling rule was switched on.
+    let (project, school) = tiny();
+    let assembly = assemble(&project, &school);
+    assert!(
+        assembly
+            .problem
+            .teachers
+            .iter()
+            .all(|fact| fact.max_periods_per_day.is_none() && fact.max_periods_per_cycle.is_none()),
+        "no fixture teacher is capped, and the loader invents nothing"
+    );
+}
+
+#[test]
+fn both_write_paths_reach_one_representation() {
+    // The two routes a ceiling can arrive by — the Teachers screen, which carries the fields
+    // through `TeacherInput` without displaying them, and the spreadsheet importer, which
+    // writes the same columns. Neither is special-cased in the loader, and this is what says
+    // so: the same two numbers written through `update_teacher` and written directly into
+    // `teacher` produce the same `TeacherFact`.
+    let (mut project, mut school) = tiny();
+    let through_repository = *school.teachers.first().expect("two teachers");
+    let through_a_direct_write = *school.teachers.get(1).expect("two teachers");
+
+    school.cap_teacher(&mut project, through_repository, Some(6), Some(26));
+    // What the importer does, reduced to the one statement that matters. Written through the
+    // connection rather than the repository precisely so the two paths are not the same code.
+    project
+        .db()
+        .write(|tx| {
+            tx.execute(
+                "UPDATE teacher SET max_periods_per_day = 6, max_periods_per_cycle = 26
+                 WHERE id = ?1",
+                [through_a_direct_write.to_string()],
+            )?;
+            Ok(())
+        })
+        .expect("a direct column write");
+
+    let assembly = assemble(&project, &school);
+    let ceilings: Vec<_> = assembly
+        .problem
+        .teachers
+        .iter()
+        .filter(|fact| fact.id == through_repository || fact.id == through_a_direct_write)
+        .map(|fact| (fact.max_periods_per_day, fact.max_periods_per_cycle))
+        .collect();
+
+    assert_eq!(ceilings.len(), 2);
+    assert_eq!(
+        ceilings[0], ceilings[1],
+        "the loader reads a column, not a writer"
+    );
+    assert_eq!(ceilings[0], (Some(6), Some(26)));
+}

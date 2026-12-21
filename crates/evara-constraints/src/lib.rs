@@ -40,12 +40,23 @@
 //!
 //! # What is implemented
 //!
-//! Nine types — eight `HARD` and `activity-scheduled` at `MEDIUM`, which is
-//! `SCHEDULING-ARCHITECTURE-DECISIONS.md` §6's split in full. `activity-fixed` is the eighth
-//! hard type of that record and M9A implements it: locks exist as `timetable_entry.is_locked`,
-//! the caller that opened a timetable reads them into `Problem::pinned`, and the rule therefore
-//! has something to fire on. See [`pinning`] for why an *unplaced* pinned occurrence is
-//! `activity-scheduled`'s business and not its.
+//! **Twelve types since M14 Stage 2**, and they divide two ways that are easy to confuse.
+//!
+//! **Nine mandatory, three optional.** The nine are M5's eight plus M9A's `activity-fixed`:
+//! always evaluated, never disableable, never narrowable (ADR 0039). The three are M14's
+//! `teacher-max-per-day`, `teacher-max-per-cycle` and `periods-per-cycle`: **off unless a
+//! school turns them on**, because a build that silently started reshaping an existing
+//! project's timetable on the day it was installed would be the same broken promise as a rule
+//! that cannot be switched off. [`Registry::defaults`] is the set an unconfigured project
+//! evaluates and it holds nine of the twelve.
+//!
+//! **Ten local, two cell-partitioned.** The division that matters to the scorer, and
+//! [ADR 0071](../../../docs/adr/0071-a-cell-rule-declares-what-it-depends-on.md) is why it
+//! exists: a ceiling is not determined by the occurrences its violation names, so the two
+//! workload rules declare the (teacher, day) and (teacher, cycle) cells they partition into
+//! and the scorer recomputes those. `periods-per-cycle` is the third cell rule and the odd
+//! one — its cells exist and its footprint is **empty**, because no placement can change a
+//! structural shortfall. See [`ConstraintEvaluator::dependency`].
 //!
 //! Nothing here searches, optimises or writes. `evaluate` is the reference implementation
 //! `SOLVER.md` §4 describes as *"always correct, never fast"*, and [`IncrementalScorer`] is the
@@ -67,6 +78,7 @@
 mod availability;
 mod clash;
 mod completeness;
+mod course;
 mod facilities;
 mod incremental;
 mod occupancy;
@@ -74,10 +86,11 @@ mod params;
 mod pinning;
 mod registry;
 mod timing;
+mod workload;
 
 use evara_core::scheduling::{
-    ActivityIx, AffectedSet, CompiledConstraint, ConstraintType, Explanation, Problem, Violation,
-    ViolationSink,
+    ActivityIx, AffectedSet, CellKey, CompiledConstraint, ConstraintType, Dependency, Explanation,
+    Problem, Violation, ViolationSink,
 };
 
 pub use evaluation::{Completeness, EvaluationReport, evaluate, evaluate_placement};
@@ -98,6 +111,9 @@ mod differential;
 mod editing_budget;
 #[cfg(test)]
 mod tests;
+/// What M14 Stage 2 three rules find, and what they do not.
+#[cfg(test)]
+mod tests_stage2;
 
 /// One scheduling rule, evaluated against a candidate timetable.
 ///
@@ -140,13 +156,11 @@ pub trait ConstraintEvaluator: Send + Sync {
 
     /// The violations of this rule that **name** one occurrence.
     ///
-    /// # Why this is the whole of incremental scoring
+    /// # Why this is the whole of incremental scoring **for a local rule**
     ///
-    /// Every violation any implemented rule produces names at most two occurrences — two for a
-    /// clash, one for everything else — which is a property of the eight, not an accident: a
-    /// [`Violation`] carries an `activities` list and nothing in the MVP fills it with three.
-    /// So a violation that does not name `activity` cannot be changed by moving `activity`,
-    /// and
+    /// For a rule whose [`ConstraintEvaluator::dependency`] is [`Dependency::Local`], a
+    /// violation is **determined** by the occurrences it names — so moving `activity` cannot
+    /// change one that does not name it, and
     ///
     /// ```text
     /// score(after) - score(before)
@@ -157,6 +171,12 @@ pub trait ConstraintEvaluator: Send + Sync {
     /// [`IncrementalScorer`](crate::IncrementalScorer) maintains a running score with, and it
     /// is why there is no hand-written per-rule delta anywhere in this crate —
     /// `SOLVER.md` §4 calls such a delta *"the single most bug-prone part of any solver"*.
+    ///
+    /// **Arity is not what makes it exact**, and four records said it was until ADR 0070
+    /// corrected them. A violation naming at most two occurrences is necessary and not
+    /// sufficient; what is sufficient is determination. A rule that cannot offer it declares
+    /// cells instead and is scored through [`ConstraintEvaluator::evaluate_cell`] — this
+    /// driver is still implemented, still complete, and no longer the whole story.
     ///
     /// # Two drivers, one body
     ///
@@ -177,6 +197,83 @@ pub trait ConstraintEvaluator: Send + Sync {
         occupancy: &Occupancy<'_>,
         constraint: &CompiledConstraint,
         activity: ActivityIx,
+        out: &mut ViolationSink,
+    );
+
+    /// How this rule's contribution is partitioned — **all** of its cells.
+    ///
+    /// # Why a rule has to say, rather than the scorer working it out
+    ///
+    /// [ADR 0070](../../../docs/adr/0070-the-incremental-identity-requires-non-interference.md)
+    /// establishes that [`ConstraintEvaluator::evaluate_involving`]'s identity is exact only
+    /// when a violation is **determined** by the occurrences it names, and that a ceiling, a
+    /// gap, a run or an indicator never is: over one aggregation cell its penalty is a set
+    /// function of degree above two, and an arity-≤2 formulation of one does not exist.
+    ///
+    /// [ADR 0071](../../../docs/adr/0071-a-cell-rule-declares-what-it-depends-on.md) is the
+    /// answer. A rule that cannot satisfy locality returns [`Dependency::Cells`] and takes on
+    /// **cell closure**: every violation it produces belongs to exactly one of these cells,
+    /// and its existence and penalty are determined by the placements of the occurrences in
+    /// that cell. Differential property A is what holds it to that — the union of
+    /// [`ConstraintEvaluator::evaluate_cell`] over this list, **without deduplication**, is
+    /// exactly what [`ConstraintEvaluator::evaluate`] produces.
+    ///
+    /// A local rule returns [`Dependency::Local`] and is scored exactly as it was before.
+    /// Nothing about the nine rules of M5 and M9A changed.
+    ///
+    /// # This is not derivable from a violation
+    ///
+    /// `teacher-max-per-day` **names** the occurrences over the limit and is **determined by**
+    /// every occurrence of that teacher's day. Reading the first as the second is the defect
+    /// ADR 0070 demonstrates, which is why nothing in the scorer infers a footprint from
+    /// [`Violation::activities`].
+    fn dependency(
+        &self,
+        problem: &Problem,
+        occupancy: &Occupancy<'_>,
+        constraint: &CompiledConstraint,
+    ) -> Dependency;
+
+    /// Which of this rule's cells one occurrence contributes to, as the arrangement stands.
+    ///
+    /// The other half of ADR 0071. For a move of `activity` from one arrangement to another,
+    /// the scorer recomputes the cells in
+    ///
+    /// > `F = footprint(before, activity) ∪ footprint(after, activity)`
+    ///
+    /// and nothing else, so **F must contain every cell whose contribution changed**. That is
+    /// differential property B, asserted by brute force: the gate recomputes every cell either
+    /// side of every tested move and checks the changed set is contained. The brute force
+    /// belongs there and never in the candidate loop.
+    ///
+    /// An **unplaced** occurrence is in no cell, and a rule whose contribution no placement
+    /// can change returns [`Dependency::nothing`] — which is not [`Dependency::Local`], and
+    /// the difference is how `periods-per-cycle` says *"I have cells, this occurrence is in
+    /// none of them, and no move can improve me."*
+    ///
+    /// Must agree with [`ConstraintEvaluator::dependency`] about which variant it is; a
+    /// registry test asserts it, because a rule local to one question and partitioned to the
+    /// other would be scored twice or not at all.
+    fn footprint(
+        &self,
+        problem: &Problem,
+        occupancy: &Occupancy<'_>,
+        constraint: &CompiledConstraint,
+        activity: ActivityIx,
+    ) -> Dependency;
+
+    /// Every violation of this rule arising within one cell.
+    ///
+    /// The third driver, sharing one body with the other two exactly as they share one with
+    /// each other. Never called for a rule whose [`ConstraintEvaluator::dependency`] is
+    /// [`Dependency::Local`], and a cell that is not this rule's — wrong type, wrong kind —
+    /// must produce nothing rather than guessing what was meant.
+    fn evaluate_cell(
+        &self,
+        problem: &Problem,
+        occupancy: &Occupancy<'_>,
+        constraint: &CompiledConstraint,
+        cell: CellKey,
         out: &mut ViolationSink,
     );
 

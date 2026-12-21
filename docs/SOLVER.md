@@ -177,6 +177,15 @@ is an infeasible timetable" — unscheduled activities, unmet period counts, uns
 classes. It lets the solver return a *usable partial* timetable and tell the user exactly
 what it could not place, instead of returning nothing.
 
+**The arithmetic is bounded rather than assumed, since M14 Stage 2** (R13). A weight is capped
+at `CompiledConstraint::MAX_WEIGHT` = 10⁶ and a larger stored one is **refused, never
+clamped**; the worst aggregate a level can reach is proven to need more than 42 000
+occurrences to overflow an `i64`; and `penalty`'s multiplication is checked while `Score::plus`
+and `Score::minus` saturate beneath both, in the direction that makes a score *worse*. So a
+release build cannot wrap a hard penalty positive and rank an invalid timetable above a valid
+one, and `Score::PERFECT` stays the top of the order.
+[CONSTRAINT-ENGINE.md](CONSTRAINT-ENGINE.md) §6 carries the figures.
+
 ---
 
 ## 4. Constraints: a registry, not a function
@@ -282,7 +291,32 @@ and is the gate on any new constraint.
 > Since **M14 Stage 1** it also asserts that every registered rule is **exercised** — two were
 > not, and had been passing vacuously since M6 — and covers swaps, undo, long repeated sequences
 > and the probe's violation identities. `dependency.rs` is the companion module that takes the
-> precondition apart, with two negative controls proving a deliberately wrong delta is caught.
+> precondition apart, with negative controls proving a deliberately wrong delta is caught.
+>
+> **M14 Stage 2 generalised the identity rather than replacing it**
+> ([ADR 0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md)). A rule that cannot satisfy
+> locality — every ceiling, gap, run and indicator, which is nine of M14's thirteen — declares
+> the **aggregation cells** its contribution partitions into and offers `evaluate_cell`, and the
+> delta becomes
+>
+> ```text
+> Δ = [involving(after, a) − involving(before, a)]          over the local rules
+>   + Σ over c ∈ footprint(before, a) ∪ footprint(after, a)
+>       [contribution(after, c) − contribution(before, c)]  over the cell rules
+> ```
+>
+> Ten of the twelve registered rules are `Dependency::Local` and are scored exactly as before.
+> **There is still no hand-written per-rule delta** — `evaluate_cell` shares one body with the
+> rule's other two drivers, and the scorer recomputes rather than caching, because a cache plus
+> an invalidation rule is a hand-written delta wearing a different hat. The gate gained
+> **properties A and B** — cell closure, and the declared footprint containing every cell whose
+> contribution changed, brute-forced over the fixtures — and three negative controls.
+> [CONSTRAINT-ENGINE.md](CONSTRAINT-ENGINE.md) §4c is the mechanism.
+>
+> Measured on `medium` (500 occurrences, 80 teachers, release): a probe costs **4.65 µs** with
+> no cell rule active and **5.38 µs** with both teacher ceilings on, against **481 µs** for one
+> reference sweep. The construction outcome with every optional rule inactive is **identical**
+> to the pre-Stage-2 outcome, asserted as whole-outcome equality rather than compared by eye.
 
 ---
 

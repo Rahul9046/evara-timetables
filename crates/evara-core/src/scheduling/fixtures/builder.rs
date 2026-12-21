@@ -308,6 +308,8 @@ pub struct TeacherFactSpec {
     id: Option<Uuid>,
     eligible_campuses: Option<Vec<CampusIx>>,
     also_at: Vec<OtherSchool>,
+    max_periods_per_day: Option<i64>,
+    max_periods_per_cycle: Option<i64>,
 }
 
 impl TeacherFactSpec {
@@ -319,7 +321,26 @@ impl TeacherFactSpec {
             id: None,
             eligible_campuses: None,
             also_at: Vec::new(),
+            max_periods_per_day: None,
+            max_periods_per_cycle: None,
         }
+    }
+
+    /// Gives the teacher a daily ceiling.
+    ///
+    /// `None` is the default and means no ceiling; `Some(0)` means no teaching at all. Both
+    /// are reachable through this builder because both are states a fixture needs to produce.
+    #[must_use]
+    pub const fn with_max_periods_per_day(mut self, limit: Option<i64>) -> Self {
+        self.max_periods_per_day = limit;
+        self
+    }
+
+    /// Gives the teacher a ceiling for the whole cycle.
+    #[must_use]
+    pub const fn with_max_periods_per_cycle(mut self, limit: Option<i64>) -> Self {
+        self.max_periods_per_cycle = limit;
+        self
     }
 
     /// Reuses an identity minted elsewhere.
@@ -617,6 +638,8 @@ impl SchoolBuilder {
             name: spec.name,
             eligible_campuses: spec.eligible_campuses,
             also_at: spec.also_at,
+            max_periods_per_day: spec.max_periods_per_day,
+            max_periods_per_cycle: spec.max_periods_per_cycle,
         });
         TeacherIx::new(last_index(self.teachers.len()))
     }

@@ -89,9 +89,9 @@
 //! else.
 
 use evara_core::scheduling::{
-    ActivityIx, Assignment, CompiledConstraint, ConstraintLevel, ConstraintType, CycleDayIx,
-    EntityKind, EntityRef, Explanation, Placement, Problem, Rng, Score, SectionIx, TeacherIx,
-    TimeslotIx, Violation, ViolationKey, ViolationSink,
+    ActivityIx, Assignment, CellKey, CompiledConstraint, ConstraintLevel, ConstraintType,
+    CycleDayIx, Dependency, EntityKind, EntityRef, Explanation, Placement, Problem, Rng, Score,
+    SectionIx, TeacherIx, TimeslotIx, Violation, ViolationKey, ViolationSink,
 };
 
 use crate::occupancy::Occupancy;
@@ -176,30 +176,75 @@ impl<'p> IdentityScorer<'p> {
 
     /// Places an occurrence, moving the running figure by the identity.
     fn place(&mut self, activity: ActivityIx, placement: Placement) -> Option<Score> {
-        let before = self.involving(activity);
-        if !self.occupancy.place(activity, placement) {
-            return None;
-        }
-        let after = self.involving(activity);
-        let delta = subtract(total(&after), total(&before));
-        self.score = self.score.plus(delta);
-        Some(delta)
+        self.apply(activity, Some(placement))
     }
 
     /// Withdraws an occurrence, moving the running figure by the identity.
     fn withdraw(&mut self, activity: ActivityIx) -> Option<Score> {
-        let before = self.involving(activity);
-        self.occupancy.withdraw(activity)?;
-        let after = self.involving(activity);
+        self.occupancy.at(activity)?;
+        self.apply(activity, None)
+    }
+
+    /// One move, measured over the union of the footprints either side of it.
+    ///
+    /// The production scorer's `measure` in miniature: read the before state, apply, read
+    /// the after state over the union, revert to read the before state over the **same**
+    /// cells, then re-apply. A cell the occurrence *left* is in the union, which is what
+    /// stops a move away from an overloaded day scoring as free.
+    fn apply(&mut self, activity: ActivityIx, to: Option<Placement>) -> Option<Score> {
+        let was = self
+            .occupancy
+            .at(activity)
+            .map(|placed| placed.span.placement());
+        let cells_before = self.footprint_of(activity);
+
+        self.occupancy.withdraw(activity);
+        if let Some(placement) = to
+            && !self.occupancy.place(activity, placement)
+        {
+            if let Some(back) = was {
+                self.occupancy.place(activity, back);
+            }
+            return None;
+        }
+
+        let mut cells = cells_before;
+        cells.extend_from_slice(&self.footprint_of(activity));
+        cells.sort_unstable();
+        cells.dedup();
+        let after = self.snapshot(activity, &cells);
+
+        self.occupancy.withdraw(activity);
+        if let Some(back) = was {
+            self.occupancy.place(activity, back);
+        }
+        let before = self.snapshot(activity, &cells);
+
+        // Re-apply, because this is a commit rather than a probe.
+        self.occupancy.withdraw(activity);
+        if let Some(placement) = to {
+            self.occupancy.place(activity, placement);
+        }
+
         let delta = subtract(total(&after), total(&before));
         self.score = self.score.plus(delta);
         Some(delta)
     }
 
-    /// Every violation of the rule set that names `activity`, deduplicated.
+    /// Everything that can change when `activity` moves.
+    ///
+    /// Mirrors [`IncrementalScorer`]'s own split since M14 Stage 2: the local rules through
+    /// their narrowed query, the partitioned ones through the cells in `cells`.
+    fn snapshot(&self, activity: ActivityIx, cells: &[CellKey]) -> Vec<Violation> {
+        let mut found = self.involving(activity);
+        found.extend(self.contributions(cells));
+        found
+    }
+
+    /// Every violation of a **local** rule that names `activity`, deduplicated.
     fn involving(&self, activity: ActivityIx) -> Vec<Violation> {
         let mut sink = ViolationSink::new();
-        for rule in &self.rules {
+        for rule in self.rules.iter().filter(|rule| self.is_local(rule)) {
             rule.evaluator.evaluate_involving(
                 self.occupancy.problem(),
                 &self.occupancy,
@@ -210,6 +255,51 @@ impl<'p> IdentityScorer<'p> {
         }
         sink.deduplicate();
         sink.into_violations()
+    }
+
+    /// What the partitioned rules find in `cells`. Never deduplicated — see the production
+    /// scorer's `contributions` for why.
+    fn contributions(&self, cells: &[CellKey]) -> Vec<Violation> {
+        let mut sink = ViolationSink::new();
+        for rule in self.rules.iter().filter(|rule| !self.is_local(rule)) {
+            for cell in cells {
+                rule.evaluator.evaluate_cell(
+                    self.occupancy.problem(),
+                    &self.occupancy,
+                    &rule.constraint,
+                    *cell,
+                    &mut sink,
+                );
+            }
+        }
+        sink.into_violations()
+    }
+
+    /// Every cell every partitioned rule says `activity` is in.
+    fn footprint_of(&self, activity: ActivityIx) -> Vec<CellKey> {
+        let mut cells = Vec::new();
+        for rule in self.rules.iter().filter(|rule| !self.is_local(rule)) {
+            cells.extend_from_slice(
+                rule.evaluator
+                    .footprint(
+                        self.occupancy.problem(),
+                        &self.occupancy,
+                        &rule.constraint,
+                        activity,
+                    )
+                    .cells(),
+            );
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        cells
+    }
+
+    /// Whether one rule is scored through its occurrences.
+    fn is_local(&self, rule: &Rule) -> bool {
+        rule.evaluator
+            .dependency(self.occupancy.problem(), &self.occupancy, &rule.constraint)
+            .is_local()
     }
 }
 
@@ -474,6 +564,39 @@ impl ConstraintEvaluator for SlotPreference {
         evara_core::scheduling::AffectedSet::of(vec![changed])
     }
 
+    /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
+    /// not. The untruth is the experiment: a rule that claims locality and does not have it
+    /// is scored by the local identity and gets a wrong answer, which is what the tests below
+    /// demonstrate. The honest versions live in [`cells`](super::cells).
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
+    }
+
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
         explanation(problem, violation, violation.detail.clone())
     }
@@ -599,6 +722,39 @@ impl ConstraintEvaluator for SameDayPair {
         evara_core::scheduling::AffectedSet::everything()
     }
 
+    /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
+    /// not. The untruth is the experiment: a rule that claims locality and does not have it
+    /// is scored by the local identity and gets a wrong answer, which is what the tests below
+    /// demonstrate. The honest versions live in [`cells`](super::cells).
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
+    }
+
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
         explanation(problem, violation, violation.detail.clone())
     }
@@ -716,6 +872,39 @@ impl ConstraintEvaluator for NthBeyondCap {
         evara_core::scheduling::AffectedSet::everything()
     }
 
+    /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
+    /// not. The untruth is the experiment: a rule that claims locality and does not have it
+    /// is scored by the local identity and gets a wrong answer, which is what the tests below
+    /// demonstrate. The honest versions live in [`cells`](super::cells).
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
+    }
+
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
         explanation(problem, violation, violation.detail.clone())
     }
@@ -803,6 +992,39 @@ impl ConstraintEvaluator for DayExcess {
         _changed: ActivityIx,
     ) -> evara_core::scheduling::AffectedSet {
         evara_core::scheduling::AffectedSet::everything()
+    }
+
+    /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
+    /// not. The untruth is the experiment: a rule that claims locality and does not have it
+    /// is scored by the local identity and gets a wrong answer, which is what the tests below
+    /// demonstrate. The honest versions live in [`cells`](super::cells).
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
     }
 
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
@@ -894,6 +1116,39 @@ impl ConstraintEvaluator for AdjacentGap {
         _changed: ActivityIx,
     ) -> evara_core::scheduling::AffectedSet {
         evara_core::scheduling::AffectedSet::everything()
+    }
+
+    /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
+    /// not. The untruth is the experiment: a rule that claims locality and does not have it
+    /// is scored by the local identity and gets a wrong answer, which is what the tests below
+    /// demonstrate. The honest versions live in [`cells`](super::cells).
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
     }
 
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
@@ -994,6 +1249,39 @@ impl ConstraintEvaluator for ConsecutiveRun {
         evara_core::scheduling::AffectedSet::everything()
     }
 
+    /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
+    /// not. The untruth is the experiment: a rule that claims locality and does not have it
+    /// is scored by the local identity and gets a wrong answer, which is what the tests below
+    /// demonstrate. The honest versions live in [`cells`](super::cells).
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
+    }
+
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
         explanation(problem, violation, violation.detail.clone())
     }
@@ -1084,6 +1372,39 @@ impl ConstraintEvaluator for RoomChange {
         evara_core::scheduling::AffectedSet::everything()
     }
 
+    /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
+    /// not. The untruth is the experiment: a rule that claims locality and does not have it
+    /// is scored by the local identity and gets a wrong answer, which is what the tests below
+    /// demonstrate. The honest versions live in [`cells`](super::cells).
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
+    }
+
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
         explanation(problem, violation, violation.detail.clone())
     }
@@ -1146,6 +1467,39 @@ impl ConstraintEvaluator for HalfPenaltyMutant {
         evara_core::scheduling::AffectedSet::of(vec![changed])
     }
 
+    /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
+    /// not. The untruth is the experiment: a rule that claims locality and does not have it
+    /// is scored by the local identity and gets a wrong answer, which is what the tests below
+    /// demonstrate. The honest versions live in [`cells`](super::cells).
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
+    }
+
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
         explanation(problem, violation, violation.detail.clone())
     }
@@ -1201,6 +1555,39 @@ impl ConstraintEvaluator for ForgetfulMutant {
         _changed: ActivityIx,
     ) -> evara_core::scheduling::AffectedSet {
         evara_core::scheduling::AffectedSet::everything()
+    }
+
+    /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
+    /// not. The untruth is the experiment: a rule that claims locality and does not have it
+    /// is scored by the local identity and gets a wrong answer, which is what the tests below
+    /// demonstrate. The honest versions live in [`cells`](super::cells).
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
     }
 
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
@@ -2089,5 +2476,365 @@ fn an_identical_arrangement_scores_identically() {
     assert_eq!(
         direct.violations,
         evaluate(problem, &built.assignment(), &Registry::mandatory()).violations
+    );
+}
+
+// =======================================================================================
+// The same five rules, declared honestly — M14 Stage 2
+// =======================================================================================
+//
+// Everything above this line is Stage 1's evidence and is kept exactly as it was: five
+// formulations that **claim** locality, satisfy every assertion the gate made at the time,
+// and produce a silently wrong score. They are why ADR 0071 exists.
+//
+// What follows is the same five rules saying what they actually depend on. The bodies are
+// unchanged — literally the same functions — and only the declaration differs. That is the
+// point of the comparison: the defect was never in the arithmetic, it was in the claim.
+
+/// A cell-declaring wrapper around one of the five.
+///
+/// The rule's own `evaluate`, `evaluate_involving` and violation-building are untouched; this
+/// adds the three members ADR 0071 asks for, with the cells read from the same
+/// [`teacher_day`] the body reads.
+macro_rules! as_cell_rule {
+    ($name:ident, $inner:ident, $why:literal) => {
+        /// A cell-declaring version of its Stage 1 counterpart. See this section's header.
+        #[derive(Debug, Clone, Copy)]
+        struct $name;
+
+        impl ConstraintEvaluator for $name {
+            fn constraint_type(&self) -> ConstraintType {
+                ConstraintType::ActivityScheduled
+            }
+
+            fn param_schema(&self) -> &'static str {
+                "{}"
+            }
+
+            fn evaluate(
+                &self,
+                problem: &Problem,
+                occupancy: &Occupancy<'_>,
+                constraint: &CompiledConstraint,
+                out: &mut ViolationSink,
+            ) {
+                $inner.evaluate(problem, occupancy, constraint, out);
+            }
+
+            fn evaluate_involving(
+                &self,
+                problem: &Problem,
+                occupancy: &Occupancy<'_>,
+                constraint: &CompiledConstraint,
+                activity: ActivityIx,
+                out: &mut ViolationSink,
+            ) {
+                $inner.evaluate_involving(problem, occupancy, constraint, activity, out);
+            }
+
+            #[doc = $why]
+            fn dependency(
+                &self,
+                problem: &Problem,
+                _occupancy: &Occupancy<'_>,
+                constraint: &CompiledConstraint,
+            ) -> Dependency {
+                teacher_day_cells(problem, constraint)
+            }
+
+            fn footprint(
+                &self,
+                problem: &Problem,
+                occupancy: &Occupancy<'_>,
+                constraint: &CompiledConstraint,
+                activity: ActivityIx,
+            ) -> Dependency {
+                teacher_day_footprint(problem, occupancy, constraint, activity)
+            }
+
+            fn evaluate_cell(
+                &self,
+                problem: &Problem,
+                occupancy: &Occupancy<'_>,
+                constraint: &CompiledConstraint,
+                cell: CellKey,
+                out: &mut ViolationSink,
+            ) {
+                let Some((teacher, day)) = teacher_day_of(cell) else {
+                    return;
+                };
+                for violation in $inner::cell(problem, occupancy, constraint, teacher, day) {
+                    out.push(violation);
+                }
+            }
+
+            fn affected(
+                &self,
+                _problem: &Problem,
+                _constraint: &CompiledConstraint,
+                _changed: ActivityIx,
+            ) -> evara_core::scheduling::AffectedSet {
+                evara_core::scheduling::AffectedSet::everything()
+            }
+
+            fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
+                explanation(problem, violation, violation.detail.clone())
+            }
+        }
+    };
+}
+
+/// Every (teacher, day) cell of a synthetic rule.
+fn teacher_day_cells(problem: &Problem, constraint: &CompiledConstraint) -> Dependency {
+    let mut cells = Vec::new();
+    for teacher in 0..problem.teachers.len() {
+        for day in 0..problem.context.cycle_days.len() {
+            cells.push(CellKey::teacher_day(
+                ConstraintType::ActivityScheduled,
+                constraint.id,
+                u32::try_from(teacher).unwrap_or(u32::MAX),
+                CycleDayIx::new(u32::try_from(day).unwrap_or(0)),
+            ));
+        }
+    }
+    Dependency::of(cells)
+}
+
+/// The (teacher, day) cells one occurrence is in.
+fn teacher_day_footprint(
+    problem: &Problem,
+    occupancy: &Occupancy<'_>,
+    constraint: &CompiledConstraint,
+    activity: ActivityIx,
+) -> Dependency {
+    Dependency::of(
+        cells_of(problem, occupancy, activity)
+            .into_iter()
+            .map(|(teacher, day)| {
+                CellKey::teacher_day(
+                    ConstraintType::ActivityScheduled,
+                    constraint.id,
+                    u32::try_from(teacher.get()).unwrap_or(u32::MAX),
+                    day,
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Reads a (teacher, day) key, or `None` for a cell of another shape.
+fn teacher_day_of(cell: CellKey) -> Option<(TeacherIx, CycleDayIx)> {
+    match (cell.kind, cell.day) {
+        (evara_core::scheduling::CellKind::TeacherDay, Some(day)) => {
+            Some((TeacherIx::new(cell.entity), day))
+        }
+        _ => None,
+    }
+}
+
+as_cell_rule!(
+    CellNthBeyondCap,
+    NthBeyondCap,
+    "A cap is determined by the whole (teacher, day), which is what Stage 1's version denied."
+);
+as_cell_rule!(
+    CellDayExcess,
+    DayExcess,
+    "The excess belongs to the cell, not to the occurrence it was reported against."
+);
+as_cell_rule!(
+    CellAdjacentGap,
+    AdjacentGap,
+    "Adjacency is a property of the day, so the day is the cell."
+);
+as_cell_rule!(
+    CellConsecutiveRun,
+    ConsecutiveRun,
+    "How much is behind a pair is a property of the day, so the day is the cell."
+);
+as_cell_rule!(
+    CellRoomChange,
+    RoomChange,
+    "A room change depends on the neighbours in the day, so the day is the cell."
+);
+
+#[test]
+fn the_five_counterexamples_all_keep_the_identity_once_they_declare_their_cells() {
+    // **Stage 1's counterexamples, converted.** Each of these is the same arithmetic that
+    // produced a silently wrong score, scored through the mechanism ADR 0071 added. The
+    // bodies did not change; the declaration did.
+    //
+    // Run over the same fixtures and the same seeds the failing versions use above, so the
+    // comparison is like for like rather than a gentler test standing in for a harder one.
+    let cases: [(&str, &'static dyn ConstraintEvaluator, &[u64]); 5] = [
+        ("a cap rule", &CellNthBeyondCap, &[4, 19, 77]),
+        ("a day-excess rule", &CellDayExcess, &[4, 19, 77]),
+        ("a gap rule", &CellAdjacentGap, &[5, 13, 61]),
+        ("a consecutive-run rule", &CellConsecutiveRun, &[6, 21, 58]),
+        ("a room-stability rule", &CellRoomChange, &[8, 44, 90]),
+    ];
+
+    for (label, evaluator, seeds) in cases {
+        let mut fired = false;
+        for name in ["tiny", "medium", "two-campuses-different-bells"] {
+            let found = evara_core::scheduling::fixtures::fixture(name, 2026)
+                .unwrap_or_else(|| panic!("{name} is in the catalogue"));
+            let problem = found.problem();
+
+            for seed in seeds {
+                let rule = Rule::synthetic(evaluator, 3);
+                let occupancy = Occupancy::of(problem, &crowded(problem, *seed));
+                if !reference_violations(problem, &occupancy, std::slice::from_ref(&rule))
+                    .is_empty()
+                {
+                    fired = true;
+                }
+                identity_holds(problem, &[Rule::synthetic(evaluator, 3)], *seed, 120)
+                    .unwrap_or_else(|why| panic!("{label} on {name} must now hold — {why}"));
+            }
+        }
+        assert!(
+            fired,
+            "{label}: the conversion is vacuous unless the rule produces violations"
+        );
+    }
+}
+
+#[test]
+fn the_declaration_is_the_only_difference_between_the_two_versions() {
+    // The claim this section rests on. If the cell-declaring wrapper had quietly changed what
+    // the rule *finds*, the conversion above would prove nothing — it would be a different
+    // rule that happens to be correct.
+    let found =
+        evara_core::scheduling::fixtures::fixture("medium", 2026).expect("in the catalogue");
+    let problem = found.problem();
+    let occupancy = Occupancy::of(problem, &crowded(problem, 19));
+
+    let pairs: [(
+        &'static dyn ConstraintEvaluator,
+        &'static dyn ConstraintEvaluator,
+    ); 5] = [
+        (&NthBeyondCap, &CellNthBeyondCap),
+        (&DayExcess, &CellDayExcess),
+        (&AdjacentGap, &CellAdjacentGap),
+        (&ConsecutiveRun, &CellConsecutiveRun),
+        (&RoomChange, &CellRoomChange),
+    ];
+
+    for (stage_one, stage_two) in pairs {
+        let old = Rule::synthetic(stage_one, 3);
+        let new = Rule::synthetic(stage_two, 3);
+        assert_eq!(
+            keys(&reference_violations(
+                problem,
+                &occupancy,
+                std::slice::from_ref(&old)
+            )),
+            keys(&reference_violations(
+                problem,
+                &occupancy,
+                std::slice::from_ref(&new)
+            )),
+            "the two versions must find exactly the same violations"
+        );
+    }
+}
+
+#[test]
+fn a_cell_rule_that_forgets_the_day_it_left_is_caught() {
+    // The negative control for the conversion: a footprint that names only the day the
+    // occurrence **arrives** on is the likeliest mistake in a cell rule, and the symptom is a
+    // move away from an overloaded day scoring as free.
+    //
+    // Declared as its own evaluator rather than asserted about a list, so the failure is the
+    // real one — the scorer applying a delta that misses a cell.
+    struct ForgetsTheOldDay;
+
+    impl ConstraintEvaluator for ForgetsTheOldDay {
+        fn constraint_type(&self) -> ConstraintType {
+            ConstraintType::ActivityScheduled
+        }
+        fn param_schema(&self) -> &'static str {
+            "{}"
+        }
+        fn evaluate(
+            &self,
+            problem: &Problem,
+            occupancy: &Occupancy<'_>,
+            constraint: &CompiledConstraint,
+            out: &mut ViolationSink,
+        ) {
+            NthBeyondCap.evaluate(problem, occupancy, constraint, out);
+        }
+        fn evaluate_involving(
+            &self,
+            problem: &Problem,
+            occupancy: &Occupancy<'_>,
+            constraint: &CompiledConstraint,
+            activity: ActivityIx,
+            out: &mut ViolationSink,
+        ) {
+            NthBeyondCap.evaluate_involving(problem, occupancy, constraint, activity, out);
+        }
+        fn dependency(
+            &self,
+            problem: &Problem,
+            _occupancy: &Occupancy<'_>,
+            constraint: &CompiledConstraint,
+        ) -> Dependency {
+            teacher_day_cells(problem, constraint)
+        }
+        /// **The mutation.** Nothing at all, which is the extreme form of forgetting a cell.
+        fn footprint(
+            &self,
+            _problem: &Problem,
+            _occupancy: &Occupancy<'_>,
+            _constraint: &CompiledConstraint,
+            _activity: ActivityIx,
+        ) -> Dependency {
+            Dependency::nothing()
+        }
+        fn evaluate_cell(
+            &self,
+            problem: &Problem,
+            occupancy: &Occupancy<'_>,
+            constraint: &CompiledConstraint,
+            cell: CellKey,
+            out: &mut ViolationSink,
+        ) {
+            let Some((teacher, day)) = teacher_day_of(cell) else {
+                return;
+            };
+            for violation in NthBeyondCap::cell(problem, occupancy, constraint, teacher, day) {
+                out.push(violation);
+            }
+        }
+        fn affected(
+            &self,
+            _problem: &Problem,
+            _constraint: &CompiledConstraint,
+            _changed: ActivityIx,
+        ) -> evara_core::scheduling::AffectedSet {
+            evara_core::scheduling::AffectedSet::everything()
+        }
+        fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
+            explanation(problem, violation, violation.detail.clone())
+        }
+    }
+
+    let broke = [4_u64, 19, 77].iter().any(|seed| {
+        let found =
+            evara_core::scheduling::fixtures::fixture("medium", 2026).expect("in the catalogue");
+        identity_holds(
+            found.problem(),
+            &[Rule::synthetic(&ForgetsTheOldDay, 3)],
+            *seed,
+            120,
+        )
+        .is_err()
+    });
+    assert!(
+        broke,
+        "an incomplete footprint must be caught by the score identity"
     );
 }
