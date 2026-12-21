@@ -363,3 +363,64 @@ fn construction_is_unchanged_when_no_optional_rule_is_on() {
         );
     }
 }
+
+#[test]
+fn a_structural_violation_survives_a_whole_generation() {
+    // **The generation half of the brief's zero-occurrence checklist.** `periods-per-cycle`
+    // names no occurrence, so every list in `SolveOutcome` that is keyed by one has to cope
+    // with it — and the run must still place everything, because a rule that rejects no
+    // candidate cannot stop the constructor.
+    //
+    // `workload-and-targets` is the fixture M14 Stage 2 added for exactly this: a course
+    // declaring more periods a cycle than it holds occurrences for. `tiny` will not do —
+    // its targets match its demand, and the non-vacuity assertion below catches that.
+    let found = fixture("workload-and-targets", 42).expect("a catalogue fixture");
+    let problem = found.problems.first().expect("one problem");
+
+    let mut rules = Registry::defaults();
+    rules.push(CompiledConstraint::mandatory(
+        ConstraintType::PeriodsPerCycle,
+    ));
+
+    let (with, _, _) = run(problem, &rules, 42);
+    let (without, _, _) = run(problem, &Registry::defaults(), 42);
+
+    assert_eq!(
+        with.placed, without.placed,
+        "a rule that rejects no candidate must not change what gets placed"
+    );
+    assert_eq!(
+        with.evaluations, without.evaluations,
+        "nor how many candidates were tried"
+    );
+
+    // And the finding itself reached the outcome, naming no occurrence.
+    let preflight = evara_core::scheduling::validate(problem);
+    let summary = evara_core::scheduling::ValidationSummary::of(problem, &preflight);
+    let outcome = generate(&GenerateRequest {
+        problem,
+        identity: identity_of(problem),
+        constraints: &rules,
+        preflight,
+        may_solve: summary.may_solve() && problem.integrity().is_empty(),
+        unenforced_restrictions: 0,
+        config: SolveConfig::seeded(42),
+    });
+    let structural = evara_constraints::evaluate(problem, &outcome.assignment, &rules)
+        .violations
+        .into_iter()
+        .filter(|v| v.constraint_type == ConstraintType::PeriodsPerCycle)
+        .collect::<Vec<_>>();
+    assert!(
+        !structural.is_empty(),
+        "the fixture must declare a target this rule can be short of, or this proves nothing"
+    );
+    assert!(
+        structural.iter().all(|v| v.activities.is_empty()),
+        "a structural violation names no occurrence, all the way through a solve"
+    );
+    assert_eq!(
+        outcome.score.medium, with.score.1,
+        "and the score the run reports is the score the reference agrees on"
+    );
+}

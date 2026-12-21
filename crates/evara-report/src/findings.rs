@@ -379,4 +379,55 @@ mod tests {
         });
         assert_eq!(finding.activity_ids, vec![id]);
     }
+
+    #[test]
+    fn a_violation_naming_no_occurrence_projects_to_a_finding_with_none() {
+        // **M14 Stage 2's new shape, reaching the report.** `periods-per-cycle` charges a
+        // structural shortfall, so its violation names no occurrence at all -- the first rule
+        // to produce one. The projection iterates `activities` and collects, so an empty list
+        // is an empty `activity_ids` rather than a panic; this asserts that rather than
+        // trusting it, and that nothing else about the finding is lost along the way.
+        let problem = evara_core::scheduling::fixtures::fixture("tiny", 7)
+            .expect("the catalogue holds `tiny`")
+            .problems
+            .remove(0);
+        let section = problem.sections.first().expect("a section");
+
+        let violation = Violation {
+            constraint_type: ConstraintType::PeriodsPerCycle,
+            level: ConstraintLevel::Medium,
+            constraint_id: None,
+            penalty: -2,
+            activities: Vec::new(),
+            subject: EntityRef::new(
+                evara_core::scheduling::EntityKind::ClassSection,
+                section.id,
+                section.name.clone(),
+            ),
+            related: Vec::new(),
+            cycle_day: None,
+            span: None,
+            detail: "declares 4 periods a cycle and holds 2".to_owned(),
+        };
+
+        let finding = FindingView::explained(&problem, &violation);
+        assert_eq!(
+            finding.activity_ids,
+            Vec::<Uuid>::new(),
+            "no occurrence is named, and none is invented"
+        );
+        assert_eq!(finding.type_key, "periods-per-cycle");
+        assert_eq!(finding.penalty, -2);
+        assert!(
+            finding.message.is_some(),
+            "the rule's own sentence still renders -- ADR 0043"
+        );
+        assert!(
+            finding
+                .entities
+                .iter()
+                .any(|entity| entity.role == "subject"),
+            "the section is what the finding is about, and it survives"
+        );
+    }
 }

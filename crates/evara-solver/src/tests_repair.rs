@@ -830,3 +830,81 @@ fn a_repair_never_widens_its_movable_set() {
     let _: &dyn crate::Cancel = &NeverCancel;
     let _ = RepairOutcome::clone(&out);
 }
+
+#[test]
+fn a_structural_violation_passes_through_a_repair_untouched() {
+    // **The repair half of M14 Stage 2's zero-occurrence checklist.** `periods-per-cycle`
+    // names no occurrence, so it is in no movable set and no frozen set — ADR 0049's
+    // scope-aware verification keys everything off occurrences, and a violation naming none
+    // must neither be attributed to the repair nor block it.
+    //
+    // The baseline here is already legal, so the repair reproduces it; what is asserted is
+    // that the structural penalty is identical either side and that the repair is still
+    // applyable despite the arrangement never being `is_feasible` at the medium level.
+    // `workload-and-targets` is the fixture M14 Stage 2 added for this: a course declaring
+    // more periods a cycle than it holds occurrences for. `tiny` will not do — its targets
+    // match its demand, which the non-vacuity assertion below catches.
+    let found = FixtureKind::WorkloadAndTargets.generate(2026);
+    let problem = found.problems.first().expect("one problem").clone();
+    let mut rules = Registry::defaults();
+    rules.push(CompiledConstraint::mandatory(
+        evara_core::scheduling::ConstraintType::PeriodsPerCycle,
+    ));
+    let baseline = crate::generate(&crate::GenerateRequest {
+        problem: &problem,
+        identity: ProblemIdentity {
+            school: problem.context.school.id,
+            cycle: problem.context.cycle.id,
+            term: None,
+        },
+        constraints: &rules,
+        preflight: DiagnosticReport::empty(),
+        may_solve: true,
+        unenforced_restrictions: 0,
+        config: SolveConfig::seeded(7),
+    })
+    .assignment;
+
+    let before = evaluate(&problem, &baseline, &rules);
+    let structural: Vec<_> = before
+        .violations
+        .iter()
+        .filter(|v| v.constraint_type == evara_core::scheduling::ConstraintType::PeriodsPerCycle)
+        .collect();
+    assert!(
+        !structural.is_empty(),
+        "the fixture must be short of a declared target, or this test proves nothing"
+    );
+    assert!(
+        structural.iter().all(|v| v.activities.is_empty()),
+        "and the violation names no occurrence"
+    );
+
+    let movable = MovableSet::everything(problem.activities.len()).expect("valid");
+    let out = repair(&ask(&problem, &rules, &baseline, &movable));
+
+    assert_eq!(
+        out.defect, None,
+        "a violation naming no occurrence is not a defect in Evara: {:?}",
+        out.defect
+    );
+    assert!(
+        out.applyable,
+        "nor does it make a correct repair unapplyable"
+    );
+
+    let after = evaluate(&problem, &out.outcome.assignment, &rules);
+    assert_eq!(
+        after
+            .violations
+            .iter()
+            .filter(|v| v.constraint_type == evara_core::scheduling::ConstraintType::PeriodsPerCycle)
+            .count(),
+        structural.len(),
+        "a repair cannot add or remove a structural shortfall — no placement can"
+    );
+    assert_eq!(
+        after.score, before.score,
+        "and a legal baseline reproduced exactly scores exactly the same"
+    );
+}
