@@ -319,6 +319,14 @@ impl ConstraintRefusalView {
             // `CompiledConstraint::MAX_WEIGHT` is refused rather than clamped, so a project
             // holding one shows its whole configuration as not in force until somebody
             // lowers it, which is the honest answer and the one that loses nothing.
+            // The whole configuration is too large to score over *this* school, and the
+            // control that fixes it is the named rule's weight — lowering it is the one
+            // change that moves the total without changing what any rule means. Unlike
+            // `WeightTooLarge` this depends on the problem as well as the row, so it can
+            // appear after a school grows rather than only after somebody types a number.
+            ConstraintError::ArithmeticRangeExceeded { rule, .. } => {
+                ((*rule).to_owned(), ConstraintRefusedPart::Weight)
+            }
             ConstraintError::WeightTooLarge { key, .. } => {
                 ((*key).to_owned(), ConstraintRefusedPart::Weight)
             }

@@ -103,6 +103,11 @@ impl ConstraintEvaluator for ActivityFixed {
         AffectedSet::of(vec![changed])
     }
 
+    /// One violation per pinned occurrence, so at most one per occurrence.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(problem.activities.len(), constraint)
+    }
+
     /// A pin is determined by the one occurrence it pins.
     ///
     /// ADR 0070's locality, stated rather than assumed: this rule is scored through the

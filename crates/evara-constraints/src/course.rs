@@ -242,6 +242,23 @@ impl ConstraintEvaluator for PeriodsPerCycle {
     ) {
     }
 
+    /// One violation per section, carrying the structural shortfall as its multiple.
+    ///
+    /// The shortfall is `declared − demand`, and `declared` is a stored
+    /// `course.periods_per_cycle`. Bounded here by the **largest declared target in the
+    /// problem** rather than by a constant: the column is a free integer, so a constant would
+    /// either be wrong or be a second, unenforced limit — and reading the real maximum is
+    /// both tighter and honest.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        let largest_target = problem
+            .sections
+            .iter()
+            .filter_map(|section| section.declared_periods_per_cycle)
+            .max()
+            .unwrap_or(0);
+        crate::bounds::per_violation_scaled(problem.sections.len(), largest_target, constraint)
+    }
+
     fn dependency(
         &self,
         problem: &Problem,

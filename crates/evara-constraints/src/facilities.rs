@@ -92,6 +92,11 @@ impl ConstraintEvaluator for RoomTypeRequired {
         AffectedSet::of(vec![changed])
     }
 
+    /// One violation per placed occurrence, so at most one per occurrence.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(problem.activities.len(), constraint)
+    }
+
     /// A room requirement is determined by the one occurrence it names.
     ///
     /// ADR 0070's locality, stated rather than assumed: this rule is scored through the

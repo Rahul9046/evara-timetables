@@ -424,3 +424,67 @@ fn a_structural_violation_survives_a_whole_generation() {
         "and the score the run reports is the score the reference agrees on"
     );
 }
+
+#[test]
+fn a_problem_too_large_to_score_is_refused_before_any_candidate_is_evaluated() {
+    // **R13's gate, from the outside.** The refusal has to happen *before* scoring, because
+    // the thing being prevented is scoring: a run that evaluated first and refused afterwards
+    // would already have produced the saturated figure.
+    //
+    // The scale is reached by growing the occurrence list rather than by building a real
+    // 200 000-lesson school — only the dimensions are read by the bound, and allocating the
+    // placements would cost minutes for no extra assurance.
+    let found = fixture("medium", 42).expect("a catalogue fixture");
+    let mut problem = found.problems.first().expect("one problem").clone();
+    let one = problem.activities.first().cloned().expect("activities");
+    problem.activities = std::iter::repeat_n(one, 200_000).collect();
+
+    let rules: Vec<CompiledConstraint> = [
+        ConstraintType::TeacherClash,
+        ConstraintType::StudentClash,
+        ConstraintType::RoomClash,
+    ]
+    .into_iter()
+    .map(|kind| CompiledConstraint {
+        weight: CompiledConstraint::MAX_WEIGHT,
+        ..CompiledConstraint::mandatory(kind)
+    })
+    .collect();
+
+    assert!(
+        evara_constraints::check_arithmetic(&problem, &rules).is_err(),
+        "the premise: this configuration must be beyond the supported range"
+    );
+
+    let preflight = evara_core::scheduling::validate(&problem);
+    let outcome = generate(&GenerateRequest {
+        problem: &problem,
+        identity: identity_of(&problem),
+        constraints: &rules,
+        preflight,
+        // Deliberately `true`: the point is that the *arithmetic* gate refuses even when
+        // pre-solve validation would have allowed the run to start.
+        may_solve: true,
+        unenforced_restrictions: 0,
+        config: SolveConfig::seeded(42),
+    });
+
+    assert_eq!(outcome.status, evara_core::scheduling::SolveStatus::Failed);
+    assert_eq!(
+        outcome.termination,
+        evara_core::scheduling::Termination::InputRejected
+    );
+    assert_eq!(
+        outcome.statistics.candidate_evaluations, 0,
+        "refused BEFORE candidate evaluation, which is the whole requirement"
+    );
+    assert_eq!(
+        outcome.assignment.scheduled_count(),
+        0,
+        "and nothing was placed"
+    );
+    assert!(
+        !outcome.score.is_saturated(),
+        "and no saturated figure was produced, because nothing was scored"
+    );
+}

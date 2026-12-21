@@ -136,6 +136,14 @@ impl ConstraintEvaluator for TeacherClash {
         )
     }
 
+    /// Pairwise: every pair of occurrences could share this teacher and overlap.
+    ///
+    /// `n(n−1)/2 × weight`. The densest shape of the twelve, and the one that decides the
+    /// aggregate for any large problem.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(crate::bounds::pairs(problem.activities.len())?, constraint)
+    }
+
     /// A clash is determined by the placements of the two occurrences it names.
     ///
     /// ADR 0070's locality, stated rather than assumed: this rule is scored through the
@@ -272,6 +280,11 @@ impl ConstraintEvaluator for StudentClash {
                 })
                 .collect(),
         )
+    }
+
+    /// Pairwise, like every clash rule: `n(n−1)/2 × weight`.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(crate::bounds::pairs(problem.activities.len())?, constraint)
     }
 
     /// A clash is determined by the placements of the two occurrences it names.
@@ -429,6 +442,11 @@ impl ConstraintEvaluator for RoomClash {
                 })
                 .collect(),
         )
+    }
+
+    /// Pairwise, like every clash rule: `n(n−1)/2 × weight`.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(crate::bounds::pairs(problem.activities.len())?, constraint)
     }
 
     /// A clash is determined by the placements of the two occurrences it names.

@@ -1,0 +1,553 @@
+//! R13: that a score Evara accepts is exact, and that one it cannot carry is refused.
+//!
+//! # What these tests are answering
+//!
+//! M14 Stage 2's first attempt at R13 argued that saturation was unreachable from two facts:
+//! a per-violation ceiling of `MAX_WEIGHT × MAX_PERIODS`, and no benchmarked problem holding
+//! enough violations to reach `i64`. Review rejected both halves, correctly:
+//!
+//! - a benchmark size is **not an enforced limit** on what a school may load; and
+//! - a per-violation ceiling says nothing about an **aggregate** over twelve rules and every
+//!   configured instance.
+//!
+//! And the consequence matters more than the magnitude. Saturation **breaks reversibility** —
+//! `saturation_loses_reversibility_which_is_why_the_bound_is_enforced` below is the arithmetic
+//! demonstration — which is the one property the incremental scorer cannot do without.
+//!
+//! So the guarantee is no longer *"it would take an unrealistic school"*. It is: **every
+//! problem and configuration Evara accepts has a computed aggregate bound inside
+//! `Score::SAFE_MAGNITUDE`, and anything else is refused before a single candidate is
+//! evaluated.**
+//!
+//! # Synthetic dimensions, not enormous timetables
+//!
+//! A problem large enough to breach the bound at a sane weight would have hundreds of
+//! thousands of occurrences, which is not a fixture anybody should build or wait for. The
+//! boundary is reached here by raising the **weight** instead — the bound is a product, so
+//! either factor moves it, and the arithmetic being asserted is identical.
+
+use evara_core::scheduling::fixtures::fixture;
+use evara_core::scheduling::{
+    Assignment, CompiledConstraint, ConstraintError, ConstraintLevel, ConstraintType, Problem,
+    Score,
+};
+
+use crate::{IncrementalScorer, Registry, check_arithmetic, evaluate, evaluator_for};
+
+/// The `medium` fixture: 500 occurrences, 80 teachers — the largest in the catalogue.
+fn big() -> Problem {
+    fixture("medium", 42)
+        .expect("the catalogue holds `medium`")
+        .problems
+        .remove(0)
+}
+
+/// One rule at a chosen weight, so a boundary can be reached by weight rather than by scale.
+fn at_weight(kind: ConstraintType, weight: i64) -> CompiledConstraint {
+    CompiledConstraint {
+        weight,
+        ..CompiledConstraint::mandatory(kind)
+    }
+}
+
+// =======================================================================================
+// 1-2. Accepted inside the range, refused outside it
+// =======================================================================================
+
+#[test]
+fn a_problem_within_the_supported_range_is_accepted() {
+    let problem = big();
+    let bound = check_arithmetic(&problem, &Registry::defaults()).expect("the nine fit easily");
+    assert!(bound.fits());
+    assert!(
+        bound.worst() > 0,
+        "the bound must actually be computed, not defaulted to zero"
+    );
+    assert!(
+        bound.worst() < Score::SAFE_MAGNITUDE / 1000,
+        "and an ordinary school should sit orders of magnitude inside it, not at its edge: {}",
+        bound.worst()
+    );
+}
+
+#[test]
+fn a_configuration_beyond_the_supported_range_is_refused_with_an_actionable_message() {
+    let problem = big();
+    // 500 occurrences gives 124 750 pairs for a clash rule. At MAX_WEIGHT that is 1.2 x 10^11
+    // — comfortably inside. The refusal needs the *aggregate* pushed past 2^53, which three
+    // pairwise rules at the maximum weight over a much larger school would do; here it is
+    // reached by weight, which exercises the identical arithmetic.
+    let huge = CompiledConstraint::MAX_WEIGHT;
+    let rules = vec![
+        at_weight(ConstraintType::TeacherClash, huge),
+        at_weight(ConstraintType::StudentClash, huge),
+        at_weight(ConstraintType::RoomClash, huge),
+    ];
+    let bound = check_arithmetic(&problem, &rules).expect("three pairwise rules still fit here");
+    assert!(bound.fits());
+
+    // Now a problem whose pair count alone breaches it. 2^53 / 10^6 is about 9 x 10^9 pairs,
+    // which needs roughly 134 000 occurrences — a number no school has and every bound must
+    // still handle correctly.
+    let refusal = check_arithmetic(&synthetic_with_occurrences(200_000), &rules)
+        .expect_err("200 000 occurrences at the maximum weight must be refused");
+    match refusal {
+        ConstraintError::ArithmeticRangeExceeded {
+            rule,
+            occurrences,
+            worst,
+            limit,
+            ..
+        } => {
+            assert_eq!(occurrences, 200_000, "the message names the real scale");
+            assert!(
+                ["teacher-clash", "student-clash", "room-clash"].contains(&rule),
+                "and names a pairwise rule as the worst contributor, not an arbitrary one: {rule}"
+            );
+            assert!(worst > limit, "and says by how much");
+            assert_eq!(limit, Score::SAFE_MAGNITUDE);
+        }
+        other => panic!("wrong refusal: {other}"),
+    }
+}
+
+/// A `Problem` with `n` occurrences and nothing else, for exercising the bound arithmetic at
+/// a scale no fixture should allocate placements for.
+///
+/// Only `activities`, `teachers`, `groups`, `sections` and `timeslots` are read by any
+/// `max_contribution`, so a problem that is otherwise `medium` with its activity list grown
+/// is a faithful input to the thing under test and costs nothing to build.
+fn synthetic_with_occurrences(n: usize) -> Problem {
+    let mut problem = big();
+    let one = problem
+        .activities
+        .first()
+        .cloned()
+        .expect("`medium` holds activities");
+    problem.activities = std::iter::repeat_n(one, n).collect();
+    problem
+}
+
+// =======================================================================================
+// 3-5. The bound covers every rule, and its own arithmetic is checked
+// =======================================================================================
+
+#[test]
+fn the_aggregate_includes_every_active_constraint() {
+    let problem = big();
+    let one = check_arithmetic(&problem, &[at_weight(ConstraintType::TeacherClash, 1)])
+        .expect("fits")
+        .hard;
+    let three = check_arithmetic(
+        &problem,
+        &[
+            at_weight(ConstraintType::TeacherClash, 1),
+            at_weight(ConstraintType::StudentClash, 1),
+            at_weight(ConstraintType::RoomClash, 1),
+        ],
+    )
+    .expect("fits")
+    .hard;
+    assert_eq!(
+        three,
+        one * 3,
+        "three identical rules must bound three times as much — an aggregate, not a maximum"
+    );
+}
+
+#[test]
+fn two_instances_of_one_rule_are_both_counted() {
+    // The half a per-violation ceiling misses entirely: a school may configure the same type
+    // more than once, and every compiled instance contributes.
+    let problem = big();
+    let single = check_arithmetic(&problem, &[at_weight(ConstraintType::TeacherClash, 1)])
+        .expect("fits")
+        .hard;
+    let doubled = check_arithmetic(
+        &problem,
+        &[
+            at_weight(ConstraintType::TeacherClash, 1),
+            at_weight(ConstraintType::TeacherClash, 1),
+        ],
+    )
+    .expect("fits")
+    .hard;
+    assert_eq!(doubled, single * 2);
+}
+
+#[test]
+fn each_level_is_bounded_separately() {
+    let problem = big();
+    let mut medium_rule = at_weight(ConstraintType::TeacherClash, 1);
+    medium_rule.level = ConstraintLevel::Medium;
+    let bound = check_arithmetic(
+        &problem,
+        &[at_weight(ConstraintType::TeacherClash, 1), medium_rule],
+    )
+    .expect("fits");
+    assert!(bound.hard > 0 && bound.medium > 0);
+    assert_eq!(
+        bound.hard, bound.medium,
+        "the same rule at two levels bounds each level once, not one level twice"
+    );
+    assert_eq!(
+        bound.soft, 0,
+        "and a level nothing runs at is bounded at nought"
+    );
+}
+
+#[test]
+fn penalty_multiplication_cannot_silently_overflow() {
+    let rule = at_weight(
+        ConstraintType::TeacherMaxPerDay,
+        CompiledConstraint::MAX_WEIGHT,
+    );
+    assert_eq!(
+        rule.penalty(i64::MAX),
+        i64::MIN,
+        "a product beyond i64 yields the floor rather than a wrapped positive"
+    );
+    assert!(
+        rule.penalty(i64::MAX) < 0,
+        "and above all it stays negative: a wrapped penalty that went positive would rank a \
+         broken timetable above a clean one"
+    );
+    assert_eq!(
+        rule.penalty(0),
+        0,
+        "and a non-positive multiple is never a reward"
+    );
+    assert_eq!(rule.penalty(-5), 0);
+}
+
+// =======================================================================================
+// 6-9. The accepted range really is exact: no corruption, exact undo, compound moves
+// =======================================================================================
+
+#[test]
+fn score_addition_and_subtraction_do_not_corrupt_an_accepted_score() {
+    // Inside the accepted range every sum and difference is ordinary `i64` arithmetic, so
+    // `plus` and `minus` must be exact inverses. This is the property saturation breaks.
+    let a = Score::new(-4_000, -250, -17);
+    let b = Score::new(-900, -3, -2_000);
+    assert_eq!(a.plus(b).minus(b), a, "plus then minus is the identity");
+    assert_eq!(a.minus(b).plus(b), a, "and so is minus then plus");
+    assert!(!a.plus(b).is_saturated());
+}
+
+#[test]
+fn saturation_loses_reversibility_which_is_why_the_bound_is_enforced() {
+    // **The negative control.** This is the defect the enforced bound exists to make
+    // unreachable, demonstrated rather than described — and it is the reason a saturating
+    // operation could not be left to stand on "no benchmark is that big".
+    //
+    // At the floor, subtracting then adding back does not restore. Scaled down from
+    // `i64::MIN` to make the arithmetic readable; the shape is identical.
+    let floor = i64::MIN;
+    let near = floor + 10;
+    let clamped = near.saturating_sub(20);
+    assert_eq!(clamped, floor, "the subtraction clamps");
+    assert_ne!(
+        clamped.saturating_add(20),
+        near,
+        "and undoing it does NOT restore the original -- reversibility is gone"
+    );
+    assert_eq!(clamped.saturating_add(20), floor + 20);
+
+    // The same thing one level up, through `Score`, so the control is about the real type.
+    let at_floor = Score::new(near, 0, 0);
+    let moved = at_floor.minus(Score::new(20, 0, 0));
+    assert!(moved.is_saturated());
+    assert_ne!(
+        moved.plus(Score::new(20, 0, 0)),
+        at_floor,
+        "a saturated Score cannot be undone, which would make the incremental scorer disagree \
+         with its own undo"
+    );
+
+    // And this is why the gate matters: nothing the gate accepts can get here.
+    assert!(
+        Score::SAFE_MAGNITUDE.saturating_mul(3) < i64::MAX,
+        "three times the accepted bound still fits, so no accepted run approaches the floor"
+    );
+}
+
+#[test]
+fn a_probe_and_an_undo_restore_the_exact_score_at_a_large_but_accepted_weight() {
+    // Items 7, 8 and 9 together, at a weight three orders of magnitude above the default so
+    // the arithmetic is nowhere near the small numbers the ordinary fixtures exercise.
+    let problem = big();
+    let rules: Vec<_> = Registry::defaults()
+        .into_iter()
+        .map(|rule| CompiledConstraint {
+            weight: 1_000,
+            ..rule
+        })
+        .collect();
+    check_arithmetic(&problem, &rules).expect("still well inside the range");
+
+    let mut assignment = Assignment::empty(problem.activities.len());
+    let slots: Vec<_> = (0..problem.timeslots.len())
+        .map(|at| evara_core::scheduling::TimeslotIx::new(u32::try_from(at).unwrap_or(0)))
+        .collect();
+    for (n, activity) in problem.activity_indices().enumerate().take(60) {
+        assignment.place(
+            activity,
+            evara_core::scheduling::Placement {
+                timeslot: slots[n % slots.len()],
+                room: None,
+            },
+        );
+    }
+
+    let mut scorer = IncrementalScorer::of(&problem, &assignment, &rules).expect("readable");
+    let before = scorer.score();
+    assert!(!before.is_saturated());
+
+    // A compound move: withdraw three, place them elsewhere, then put every one back.
+    let moved: Vec<_> = problem.activity_indices().take(3).collect();
+    let originals: Vec<_> = moved
+        .iter()
+        .map(|a| (*a, assignment.placement(*a)))
+        .collect();
+    for (n, activity) in moved.iter().enumerate() {
+        scorer.withdraw(*activity);
+        scorer.place(
+            *activity,
+            evara_core::scheduling::Placement {
+                timeslot: slots[(n + 7) % slots.len()],
+                room: None,
+            },
+        );
+    }
+    for (activity, original) in originals {
+        scorer.withdraw(activity);
+        if let Some(placement) = original {
+            scorer.place(activity, placement);
+        }
+    }
+
+    assert_eq!(
+        scorer.score(),
+        before,
+        "a compound move and its exact reversal must restore the score to the bit"
+    );
+    assert_eq!(
+        scorer.score(),
+        evaluate(&problem, &assignment, &rules).score,
+        "and the running score must still equal the reference's"
+    );
+}
+
+// =======================================================================================
+// 10-12. Agreement near the boundary, and ordinary behaviour unchanged
+// =======================================================================================
+
+#[test]
+fn reference_and_incremental_agree_at_a_large_accepted_weight() {
+    let problem = big();
+    let rules: Vec<_> = Registry::defaults()
+        .into_iter()
+        .map(|rule| CompiledConstraint {
+            weight: 1_000_000,
+            ..rule
+        })
+        .collect();
+    check_arithmetic(&problem, &rules).expect("MAX_WEIGHT over `medium` is inside the range");
+
+    let assignment = Assignment::empty(problem.activities.len());
+    let reference = evaluate(&problem, &assignment, &rules);
+    let scorer = IncrementalScorer::of(&problem, &assignment, &rules).expect("readable");
+    assert_eq!(
+        scorer.score(),
+        reference.score,
+        "at the largest weight any authority accepts, the two scorers still agree exactly"
+    );
+    assert!(
+        !reference.score.is_saturated(),
+        "and nothing saturates at the maximum weight over the largest fixture"
+    );
+}
+
+#[test]
+fn a_lower_priority_improvement_cannot_pay_for_a_higher_priority_regression() {
+    // Lexicographic ordering, re-asserted here because the bound must not have changed it.
+    let worse_hard = Score::new(-1, 0, 0);
+    let better_everything_else = Score::new(-2, Score::SAFE_MAGNITUDE, Score::SAFE_MAGNITUDE);
+    assert!(
+        worse_hard > better_everything_else,
+        "one fewer hard violation outranks any medium or soft improvement, at any magnitude"
+    );
+    assert!(
+        Score::PERFECT > worse_hard,
+        "and PERFECT is the top of the order"
+    );
+}
+
+#[test]
+fn the_ordinary_fixtures_are_untouched_by_the_gate() {
+    // Item 12: every catalogue fixture at its shipped configuration passes the gate, so no
+    // existing behaviour changed and no existing project became unschedulable.
+    for name in evara_core::scheduling::fixtures::fixture_names() {
+        let found = fixture(name, 2026).expect("a catalogue fixture");
+        for problem in &found.problems {
+            let bound = check_arithmetic(problem, &Registry::defaults())
+                .unwrap_or_else(|why| panic!("{name} must pass the arithmetic gate: {why}"));
+            assert!(
+                bound.worst() < Score::SAFE_MAGNITUDE / 1_000_000,
+                "{name}: an ordinary fixture should sit six orders of magnitude inside the bound"
+            );
+        }
+    }
+}
+
+// =======================================================================================
+// 3 (direction). Every declared bound is really an upper bound
+// =======================================================================================
+
+#[test]
+fn max_contribution_is_never_below_what_the_rule_actually_produces() {
+    // **The test that makes the whole gate trustworthy.** A declared bound that
+    // under-estimates would let a problem past and then saturate, and nothing else here would
+    // notice. So every rule's declared ceiling is compared against the penalty it really
+    // emits, over every fixture and several arrangements.
+    let mut exercised = 0_usize;
+    for name in evara_core::scheduling::fixtures::fixture_names() {
+        let found = fixture(name, 2026).expect("a catalogue fixture");
+        for problem in &found.problems {
+            for seed in [3_u64, 29] {
+                let assignment = spread(problem, seed);
+                for constraint in all_twelve() {
+                    let declared = evaluator_for(constraint.constraint_type)
+                        .max_contribution(problem, &constraint)
+                        .unwrap_or(i64::MAX);
+                    let actual: i64 =
+                        evaluate(problem, &assignment, std::slice::from_ref(&constraint))
+                            .violations
+                            .iter()
+                            .map(|violation| violation.penalty.saturating_abs())
+                            .sum();
+                    assert!(
+                        actual <= declared,
+                        "{} on {name}: produced {actual} but declared a ceiling of {declared}",
+                        constraint.constraint_type.key()
+                    );
+                    if actual > 0 {
+                        exercised += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        exercised > 0,
+        "no rule produced a penalty anywhere, so this comparison proved nothing"
+    );
+}
+
+#[test]
+fn a_degenerate_problem_bounds_to_nought_rather_than_to_overflow() {
+    // **A regression test for a defect this correction introduced and the existing suite
+    // caught.** `pairs(0)` first returned `None` to guard the `0 - 1` underflow, and
+    // `check_arithmetic` reads `None` as "beyond i64" -- so an empty problem was refused as
+    // unscoreable and `evara-solver`'s `a_problem_with_no_activities_is_complete_immediately`
+    // went red. A gate that refuses the trivial case is worse than no gate, because it fails
+    // the inputs most likely to be real.
+    let mut problem = big();
+    problem.activities.clear();
+
+    let bound = check_arithmetic(&problem, &Registry::defaults())
+        .expect("an empty problem must be accepted, not refused");
+    assert_eq!(
+        bound.worst(),
+        0,
+        "nothing to place is nothing to penalise, at every level"
+    );
+
+    // And one occurrence, the other boundary of the pair arithmetic.
+    let one = big().activities.first().cloned().expect("activities");
+    problem.activities.push(one);
+    let bound = check_arithmetic(&problem, &Registry::defaults()).expect("one is fine too");
+    assert!(
+        bound.fits(),
+        "a single occurrence has no pairs and must still be accepted"
+    );
+}
+
+#[test]
+fn every_accepted_score_survives_the_javascript_boundary_exactly() {
+    // **The precision half of R13, which an `i64`-only bound would have missed.** A `Score`
+    // reaches the interface as `ScoreView`, three JSON `number`s, and JavaScript's `number`
+    // is an IEEE-754 double: integers above 2^53 - 1 round silently. A bound chosen only to
+    // keep `i64` addition safe would therefore still permit a score that is exact in Rust
+    // and wrong by the time a user reads it.
+    //
+    // So the accepted range is the intersection of the two, and this is the assertion that
+    // says so. Addressed inside the existing contract rather than documented as a
+    // limitation: nothing accepted loses precision, so `ScoreView` stays three numbers and
+    // no string encoding is needed.
+    assert_eq!(
+        Score::SAFE_MAGNITUDE,
+        (1_i64 << 53) - 1,
+        "the bound IS the JavaScript safe-integer limit, not merely below it"
+    );
+
+    // f64 round-trips every magnitude up to the bound exactly, and the first integer above
+    // it does not -- which is the boundary being relied on.
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "the point of the test is to exercise the lossy conversion at the boundary"
+    )]
+    {
+        let limit = Score::SAFE_MAGNITUDE;
+        assert_eq!(limit as f64 as i64, limit, "the bound itself round-trips");
+        assert_eq!(
+            (-limit) as f64 as i64,
+            -limit,
+            "and so does its negative, which is the direction a penalty actually goes"
+        );
+        let past = limit + 2;
+        assert_ne!(
+            past as f64 as i64, past,
+            "while two past it does not -- which is what the bound keeps out"
+        );
+    }
+}
+
+/// An arrangement that deliberately crowds occurrences together.
+///
+/// Local rather than borrowed from `differential`, which keeps its generator private. Packing
+/// occurrences into few slots is what makes the clash and ceiling rules actually fire, which
+/// is what the comparison above needs.
+fn spread(problem: &Problem, seed: u64) -> Assignment {
+    let mut assignment = Assignment::empty(problem.activities.len());
+    let slots: Vec<_> = (0..problem.timeslots.len())
+        .map(|at| evara_core::scheduling::TimeslotIx::new(u32::try_from(at).unwrap_or(0)))
+        .collect();
+    if slots.is_empty() {
+        return assignment;
+    }
+    // A handful of slots only, so entities collide; the seed shifts which ones.
+    let width = slots.len().min(3);
+    for (n, activity) in problem.activity_indices().enumerate() {
+        let at = (n + usize::try_from(seed).unwrap_or(0)) % width;
+        assignment.place(
+            activity,
+            evara_core::scheduling::Placement {
+                timeslot: slots[at],
+                room: None,
+            },
+        );
+    }
+    assignment
+}
+
+/// All twelve at their shipped level and weight, optional ones included.
+fn all_twelve() -> Vec<CompiledConstraint> {
+    ConstraintType::all()
+        .iter()
+        .copied()
+        .map(CompiledConstraint::mandatory)
+        .collect()
+}

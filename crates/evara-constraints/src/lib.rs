@@ -76,6 +76,7 @@
 //! Deciding whether a placement is legal was never its job.
 
 mod availability;
+mod bounds;
 mod clash;
 mod completeness;
 mod course;
@@ -93,6 +94,7 @@ use evara_core::scheduling::{
     Problem, Violation, ViolationSink,
 };
 
+pub use bounds::check_arithmetic;
 pub use evaluation::{Completeness, EvaluationReport, evaluate, evaluate_placement};
 pub use incremental::{IncrementalScorer, PlacementVerdict};
 pub use occupancy::Occupancy;
@@ -111,6 +113,9 @@ mod differential;
 mod editing_budget;
 #[cfg(test)]
 mod tests;
+/// R13: that an accepted score is exact and an unrepresentable one is refused.
+#[cfg(test)]
+mod tests_arithmetic;
 /// What M14 Stage 2 three rules find, and what they do not.
 #[cfg(test)]
 mod tests_stage2;
@@ -279,6 +284,33 @@ pub trait ConstraintEvaluator: Send + Sync {
 
     /// Which occurrences this rule's verdict can change when `changed` moves.
     ///
+    /// The largest total penalty **magnitude** this rule can contribute over `problem`.
+    ///
+    /// `None` means *"more than an `i64` can hold"*, which is itself a refusal: a rule whose
+    /// own ceiling cannot be represented cannot be scored safely at any aggregate.
+    ///
+    /// # Why every rule answers for itself
+    ///
+    /// R13's first fix assumed every evaluator's worst case was
+    /// `MAX_WEIGHT × MAX_PERIODS`. That is wrong in both directions and the twelve are not
+    /// alike: the three clash rules are **pairwise**, so their count grows as `n(n−1)/2`;
+    /// `entity-unavailable` fires once per *(occurrence, entity)* pair; six rules fire at most
+    /// once per occurrence; the two ceilings fire once per **cell** with a multiple of the
+    /// excess; and `periods-per-cycle` fires once per section. Only the rule knows which it
+    /// is, which is the same reason `affected`, `footprint` and `dependency` are its to answer.
+    ///
+    /// # What it must be
+    ///
+    /// A genuine **upper bound** — over-estimating is safe and costs only headroom;
+    /// under-estimating would let a problem past the gate that can then saturate. Computed
+    /// with checked arithmetic throughout, because the numbers being multiplied here are
+    /// deliberately the largest the configuration permits.
+    ///
+    /// `max_contribution_is_never_below_what_the_rule_actually_produces` checks the direction
+    /// over every fixture: the declared bound is compared against the penalty each rule really
+    /// emits, and a bound below it fails.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64>;
+
     /// Scopes M6's incremental re-evaluation. Nothing in M5 maintains an incremental index —
     /// `SOLVER.md` §4's argument is that the reference implementation is what keeps the
     /// incremental one honest, so the reference one comes first — but the answer is computed

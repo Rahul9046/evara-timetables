@@ -94,6 +94,25 @@ impl ConstraintEvaluator for EntityUnavailable {
         AffectedSet::of(vec![changed])
     }
 
+    /// One violation per *(occurrence, entity it occupies)*, which is **not** one per
+    /// occurrence.
+    ///
+    /// The entities are the section's teachers, its audience groups and its room, so the
+    /// honest ceiling per occurrence is `teachers + groups + 1`. Bounded by the problem's
+    /// whole teacher and group counts rather than by a per-section maximum: over-estimating
+    /// costs headroom and under-estimating would let a problem past the gate.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        let per_occurrence = problem
+            .teachers
+            .len()
+            .checked_add(problem.groups.len())?
+            .checked_add(1)?;
+        crate::bounds::per_violation(
+            problem.activities.len().checked_mul(per_occurrence)?,
+            constraint,
+        )
+    }
+
     /// An availability refusal is determined by the one occurrence it names.
     ///
     /// ADR 0070's locality, stated rather than assumed: this rule is scored through the

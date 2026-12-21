@@ -105,6 +105,11 @@ impl ConstraintEvaluator for ActivityScheduled {
         AffectedSet::everything()
     }
 
+    /// One violation per unplaced occurrence, so at most one per occurrence.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(problem.activities.len(), constraint)
+    }
+
     /// Whether an occurrence is placed is determined by that occurrence.
     ///
     /// ADR 0070's locality, stated rather than assumed: this rule is scored through the

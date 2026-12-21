@@ -1046,6 +1046,68 @@ impl AffectedSet {
     }
 }
 
+/// The largest penalty magnitude a problem and configuration can reach, level by level.
+///
+/// Produced by `Registry::check_arithmetic` by asking **each rule** for its own maximum
+/// contribution over the actual problem and summing with checked arithmetic. Every field is a
+/// non-negative *magnitude*; penalties are negative-going, so the reachable score at a level
+/// lies in `-bound ..= 0`.
+///
+/// # Why a bound is computed rather than assumed
+///
+/// M14 Stage 2's first attempt at R13 argued that saturation was unreachable from a
+/// per-violation ceiling and the size of the largest benchmarked problem. Neither half
+/// supports the conclusion: a benchmark is not an enforced limit, and one violation's ceiling
+/// says nothing about an aggregate over twelve rules and every configured instance. This type
+/// is the aggregate, and [`ScoreBound::fits`] is the question asked of it before any scoring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScoreBound {
+    /// The largest total hard penalty magnitude reachable.
+    pub hard: i64,
+    /// The largest total medium penalty magnitude reachable.
+    pub medium: i64,
+    /// The largest total soft penalty magnitude reachable.
+    pub soft: i64,
+}
+
+impl ScoreBound {
+    /// Adds one rule's contribution at one level, or `None` if the sum cannot be represented.
+    ///
+    /// Checked, because the bound calculation is itself arithmetic over numbers chosen to be
+    /// large: a bound that overflowed while proving that nothing overflows would be the
+    /// funniest possible way to get this wrong.
+    #[must_use]
+    pub fn adding(self, level: ConstraintLevel, magnitude: i64) -> Option<Self> {
+        let mut held = self;
+        let slot = match level {
+            ConstraintLevel::Hard => &mut held.hard,
+            ConstraintLevel::Medium => &mut held.medium,
+            ConstraintLevel::Soft => &mut held.soft,
+        };
+        *slot = slot.checked_add(magnitude)?;
+        Some(held)
+    }
+
+    /// The largest magnitude at any level.
+    #[must_use]
+    pub const fn worst(&self) -> i64 {
+        let mut worst = self.hard;
+        if self.medium > worst {
+            worst = self.medium;
+        }
+        if self.soft > worst {
+            worst = self.soft;
+        }
+        worst
+    }
+
+    /// Whether every level fits inside [`Score::SAFE_MAGNITUDE`](super::Score::SAFE_MAGNITUDE).
+    #[must_use]
+    pub const fn fits(&self) -> bool {
+        self.worst() <= super::Score::SAFE_MAGNITUDE
+    }
+}
+
 /// A constraint that cannot be compiled from what is stored.
 ///
 /// Every variant is a refusal rather than a fallback. `CLAUDE.md`'s rule about persisted values
@@ -1054,6 +1116,26 @@ impl AffectedSet {
 /// scope is worse than refusing to evaluate it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConstraintError {
+    /// The problem and configuration together can reach a score Evara cannot carry exactly.
+    ///
+    /// Refused **before any candidate is evaluated**, because the alternative is a number that
+    /// saturates — which loses reversibility as well as magnitude, and would make the
+    /// incremental scorer disagree with its own undo.
+    #[error(
+        "this timetable is too large to score exactly with the rules configured: {rule} alone          can reach {rule_magnitude} penalty points over {occurrences} lesson(s), and the total          of {worst} is beyond the {limit} Evara can carry. Lower that rule's weight, narrow          the term, or split the school."
+    )]
+    ArithmeticRangeExceeded {
+        /// The rule contributing the most, which is the one worth lowering first.
+        rule: &'static str,
+        /// What that rule alone can reach.
+        rule_magnitude: i64,
+        /// How many occurrences the problem holds, which is what drives most of the total.
+        occurrences: usize,
+        /// The largest level total.
+        worst: i64,
+        /// [`Score::SAFE_MAGNITUDE`](super::Score::SAFE_MAGNITUDE).
+        limit: i64,
+    },
     /// A stored weight is beyond what the score arithmetic can carry safely.
     #[error(
         "{key} has a weight of {stored}, and the largest Evara can score safely is {limit}. \

@@ -399,6 +399,21 @@ impl ConstraintEvaluator for TeacherMaxPerDay {
         involving(problem, occupancy, constraint, activity, false, out);
     }
 
+    /// One violation per **cell** — (teacher, day) — carrying the excess as its multiple.
+    ///
+    /// So `teachers × days × max_excess × weight`, and the excess is bounded by the periods a
+    /// teacher could occupy in the whole cycle, which is bounded by the timeslot count. That
+    /// is generous by design: a teacher cannot really be in every slot, but a bound that
+    /// tried to be tight here would have to model room and clash feasibility, and
+    /// over-estimating costs only headroom.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        let cells = problem
+            .teachers
+            .len()
+            .checked_mul(problem.context.cycle_days.len())?;
+        crate::bounds::per_violation_scaled(cells, crate::bounds::max_periods(problem), constraint)
+    }
+
     fn dependency(
         &self,
         problem: &Problem,
@@ -474,6 +489,19 @@ impl ConstraintEvaluator for TeacherMaxPerCycle {
         out: &mut ViolationSink,
     ) {
         involving(problem, occupancy, constraint, activity, true, out);
+    }
+
+    /// One violation per **cell** — (teacher, cycle) — carrying the excess as its multiple.
+    ///
+    /// So `teachers × max_excess × weight`: one cell per teacher rather than one per
+    /// teacher-day, which is why this rule's bound is smaller than the daily one's by a
+    /// factor of the cycle length.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation_scaled(
+            problem.teachers.len(),
+            crate::bounds::max_periods(problem),
+            constraint,
+        )
     }
 
     fn dependency(

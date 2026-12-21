@@ -78,6 +78,34 @@ impl Score {
         soft: 0,
     };
 
+    /// The largest magnitude any **accepted** problem may drive one level to.
+    ///
+    /// # Why 2^53 − 1 and not `i64::MAX / 4`
+    ///
+    /// Overflow is not the only way a score can stop being exact. A `Score` crosses into
+    /// TypeScript as three JSON numbers, and JavaScript's `number` is an IEEE-754 double: it
+    /// represents every integer up to **2^53 − 1** exactly and silently rounds above it. A
+    /// bound chosen only to keep `i64` arithmetic safe would therefore still permit a score
+    /// that is exact in Rust and wrong by the time a user reads it — a quieter version of the
+    /// same defect.
+    ///
+    /// So the accepted range is the **intersection** of what `i64` can add and what
+    /// JavaScript can represent, which is this. The headroom it leaves is still enormous: a
+    /// real timetable scores in the thousands, and §3 of the Stage 2 correction records the
+    /// dimensions a problem would need to approach it.
+    ///
+    /// # What it guarantees about intermediates
+    ///
+    /// Every reachable level magnitude is at most this, so:
+    ///
+    /// - a **delta** (`after − before`) is at most `2 × SAFE_MAGNITUDE` ≈ 1.8 × 10^16;
+    /// - a running total plus a delta is at most `3 × SAFE_MAGNITUDE` ≈ 2.7 × 10^16;
+    ///
+    /// against `i64::MAX` ≈ 9.2 × 10^18 — a margin of over 300×. That is what makes
+    /// [`Score::plus`] and [`Score::minus`]' saturation **unreachable** rather than merely
+    /// improbable, and the margin is checked by `the_safe_magnitude_leaves_room_for_every_intermediate`.
+    pub const SAFE_MAGNITUDE: i64 = (1 << 53) - 1;
+
     /// Builds a score.
     #[must_use]
     pub const fn new(hard: i64, medium: i64, soft: i64) -> Self {
@@ -103,12 +131,28 @@ impl Score {
     /// and makes [`Ord`] rank it above a clean one. That is the worst failure available to a
     /// scoring system, and it was reachable from a stored weight nobody bounded (R13).
     ///
-    /// Saturation is the second half of the fix and not the whole of it.
-    /// [`CompiledConstraint::MAX_WEIGHT`](super::CompiledConstraint::MAX_WEIGHT) carries the
-    /// proof that no configuration any authority accepts can reach the bound; this makes the
-    /// unreachable case degrade **downwards** — towards `i64::MIN`, the worst score there is —
-    /// rather than wrapping upwards into feasibility. Two catastrophic timetables can merge
-    /// into one figure; a catastrophic one can never outrank a clean one.
+    /// # Saturation is a backstop behind an *enforced* bound, not a proof on its own
+    ///
+    /// An earlier draft of this comment argued that saturation was safe because
+    /// [`CompiledConstraint::MAX_WEIGHT`](super::CompiledConstraint::MAX_WEIGHT) bounds one
+    /// violation and no benchmarked problem held enough of them. **That was not a proof**, for
+    /// two reasons worth keeping written down: a benchmark size is not an enforced limit on
+    /// what a school may load, and a per-violation bound says nothing about an aggregate over
+    /// twelve rules and every configured instance.
+    ///
+    /// Worse, saturation is not inert when it does trigger — it **destroys reversibility**,
+    /// which the incremental scorer's exact-restoration contract depends on. With a floor of
+    /// −100: from −90, applying −20 saturates to −100, and undoing it by +20 gives −80 rather
+    /// than −90. `saturation_loses_reversibility_which_is_why_the_bound_is_enforced` is the
+    /// negative control that demonstrates exactly that.
+    ///
+    /// What makes saturation genuinely unreachable is [`Score::SAFE_MAGNITUDE`] being
+    /// **enforced before any scoring begins**: `Registry::check_arithmetic` sums each rule's
+    /// own maximum contribution over the actual problem and refuses the run if the total does
+    /// not fit. Saturation therefore remains only as a backstop against a caller that
+    /// bypassed that gate, and in that case it degrades **downwards** — towards `i64::MIN`,
+    /// the worst score there is — rather than wrapping upwards into feasibility, so a
+    /// catastrophic timetable can never outrank a clean one.
     #[must_use]
     pub const fn plus(self, other: Self) -> Self {
         Self {
@@ -134,11 +178,11 @@ impl Score {
 
     /// Whether any level has reached the saturation floor.
     ///
-    /// `false` for every configuration the authorities accept — see
-    /// [`CompiledConstraint::MAX_WEIGHT`](super::CompiledConstraint::MAX_WEIGHT)'s premise —
-    /// and asserted so by the gate over every fixture. Exposed rather than assumed, because a
-    /// saturated figure is the one state in which two different timetables score the same and
-    /// a caller is entitled to know it is looking at one.
+    /// `false` for every problem and configuration the arithmetic gate accepts — see
+    /// [`Score::SAFE_MAGNITUDE`] — and asserted so by the differential gate over every
+    /// fixture. Exposed rather than assumed, because a saturated figure is the one state in
+    /// which two different timetables score the same, reversibility is lost, and a caller is
+    /// entitled to know it is looking at one.
     #[must_use]
     pub const fn is_saturated(&self) -> bool {
         self.hard == i64::MIN || self.medium == i64::MIN || self.soft == i64::MIN

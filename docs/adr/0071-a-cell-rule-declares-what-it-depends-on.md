@@ -10,7 +10,8 @@
   hand-written delta), [ADR 0039](0039-a-mandatory-constraint-lives-in-the-registry.md),
   [ADR 0005](0005-constraints-as-data.md)
 - Settles: **D50**. Completes the half of **D40** that ADR 0070 escalated.
-- Widens: `ConstraintEvaluator` — three new required members
+- Widens: `ConstraintEvaluator` — three new required members, and a **fourth**
+  (`max_contribution`) added by R13's correction on the same branch; see *Consequences*
 
 ## Context
 
@@ -158,6 +159,16 @@ considered only if a measurement asks for one.
 
 ## Consequences
 
+- **A fourth required member arrived with R13's correction.**
+  `max_contribution(problem, constraint) -> Option<i64>` asks each rule for the largest total
+  penalty it can contribute over a given problem, and it is on this trait for the same reason
+  the other three are: *only the rule knows its own shape.* R13's first fix assumed every
+  evaluator's worst case was `MAX_WEIGHT × MAX_PERIODS`, which is wrong for all twelve — the
+  clash rules are pairwise, `entity-unavailable` is per *(occurrence, entity)*, the ceilings
+  are per cell with a multiple. The aggregate of these answers is what
+  `evara_constraints::check_arithmetic` enforces before any candidate is evaluated, and it is
+  what makes `Score::plus`'s saturation unreachable rather than merely improbable. The cell
+  mechanism this record is about is unchanged by it.
 - **`ConstraintEvaluator` has three new required members**, so every evaluator in the workspace
   had to answer. The ten local rules answer `Local`, `Local` and *nothing*, in four lines each.
   A new rule cannot be registered without answering, which is the point of making them required

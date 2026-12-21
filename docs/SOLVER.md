@@ -177,14 +177,19 @@ is an infeasible timetable" — unscheduled activities, unmet period counts, uns
 classes. It lets the solver return a *usable partial* timetable and tell the user exactly
 what it could not place, instead of returning nothing.
 
-**The arithmetic is bounded rather than assumed, since M14 Stage 2** (R13). A weight is capped
-at `CompiledConstraint::MAX_WEIGHT` = 10⁶ and a larger stored one is **refused, never
-clamped**; the worst aggregate a level can reach is proven to need more than 42 000
-occurrences to overflow an `i64`; and `penalty`'s multiplication is checked while `Score::plus`
-and `Score::minus` saturate beneath both, in the direction that makes a score *worse*. So a
-release build cannot wrap a hard penalty positive and rank an invalid timetable above a valid
-one, and `Score::PERFECT` stays the top of the order.
-[CONSTRAINT-ENGINE.md](CONSTRAINT-ENGINE.md) §6 carries the figures.
+**The arithmetic is bounded and the bound is enforced, since M14 Stage 2** (R13). A weight is
+capped at `CompiledConstraint::MAX_WEIGHT` = 10⁶ and a larger stored one is **refused, never
+clamped**. Beyond that, **every rule declares the largest total it can contribute over the
+actual problem**, `evara_constraints::check_arithmetic` sums those per level with checked
+arithmetic, and a problem whose total exceeds `Score::SAFE_MAGNITUDE` (2^53 − 1, the
+JavaScript safe integer) is **refused before a single candidate is evaluated** —
+`generate_with` returns `Termination::InputRejected` without scoring.
+
+That is what makes `Score::plus`'s saturation unreachable rather than improbable, and the
+distinction is not academic: saturation **breaks reversibility**, so a scorer that reached it
+would disagree with its own undo. An earlier version of this paragraph claimed safety from the
+size of the largest *benchmarked* problem, which was never an enforced limit.
+[CONSTRAINT-ENGINE.md](CONSTRAINT-ENGINE.md) §6 carries the shapes and the figures.
 
 ---
 

@@ -550,7 +550,8 @@ machines. There is no float anywhere in the path — see
 why the database column is an `INTEGER` against an older sketch.
 
 **And the arithmetic cannot overflow, which M14 Stage 2 had to make true rather than assume**
-(R13). Three parts, in this order, because a bound alone proves nothing about the aggregate:
+(R13). An **enforced aggregate bound**, in four parts — and the order matters, because the
+first version of this section had parts 1 and 3 and called the gap between them a proof:
 
 1. **A bound, refused and never clamped.** `CompiledConstraint::MAX_WEIGHT` is `1_000_000`,
    checked by the repository and again by `Registry::compile_row` — so a larger weight that
@@ -558,18 +559,40 @@ why the database column is an `INTEGER` against an older sketch.
    gets `ConstraintError::WeightTooLarge` naming the bound, shown against the weight control.
    Rewriting somebody's stored number to make a build start is the silent repair this
    repository refuses everywhere else.
-2. **The aggregate is proven to fit.** One violation contributes at most
-   `MAX_WEIGHT × MAX_PERIODS` = 10⁶ × 10⁴ = 10¹⁰; `i64::MAX` is 9.22 × 10¹⁸, so a level
-   overflows only above 9.2 × 10⁸ violations, and the densest rules are pairwise at
-   `n(n−1)/2` — which needs **n > 42 000 occurrences**, twenty times the largest problem this
-   engine has been measured at. `the_arithmetic_premise_holds` asserts the figures.
-3. **Checked arithmetic underneath, in the safe direction.** `CompiledConstraint::penalty`
+2. **Every rule declares its own maximum contribution**, because the twelve are not alike
+   and assuming they were is what made the first attempt wrong.
+   `ConstraintEvaluator::max_contribution` is a trait member for the same reason `affected`
+   and `footprint` are — only the rule knows its shape:
+
+   | Shape | Rules | Bound |
+   | --- | --- | --- |
+   | pairwise | the three clash rules | `n(n−1)/2 × weight` |
+   | per (occurrence, entity) | `entity-unavailable` | `n × (teachers + groups + 1) × weight` |
+   | per occurrence | six, including `activity-scheduled` and `activity-fixed` | `n × weight` |
+   | per cell, scaled | the two teacher ceilings | `cells × max excess × weight` |
+   | per section, scaled | `periods-per-cycle` | `sections × largest declared target × weight` |
+
+3. **The aggregate is summed per level and enforced**, with checked arithmetic at every step
+   including the summation. `check_arithmetic` refuses a problem whose total exceeds
+   `Score::SAFE_MAGNITUDE`, **before any candidate is evaluated** — `generate_with` returns
+   `Termination::InputRejected` without scoring, since producing a score is precisely what is
+   being prevented. `max_contribution_is_never_below_what_the_rule_actually_produces` compares
+   every declared ceiling against the penalty the rule really emits, over every fixture, so an
+   under-estimate fails rather than letting a problem through.
+4. **Checked arithmetic underneath, in the safe direction.** `CompiledConstraint::penalty`
    uses `checked_mul` and yields `i64::MIN` rather than wrapping; `Score::plus` and
-   `Score::minus` saturate. This is **defence in depth beneath a proven premise**, not the
-   mechanism: it is unreachable for any configuration either authority accepts, and it
-   degrades towards *worse* rather than wrapping into feasibility, so lexicographic ordering,
-   score direction and `Score::PERFECT` all survive. A release build cannot rank an invalid
-   timetable above a valid one through overflow.
+   `Score::minus` saturate. This is a **backstop behind an enforced gate**, and it is now
+   genuinely unreachable rather than merely improbable: three times the accepted bound is
+   under `i64::MAX` by over 300×, so no score, delta or intermediate approaches the floor.
+   That matters because saturation is **not** harmless — it destroys reversibility, and
+   `saturation_loses_reversibility_which_is_why_the_bound_is_enforced` demonstrates it.
+
+**Why the limit is 2^53 − 1 and not `i64::MAX / 4`.** A `Score` reaches the interface as
+`ScoreView`, three JSON numbers, and JavaScript's `number` is an IEEE-754 double: it holds
+every integer to 2^53 − 1 exactly and silently rounds above. A bound chosen only to keep `i64`
+addition safe would still have allowed a score that is exact in Rust and wrong on screen. The
+accepted range is the intersection of the two, which answers the precision question inside the
+existing contract — `ScoreView` stays three numbers and needs no string encoding.
 
 No migration and no persisted-format change: `weight` is still `INTEGER` and a stored score is
 still three `i64`s.

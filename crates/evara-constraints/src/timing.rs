@@ -93,6 +93,11 @@ impl ConstraintEvaluator for DurationContiguous {
         AffectedSet::of(vec![changed])
     }
 
+    /// One violation per placed occurrence, so at most one per occurrence.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(problem.activities.len(), constraint)
+    }
+
     /// A run is determined by the one occurrence that occupies it.
     ///
     /// ADR 0070's locality, stated rather than assumed: this rule is scored through the
@@ -179,6 +184,11 @@ impl ConstraintEvaluator for NoTeachingInPeriod {
         changed: ActivityIx,
     ) -> AffectedSet {
         AffectedSet::of(vec![changed])
+    }
+
+    /// One violation per placed occurrence, so at most one per occurrence.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(problem.activities.len(), constraint)
     }
 
     /// A run is determined by the one occurrence that occupies it.

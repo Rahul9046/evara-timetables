@@ -1743,7 +1743,53 @@ transfer path makes the collision *silent* on one platform rather than creating 
 
 Raised by M14 Stage 1, brought forward from Stage 6 and closed.
 
-> **The fix, as shipped.** Three parts, because a bound alone is not enough — the brief is
+> **Corrected 2026-12-21 after review.** The first fix below was **not sound** and its §2 is
+> struck through. Two objections, both right:
+>
+> - *"approximately 920 million maximum-sized violations would be required"* rested on the
+>   largest **benchmarked** problem, which is not an enforced bound on what a school may load;
+>   and a **per-violation** ceiling establishes nothing about an **aggregate** over twelve
+>   rules and every configured instance.
+> - Saturation is not a harmless backstop. It **destroys reversibility**: from −90 with a
+>   floor of −100, applying −20 clamps to −100 and undoing it gives −80, not −90. That breaks
+>   the incremental scorer's exact-restoration contract, which the differential gate depends on.
+>
+> **What is shipped now.** An **enforced aggregate bound**, computed rather than assumed:
+>
+> 1. **Every rule declares its own maximum contribution** over the actual problem —
+>    `ConstraintEvaluator::max_contribution`, a trait member because the twelve are not alike.
+>    The three clash rules are pairwise (`n(n−1)/2`); `entity-unavailable` fires once per
+>    *(occurrence, entity)*; six fire once per occurrence; the two ceilings once per cell with
+>    the excess as a multiple; `periods-per-cycle` once per section against the largest
+>    declared target. All computed with checked arithmetic.
+> 2. **`check_arithmetic` sums them per level**, checked, into a `ScoreBound`, and refuses the
+>    run if any level exceeds `Score::SAFE_MAGNITUDE`.
+> 3. **The limit is 2^53 − 1**, not `i64::MAX / 4`. That is the JavaScript safe integer, and a
+>    `Score` crosses to the interface as three JSON numbers — so a bound chosen only for `i64`
+>    would still have permitted a score exact in Rust and silently rounded by the time a user
+>    read it. The accepted range is the intersection of both, which fixes the precision
+>    question inside the existing contract rather than documenting it as a limitation.
+> 4. **The gate runs before any candidate is evaluated** — `generate_with` refuses without
+>    scoring, because producing a score is the thing being prevented.
+> 5. **Saturation remains only as a backstop**, and is now genuinely unreachable for every
+>    accepted run: three times the accepted bound is still under `i64::MAX` by over 300×, so
+>    no score, delta or intermediate approaches the floor.
+>    `saturation_loses_reversibility_which_is_why_the_bound_is_enforced` is the negative
+>    control that demonstrates what the gate is keeping out.
+>
+> **One defect the correction introduced and the existing suite caught:** `pairs(0)` returned
+> `None`, which the gate reads as *"beyond `i64`"*, so an **empty** problem was refused as
+> unscoreable. `evara-solver`'s `a_problem_with_no_activities_is_complete_immediately` went
+> red; fewer than two items is now nought pairs, and `a_degenerate_problem_bounds_to_nought_rather_than_to_overflow`
+> is the regression test.
+>
+> **R13 is closed on this evidence**, not on the superseded argument below.
+>
+> ---
+>
+> **~~The first fix, retained because its §1 and §3 still stand and its §2 is the error:~~**
+>
+> > **The fix, as shipped.** Three parts, because a bound alone is not enough — the brief is
 > right that *"a repository weight bound alone is insufficient unless the maximum aggregate
 > penalty is also proven to fit"*:
 >

@@ -564,6 +564,16 @@ impl ConstraintEvaluator for SlotPreference {
         evara_core::scheduling::AffectedSet::of(vec![changed])
     }
 
+    /// Synthetic, and never put through the arithmetic gate: these rules exist to probe the
+    /// *identity*, not to be scored over a real school. A pairwise ceiling is the loosest
+    /// honest answer and covers every shape in this module.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(
+            crate::bounds::pairs(problem.activities.len()).unwrap_or(0),
+            constraint,
+        )
+    }
+
     /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
     /// not. The untruth is the experiment: a rule that claims locality and does not have it
     /// is scored by the local identity and gets a wrong answer, which is what the tests below
@@ -722,6 +732,16 @@ impl ConstraintEvaluator for SameDayPair {
         evara_core::scheduling::AffectedSet::everything()
     }
 
+    /// Synthetic, and never put through the arithmetic gate: these rules exist to probe the
+    /// *identity*, not to be scored over a real school. A pairwise ceiling is the loosest
+    /// honest answer and covers every shape in this module.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(
+            crate::bounds::pairs(problem.activities.len()).unwrap_or(0),
+            constraint,
+        )
+    }
+
     /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
     /// not. The untruth is the experiment: a rule that claims locality and does not have it
     /// is scored by the local identity and gets a wrong answer, which is what the tests below
@@ -872,6 +892,16 @@ impl ConstraintEvaluator for NthBeyondCap {
         evara_core::scheduling::AffectedSet::everything()
     }
 
+    /// Synthetic, and never put through the arithmetic gate: these rules exist to probe the
+    /// *identity*, not to be scored over a real school. A pairwise ceiling is the loosest
+    /// honest answer and covers every shape in this module.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(
+            crate::bounds::pairs(problem.activities.len()).unwrap_or(0),
+            constraint,
+        )
+    }
+
     /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
     /// not. The untruth is the experiment: a rule that claims locality and does not have it
     /// is scored by the local identity and gets a wrong answer, which is what the tests below
@@ -992,6 +1022,16 @@ impl ConstraintEvaluator for DayExcess {
         _changed: ActivityIx,
     ) -> evara_core::scheduling::AffectedSet {
         evara_core::scheduling::AffectedSet::everything()
+    }
+
+    /// Synthetic, and never put through the arithmetic gate: these rules exist to probe the
+    /// *identity*, not to be scored over a real school. A pairwise ceiling is the loosest
+    /// honest answer and covers every shape in this module.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(
+            crate::bounds::pairs(problem.activities.len()).unwrap_or(0),
+            constraint,
+        )
     }
 
     /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
@@ -1116,6 +1156,16 @@ impl ConstraintEvaluator for AdjacentGap {
         _changed: ActivityIx,
     ) -> evara_core::scheduling::AffectedSet {
         evara_core::scheduling::AffectedSet::everything()
+    }
+
+    /// Synthetic, and never put through the arithmetic gate: these rules exist to probe the
+    /// *identity*, not to be scored over a real school. A pairwise ceiling is the loosest
+    /// honest answer and covers every shape in this module.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(
+            crate::bounds::pairs(problem.activities.len()).unwrap_or(0),
+            constraint,
+        )
     }
 
     /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
@@ -1249,6 +1299,16 @@ impl ConstraintEvaluator for ConsecutiveRun {
         evara_core::scheduling::AffectedSet::everything()
     }
 
+    /// Synthetic, and never put through the arithmetic gate: these rules exist to probe the
+    /// *identity*, not to be scored over a real school. A pairwise ceiling is the loosest
+    /// honest answer and covers every shape in this module.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(
+            crate::bounds::pairs(problem.activities.len()).unwrap_or(0),
+            constraint,
+        )
+    }
+
     /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
     /// not. The untruth is the experiment: a rule that claims locality and does not have it
     /// is scored by the local identity and gets a wrong answer, which is what the tests below
@@ -1372,6 +1432,16 @@ impl ConstraintEvaluator for RoomChange {
         evara_core::scheduling::AffectedSet::everything()
     }
 
+    /// Synthetic, and never put through the arithmetic gate: these rules exist to probe the
+    /// *identity*, not to be scored over a real school. A pairwise ceiling is the loosest
+    /// honest answer and covers every shape in this module.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(
+            crate::bounds::pairs(problem.activities.len()).unwrap_or(0),
+            constraint,
+        )
+    }
+
     /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
     /// not. The untruth is the experiment: a rule that claims locality and does not have it
     /// is scored by the local identity and gets a wrong answer, which is what the tests below
@@ -1467,6 +1537,16 @@ impl ConstraintEvaluator for HalfPenaltyMutant {
         evara_core::scheduling::AffectedSet::of(vec![changed])
     }
 
+    /// Synthetic, and never put through the arithmetic gate: these rules exist to probe the
+    /// *identity*, not to be scored over a real school. A pairwise ceiling is the loosest
+    /// honest answer and covers every shape in this module.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(
+            crate::bounds::pairs(problem.activities.len()).unwrap_or(0),
+            constraint,
+        )
+    }
+
     /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
     /// not. The untruth is the experiment: a rule that claims locality and does not have it
     /// is scored by the local identity and gets a wrong answer, which is what the tests below
@@ -1555,6 +1635,16 @@ impl ConstraintEvaluator for ForgetfulMutant {
         _changed: ActivityIx,
     ) -> evara_core::scheduling::AffectedSet {
         evara_core::scheduling::AffectedSet::everything()
+    }
+
+    /// Synthetic, and never put through the arithmetic gate: these rules exist to probe the
+    /// *identity*, not to be scored over a real school. A pairwise ceiling is the loosest
+    /// honest answer and covers every shape in this module.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(
+            crate::bounds::pairs(problem.activities.len()).unwrap_or(0),
+            constraint,
+        )
     }
 
     /// Declared local — truthfully for a rule that is, and **untruthfully** for one that is
@@ -2533,6 +2623,20 @@ macro_rules! as_cell_rule {
             }
 
             #[doc = $why]
+            /// Synthetic, and never put through the arithmetic gate: these rules exist to probe the
+            /// *identity*, not to be scored over a real school. A pairwise ceiling is the loosest
+            /// honest answer and covers every shape in this module.
+            fn max_contribution(
+                &self,
+                problem: &Problem,
+                constraint: &CompiledConstraint,
+            ) -> Option<i64> {
+                crate::bounds::per_violation(
+                    crate::bounds::pairs(problem.activities.len()).unwrap_or(0),
+                    constraint,
+                )
+            }
+
             fn dependency(
                 &self,
                 problem: &Problem,
@@ -2776,6 +2880,20 @@ fn a_cell_rule_that_forgets_the_day_it_left_is_caught() {
         ) {
             NthBeyondCap.evaluate_involving(problem, occupancy, constraint, activity, out);
         }
+        /// Synthetic, and never put through the arithmetic gate: these rules exist to probe the
+        /// *identity*, not to be scored over a real school. A pairwise ceiling is the loosest
+        /// honest answer and covers every shape in this module.
+        fn max_contribution(
+            &self,
+            problem: &Problem,
+            constraint: &CompiledConstraint,
+        ) -> Option<i64> {
+            crate::bounds::per_violation(
+                crate::bounds::pairs(problem.activities.len()).unwrap_or(0),
+                constraint,
+            )
+        }
+
         fn dependency(
             &self,
             problem: &Problem,

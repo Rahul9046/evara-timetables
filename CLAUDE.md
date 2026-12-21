@@ -603,12 +603,21 @@ the opposite of what it means for a mandatory one, and the screen says which fro
 `is_mandatory` rather than guessing. A value a school has entered that an inactive rule would
 read is **disclosed with its count and never acted on** (`ConstraintOverview.unenforced`).
 
-**Score arithmetic is bounded, not assumed.** `CompiledConstraint::MAX_WEIGHT` is 10⁶, a larger
-stored weight is **refused and never clamped**, the worst aggregate is proven to need more than
-42 000 occurrences to overflow an `i64`, and `penalty` uses `checked_mul` while `Score::plus`
-and `Score::minus` saturate *beneath* that premise — unreachable for any accepted configuration
-and degrading towards *worse*, so lexicographic order, score direction and `Score::PERFECT`
-survive. A release build cannot rank an invalid timetable above a valid one through overflow.
+**Score arithmetic is bounded, and the bound is *enforced* rather than argued.**
+`CompiledConstraint::MAX_WEIGHT` is 10⁶ and a larger stored weight is **refused, never
+clamped**. On top of that, **every rule declares its own `max_contribution`** over the actual
+problem — the twelve are not alike, and assuming they were is what made the first attempt at
+R13 unsound: three are pairwise at `n(n−1)/2`, one fires per *(occurrence, entity)*, six per
+occurrence, two per cell with a multiple, one per section. `check_arithmetic` sums them per
+level with checked arithmetic and **refuses before any candidate is evaluated** if a level
+exceeds `Score::SAFE_MAGNITUDE`. That limit is **2^53 − 1**, the JavaScript safe integer, not
+an `i64` fraction: a `Score` crosses as three JSON numbers, so a bound chosen only for `i64`
+would still permit a figure exact in Rust and rounded on screen.
+`Score::plus`/`minus` saturation stays only as a backstop and is now genuinely unreachable
+(three times the bound is 300× inside `i64::MAX`) — which matters because saturation
+**destroys reversibility** and would make the scorer disagree with its own undo. Never argue
+arithmetic safety from the size of the largest problem anyone has benchmarked; that is not a
+limit on what a school may load.
 **R13 closed; no migration and no persisted-format change.**
 
 ## 5. Process

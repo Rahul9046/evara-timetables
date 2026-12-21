@@ -1,0 +1,235 @@
+//! How large a score a problem and its configuration can reach, and the refusal when it is
+//! too large.
+//!
+//! # What this module is for
+//!
+//! [`Score::plus`](evara_core::scheduling::Score::plus) saturates. Saturation never wraps a
+//! hard penalty positive, so it cannot make a broken timetable outrank a clean one — but it
+//! is **not** harmless, and M14 Stage 2's first attempt at R13 treated it as though it were.
+//! Two things are wrong with that:
+//!
+//! 1. **A per-violation ceiling is not an aggregate bound.** `MAX_WEIGHT × MAX_PERIODS`
+//!    bounds *one* violation. A score is a sum over twelve rules, every configured instance
+//!    of each, and however many violations the arrangement produces.
+//! 2. **"No benchmarked problem is that large" is not a limit.** Nothing refused a larger
+//!    one, so nothing made the premise true.
+//!
+//! And the consequence of saturation actually triggering is worse than a merged figure: it
+//! **destroys reversibility**. The incremental scorer's contract is that applying a move and
+//! undoing it restores the score *exactly*; at the floor it does not, because `x - d` clamped
+//! to `i64::MIN` no longer yields `x` when `d` is added back.
+//!
+//! So this module computes the aggregate, refuses what does not fit, and thereby makes
+//! saturation unreachable for every problem Evara accepts — which is the proof the earlier
+//! claim was missing.
+//!
+//! # The bound is each rule's own answer
+//!
+//! [`ConstraintEvaluator::max_contribution`](crate::ConstraintEvaluator::max_contribution) is
+//! a trait member because the twelve are not alike — pairwise rules grow as `n(n−1)/2`, most
+//! fire once per occurrence, the ceilings once per cell with a multiple, and
+//! `periods-per-cycle` once per section. The helpers below are the arithmetic each of them
+//! shares, all of it checked.
+
+use evara_core::scheduling::{
+    CompiledConstraint, ConstraintError, ConstraintType, Problem, Score, ScoreBound,
+};
+
+use crate::evaluator_for;
+
+/// `count × weight`, checked.
+///
+/// The shape of every rule that charges its weight once per violation, which is nine of the
+/// twelve.
+#[must_use]
+pub(crate) fn per_violation(count: usize, constraint: &CompiledConstraint) -> Option<i64> {
+    i64::try_from(count).ok()?.checked_mul(constraint.weight)
+}
+
+/// `count × multiple × weight`, checked.
+///
+/// For a rule whose violation carries a multiple — the two ceilings charge the excess, and
+/// `periods-per-cycle` the shortfall.
+#[must_use]
+pub(crate) fn per_violation_scaled(
+    count: usize,
+    max_multiple: i64,
+    constraint: &CompiledConstraint,
+) -> Option<i64> {
+    i64::try_from(count)
+        .ok()?
+        .checked_mul(max_multiple)?
+        .checked_mul(constraint.weight)
+}
+
+/// The number of unordered pairs of `n` items, checked.
+///
+/// `n(n−1)/2`, which is the count the three clash rules are bounded by: every pair of
+/// occurrences could in principle share a teacher, an audience and a room, and overlap.
+///
+/// **Fewer than two items is nought pairs, not an error.** The first draft returned `None`
+/// for `n = 0` to guard the `0 − 1` underflow, and `check_arithmetic` reads `None` as
+/// *"beyond `i64`"* — so an empty problem was refused as unscoreable. `evara-solver`'s
+/// `a_problem_with_no_activities_is_complete_immediately` caught it, which is exactly the
+/// kind of thing a degenerate-case test is for. `None` now means overflow and nothing else.
+#[must_use]
+pub(crate) fn pairs(n: usize) -> Option<usize> {
+    let Some(below) = n.checked_sub(1) else {
+        return Some(0);
+    };
+    n.checked_mul(below)?.checked_div(2)
+}
+
+/// The largest number of periods one occurrence can occupy.
+///
+/// The timeslot count is the honest ceiling: an occurrence cannot occupy more slots than the
+/// cycle holds, whatever its declared duration says.
+#[must_use]
+pub(crate) fn max_periods(problem: &Problem) -> i64 {
+    i64::try_from(problem.timeslots.len()).unwrap_or(i64::MAX)
+}
+
+/// The aggregate bound over one problem and one compiled rule set.
+///
+/// Sums each rule's own [`max_contribution`](crate::ConstraintEvaluator::max_contribution)
+/// into the level that rule runs at, with checked arithmetic at every step — including the
+/// summation, because a bound that overflowed while proving nothing overflows would be a
+/// particularly silly defect.
+///
+/// # Errors
+///
+/// [`ConstraintError::ArithmeticRangeExceeded`] when any level's total is beyond
+/// [`Score::SAFE_MAGNITUDE`], naming the rule that contributes most — which is the one worth
+/// lowering first, and the only actionable thing to say.
+pub fn check_arithmetic(
+    problem: &Problem,
+    rules: &[CompiledConstraint],
+) -> Result<ScoreBound, ConstraintError> {
+    let mut bound = ScoreBound::default();
+    // Tracked alongside so the refusal can name a rule rather than only a total. The worst
+    // single contributor is the actionable one: halving it is the smallest change a school
+    // can make that moves the total.
+    let mut worst_rule = ConstraintType::all()[0];
+    let mut worst_magnitude = 0_i64;
+
+    for constraint in rules {
+        let contribution = evaluator_for(constraint.constraint_type)
+            .max_contribution(problem, constraint)
+            // `None` is "beyond i64 on its own", which is past the point of summing.
+            .unwrap_or(i64::MAX);
+        if contribution > worst_magnitude {
+            worst_magnitude = contribution;
+            worst_rule = constraint.constraint_type;
+        }
+        bound = bound
+            .adding(constraint.level, contribution)
+            .unwrap_or(ScoreBound {
+                hard: i64::MAX,
+                medium: i64::MAX,
+                soft: i64::MAX,
+            });
+    }
+
+    if bound.fits() {
+        Ok(bound)
+    } else {
+        Err(ConstraintError::ArithmeticRangeExceeded {
+            rule: worst_rule.key(),
+            rule_magnitude: worst_magnitude,
+            occurrences: problem.activities.len(),
+            worst: bound.worst(),
+            limit: Score::SAFE_MAGNITUDE,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_safe_magnitude_leaves_room_for_every_intermediate() {
+        // The margin the whole design rests on. A score is at most SAFE_MAGNITUDE; a delta is
+        // a difference of two, so at most twice it; a running total plus a delta is at most
+        // three times it. All three must sit well inside `i64`.
+        let m = Score::SAFE_MAGNITUDE;
+        assert_eq!(m, 9_007_199_254_740_991, "2^53 - 1, the JS safe integer");
+        assert!(
+            m.checked_mul(3).is_some(),
+            "three times it must not overflow"
+        );
+        assert!(
+            m.saturating_mul(3) < i64::MAX / 100,
+            "and must leave two orders of magnitude of headroom, not a hair's breadth"
+        );
+    }
+
+    #[test]
+    fn pairs_is_checked_and_handles_the_degenerate_cases() {
+        assert_eq!(
+            pairs(0),
+            Some(0),
+            "an empty problem has nought pairs -- NOT `None`, which the gate reads as              overflow and would refuse an empty timetable over"
+        );
+        assert_eq!(pairs(1), Some(0), "and so does a single occurrence");
+        assert_eq!(pairs(2), Some(1));
+        assert_eq!(pairs(1000), Some(499_500));
+        assert_eq!(pairs(usize::MAX), None, "and an absurd count refuses");
+    }
+
+    #[test]
+    fn the_bound_arithmetic_cannot_itself_overflow() {
+        // Every helper is checked, so the largest inputs the authorities permit return `None`
+        // rather than a wrapped number that would let a problem past the gate.
+        let huge = CompiledConstraint {
+            weight: CompiledConstraint::MAX_WEIGHT,
+            ..CompiledConstraint::mandatory(ConstraintType::TeacherClash)
+        };
+        assert_eq!(
+            per_violation(usize::MAX, &huge),
+            None,
+            "a count beyond i64 refuses rather than wrapping"
+        );
+        assert_eq!(
+            per_violation_scaled(usize::MAX, i64::MAX, &huge),
+            None,
+            "and so does a multiple beyond it"
+        );
+        assert_eq!(
+            per_violation_scaled(1_000_000_000, 1_000_000_000, &huge),
+            None,
+            "the product overflows and is reported, not silently truncated"
+        );
+    }
+
+    #[test]
+    fn a_score_bound_sums_into_the_level_its_rule_runs_at() {
+        use evara_core::scheduling::ConstraintLevel;
+        let bound = ScoreBound::default()
+            .adding(ConstraintLevel::Hard, 10)
+            .and_then(|b| b.adding(ConstraintLevel::Medium, 20))
+            .and_then(|b| b.adding(ConstraintLevel::Soft, 5))
+            .and_then(|b| b.adding(ConstraintLevel::Hard, 7))
+            .expect("small numbers fit");
+        assert_eq!(bound.hard, 17);
+        assert_eq!(bound.medium, 20);
+        assert_eq!(bound.soft, 5);
+        assert_eq!(bound.worst(), 20);
+        assert!(bound.fits());
+    }
+
+    #[test]
+    fn a_level_sum_beyond_i64_refuses_rather_than_wrapping() {
+        use evara_core::scheduling::ConstraintLevel;
+        let at_the_top = ScoreBound {
+            hard: i64::MAX,
+            ..ScoreBound::default()
+        };
+        assert_eq!(
+            at_the_top.adding(ConstraintLevel::Hard, 1),
+            None,
+            "the summation is checked too"
+        );
+        assert!(!at_the_top.fits());
+    }
+}
