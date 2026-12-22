@@ -34,6 +34,15 @@ Resolved items move into [adr/](adr/).
 > fix is a bound, a proof that the aggregate fits, and checked arithmetic beneath both.
 > **D51 and D52 remain open** and gate Stages 5 and 3.
 >
+> **M14 Stage 3 resolved D52** as recommended — `discouragedWeight` ships at `1`,
+> `unpreferredWeight` at `0`, and the second is armed only for an entity holding an
+> **effective** preferred slot. The thirteenth type, `preferred-time`, is registered,
+> optional and off; it is the **first `SOFT` type in the registry**, so the level
+> `SOLVER.md` §3 has always described finally has an occupant. **D51 remains open** and gates
+> Stage 5's `spread-across-days`; **D40 stays partly resolved** — Stage 3's rule is local and
+> owes no cell evidence, so the seven unwritten counting rules are exactly as unresolved as
+> they were.
+>
 > **Two new risks, R13 and R14, both now fixed.** R14 is recorded for what it says about the
 > gate: two of the nine implemented rules had been passing every differential property
 > **vacuously** since M6, and nothing said so.
@@ -1312,9 +1321,54 @@ Against it: the excess reading `w · max(0, k − 1)` is the more natural Englis
 three on a day is twice as bad as two where the pair reading says three times. A school that
 wanted the first could not express it under the recommendation.
 
-### D52 — Does an unpreferred slot cost anything by default? ⏸ OPEN
+### D52 — Does an unpreferred slot cost anything by default? ✅ RESOLVED (M14 Stage 3)
 
-**Gates M14 Stage 3.**
+**Resolved as recommended.** `discouragedWeight` defaults to **1** and `unpreferredWeight` to
+**0**; both are non-negative integers bounded by
+`ConstraintOptions::MAX_PREFERENCE_WEIGHT` (10 000) and a value outside that range is
+**refused, never clamped**. The recommendation below stands as written; what Stage 3 added to
+it is the word **effective**.
+
+**The correction: a preference nobody can reach is not a preference.** The guard reads *"has
+this entity stated at least one `PREFERRED` slot?"*, and a `PREFERRED` row can be overridden
+by an `UNAVAILABLE` row on the same slot — `status` resolves that to `Unavailable`, because a
+hard rule is not outweighed by a wish. An entity whose *every* preferred slot is overridden
+therefore has a non-empty preferred mask and no reachable preference. Arming
+`unpreferredWeight` from it would charge every legal slot for not being a forbidden one, which
+is a penalty no placement could remove. `UnavailabilityIndex::has_effective_preference` asks
+`status` rather than reading the mask, so the precedence it depends on is the one
+implementation of that precedence.
+
+**The truth table, per *(entity, occupied period)*:**
+
+| Effective status | Entity has an effective preferred slot | Units |
+| --- | --- | --- |
+| `Preferred` | yes, necessarily — this slot is one | 0 |
+| `Discouraged` | no | `discouragedWeight` |
+| `Discouraged` | yes | `discouragedWeight + unpreferredWeight` |
+| `Unconstrained` | no | 0 |
+| `Unconstrained` | yes | `unpreferredWeight` |
+| `Unavailable` | either | **0** — `entity-unavailable`'s, never charged twice |
+
+Discouraged and unpreferred are **additive**: a period somebody marked against is also not one
+they asked for, and those are two statements about it. The units are multiplied by the
+instance weight once, by `CompiledConstraint::penalty`, so the score stays integer and
+negative-going and no reward exists at any configuration — asserted over every fixture at both
+parameters' maxima.
+
+**Still true, and recorded rather than fixed:** `entity-unavailable` consults teachers, groups
+and the assigned room and **not** the campus, so a campus marked `UNAVAILABLE` refuses nothing
+while a campus marked `DISCOURAGED` now costs. That asymmetry predates Stage 3, follows from a
+documented decision in the hard evaluator (*"an occurrence does not occupy a campus — its room
+does"*), and changing it would be changing a hard availability check, which Stage 3 was not
+permitted to do.
+
+---
+
+<details>
+<summary>The recommendation as it stood before the decision</summary>
+
+**Gated M14 Stage 3.**
 
 `CONSTRAINTS.md` describes `preferred-time` as *"reward/penalise"*, and **there is no reward
 available**: penalties are negative-going and `Score::PERFECT` is the top of the order, so a
@@ -1328,6 +1382,8 @@ for an entity that has stated at least one `PREFERRED` slot** — a teacher who 
 mornings has, by saying so, said afternoons are worse, while a school that entered no
 preferences scores zero. A default of `1` would change every existing project's generated
 timetable the day M14 shipped, which is a product decision and not an implementation one.
+
+</details>
 
 ---
 

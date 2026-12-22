@@ -554,6 +554,24 @@ fn cause_of(verdict: &PlacementVerdict) -> UnplacedCause {
             ConstraintType::TeacherMaxPerDay | ConstraintType::TeacherMaxPerCycle => {
                 return UnplacedCause::BlockedByPlacements;
             }
+            // A school running `preferred-time` at `HARD` has made a discouraged — or, with
+            // `unpreferredWeight` set, a merely unpreferred — period refuse a candidate.
+            //
+            // **Not `AllCandidatesUnavailable`**, however much it looks like availability
+            // filtering. That cause is in `UnplacedCause::is_impossible` and its contract is
+            // narrower than its name: *"every slot that would fit is one a stored rule marks
+            // `UNAVAILABLE`"*. These slots are marked nothing of the kind, so reporting it
+            // would both misdescribe the stored rows and phrase as impossible something that
+            // is a consequence of a severity the school chose and can lower. `CLAUDE.md`'s
+            // rule stands: only a property of the **problem** may be called impossible.
+            //
+            // So the conservative default, which claims nothing: this arrangement had no
+            // room for it. An eighth cause would say it better and is deliberately not added
+            // — ADR 0050 keeps `V18` additive by not widening this enum, and a stage that
+            // scores preferences is not the stage to change what a stored run record means.
+            ConstraintType::PreferredTime => {
+                cause = UnplacedCause::BlockedByPlacements;
+            }
         }
     }
     cause

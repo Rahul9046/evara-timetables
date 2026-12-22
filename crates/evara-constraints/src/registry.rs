@@ -60,6 +60,7 @@ use crate::course::PeriodsPerCycle;
 use crate::facilities::RoomTypeRequired;
 use crate::params;
 use crate::pinning::ActivityFixed;
+use crate::preference::PreferredTime;
 use crate::timing::{DurationContiguous, NoTeachingInPeriod};
 use crate::workload::{TeacherMaxPerCycle, TeacherMaxPerDay};
 
@@ -84,6 +85,7 @@ pub fn evaluator_for(constraint_type: ConstraintType) -> &'static dyn Constraint
         ConstraintType::TeacherMaxPerDay => &TeacherMaxPerDay,
         ConstraintType::TeacherMaxPerCycle => &TeacherMaxPerCycle,
         ConstraintType::PeriodsPerCycle => &PeriodsPerCycle,
+        ConstraintType::PreferredTime => &PreferredTime,
     }
 }
 
@@ -327,8 +329,8 @@ mod tests {
     }
 
     #[test]
-    fn all_twelve_keys_are_registered_and_dispatch_to_their_own_evaluator() {
-        assert_eq!(Registry::types().len(), 12);
+    fn all_thirteen_keys_are_registered_and_dispatch_to_their_own_evaluator() {
+        assert_eq!(Registry::types().len(), 13);
         for kind in Registry::types() {
             assert_eq!(
                 evaluator_for(*kind).constraint_type(),
@@ -595,10 +597,10 @@ mod tests {
     }
 
     #[test]
-    fn nine_of_the_twelve_are_mandatory_and_all_three_optional_types_ship_off() {
+    fn nine_of_the_thirteen_are_mandatory_and_all_four_optional_types_ship_off() {
         // The distinction M14 Stage 2 forced, asserted as three separate figures because
         // conflating them is what produced both defects this module's header records.
-        assert_eq!(Registry::types().len(), 12, "the catalogue");
+        assert_eq!(Registry::types().len(), 13, "the catalogue");
         assert_eq!(Registry::mandatory().len(), 9, "no row can disable these");
         assert_eq!(
             Registry::defaults().len(),
@@ -614,12 +616,20 @@ mod tests {
             "teacher-max-per-day",
             "teacher-max-per-cycle",
             "periods-per-cycle",
+            // Stage 3's, and the count above is what makes adding a fifth optional type
+            // without deciding whether it ships on a failure rather than an omission.
+            "preferred-time",
         ] {
             assert!(
                 !defaults.contains(&optional),
                 "{optional} must not run in a project that never asked for it"
             );
         }
+        assert_eq!(
+            Registry::types().len() - Registry::mandatory().len(),
+            4,
+            "four optional types, every one of them off until a row turns it on"
+        );
     }
 
     #[test]

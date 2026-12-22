@@ -880,6 +880,21 @@ fn unenforced(
             "courses",
             "a declared number of periods a cycle",
         ),
+        // **The disclosure Stage 3 owes, and the answer to "does the availability editor need
+        // one of its own?"** It does not: a second control there would be a second place to
+        // configure one rule, and the grid is not where the rule is switched on. The honest
+        // route is the one the other three already take — say it on the rule's own row, next
+        // to the switch that resolves it.
+        //
+        // `UNAVAILABLE` rows are deliberately not counted: `entity-unavailable` is mandatory
+        // and always in force, so including them would tell a school its unavailability is
+        // not being enforced when it always is.
+        (
+            ConstraintType::PreferredTime,
+            populated.availability_preference_rows,
+            "availability entries",
+            "a preferred or discouraged time",
+        ),
     ]
     .into_iter()
     .filter(|(kind, count, _, _)| *count > 0 && !running(*kind))

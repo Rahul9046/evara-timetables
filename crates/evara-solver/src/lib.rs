@@ -69,6 +69,9 @@ mod repair_budget;
 #[cfg(test)]
 mod stage2_budget;
 
+#[cfg(test)]
+mod stage3_budget;
+
 use evara_constraints::{EvaluationReport, evaluate};
 use evara_core::scheduling::{
     Assignment, CompiledConstraint, ConstraintLevel, ConstraintType, DiagnosticReport,

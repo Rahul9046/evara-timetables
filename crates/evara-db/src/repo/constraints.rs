@@ -162,6 +162,15 @@ pub struct PopulatedInputs {
     pub teachers_with_cycle_limit: i64,
     /// This school's courses declaring a `periods_per_cycle`.
     pub courses_with_declared_target: i64,
+    /// This school's `PREFERRED` and `DISCOURAGED` availability rows.
+    ///
+    /// **Soft rows only.** `UNAVAILABLE` is enforced by `entity-unavailable`, which is
+    /// mandatory and always in force, so counting it would disclose that something is not
+    /// being enforced when it always is. These two are read by `preferred-time` and by
+    /// nothing else, and that rule ships off — so a school can fill an availability grid with
+    /// preferences and have every one of them ignored, which is exactly the state this figure
+    /// exists to make visible.
+    pub availability_preference_rows: i64,
 }
 
 /// What kind of row a scope reference names.
@@ -745,6 +754,17 @@ impl Constraints<'_> {
                      FROM course  co
                      JOIN subject su ON su.id = co.subject_id
                      WHERE su.school_id = ?1 AND co.periods_per_cycle IS NOT NULL",
+                    [text(school_id)],
+                    |row| row.get(0),
+                )?,
+                availability_preference_rows: conn.query_row(
+                    // `availability` carries its own `school_id`, so this needs no chain --
+                    // and the status filter is the whole point: `UNAVAILABLE` is always
+                    // enforced and must never appear in a "not being enforced" figure.
+                    "SELECT COUNT(*)
+                     FROM availability
+                     WHERE school_id = ?1
+                       AND status IN ('PREFERRED', 'DISCOURAGED')",
                     [text(school_id)],
                     |row| row.get(0),
                 )?,

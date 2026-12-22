@@ -816,11 +816,30 @@ anything about where it does not. A school that entered no preferences scores ze
 who marked their mornings has, by saying so, said afternoons are worse. That is how a preference
 becomes a force in a score with no positive direction.
 
-> **D52, raised rather than decided: should `unpreferredWeight` default to `0` or to `1`?**
+> **D52 — resolved in Stage 3, as recommended.** `discouragedWeight` ships at `1` and
+> `unpreferredWeight` at `0`, both bounded by `ConstraintOptions::MAX_PREFERENCE_WEIGHT` and
+> refused rather than clamped outside it. **One correction to the text below:** the guard is
+> *"has an **effective** preferred slot"*, not *"has stated at least one `PREFERRED` slot"*. A
+> `PREFERRED` row that an `UNAVAILABLE` row overrides resolves to `Unavailable`, so an entity
+> whose every preferred slot is overridden has stated a preference nobody can honour; arming
+> the penalty from one would charge every legal slot for not being a forbidden one.
+> `UnavailabilityIndex::has_effective_preference` asks `status` rather than reading the mask.
+>
+> **§5.2's reference strategy was also wrong by omission** and §9.3 was right: the applicable
+> entities are **four**, not three. The fourth is the **section's** campus
+> (`SectionFact::campus`) and not the room's — a room reachable from three campuses has three
+> (ADR 0014) — and not the slot's, which is documented display-only. `entity-unavailable`
+> still consults three, because changing a hard availability check was out of Stage 3's scope.
+>
+> <details><summary>The question as it was raised</summary>
+>
+> **Should `unpreferredWeight` default to `0` or to `1`?**
 > The recommendation is **`0`** — DISCOURAGED bites out of the box, PREFERRED becomes
 > expressible and costs nothing until a school asks for it. A default of `1` would change every
 > existing project's generated timetable the moment M14 shipped, which is a product decision and
 > not an implementation one.
+>
+> </details>
 
 ### 9.5 The per-rule weight is dropped, and Stage 3 leaves it dropped
 
@@ -828,7 +847,15 @@ becomes a force in a score with no positive direction.
 **discarded** by `UnavailabilityIndex`, which stores only slot masks. The interface writes
 `weight: null` (`AvailabilityGrid.tsx:258`), so nothing fills it today.
 
-**Recommendation: leave it dropped in M14 and use the constraint instance's weight.** Widening
+**Stage 3 left it dropped, as recommended.** `availability.weight` is still read by the
+loader and still discarded by `UnavailabilityIndex`; the interface still writes `null`; and
+`preferred-time` is configured entirely by its instance weight and its two parameters. No
+per-slot weight, no database field and no new availability input control was added. The
+consequence, stated plainly: **a school cannot say that one discouraged period matters more
+than another** — every discouraged *(entity, period)* pair costs the same. That is a real
+limitation and it is reversible later.
+
+**Recommendation as it stood: leave it dropped in M14 and use the constraint instance's weight.** Widening
 the index to carry a per-(entity, slot) weight that no interface writes would be building for a
 feature nobody has asked for, and it is reversible later. Recorded here so the next reader finds
 the answer rather than the column.

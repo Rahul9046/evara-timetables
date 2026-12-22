@@ -441,7 +441,7 @@ fn every_fixture_composes_at_every_scope_kind() {
             }
         }
     }
-    assert_eq!(fixtures, 25, "the documented catalogue is 25 fixtures");
+    assert_eq!(fixtures, 26, "the documented catalogue is 26 fixtures");
     assert!(composed > 0, "nothing composed at all");
 }
 

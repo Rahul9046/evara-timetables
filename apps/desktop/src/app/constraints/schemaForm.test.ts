@@ -47,10 +47,11 @@ describe("the published schemas", () => {
   const schemas = publishedSchemas();
 
   it("finds them, so a silent zero does not make this suite vacuous", () => {
-    expect(schemas.size).toBeGreaterThanOrEqual(3);
+    expect(schemas.size).toBeGreaterThanOrEqual(4);
     expect(schemas.has("NO_PARAMETERS")).toBe(true);
     expect(schemas.has("DURATION_CONTIGUOUS")).toBe(true);
     expect(schemas.has("TEACHER_CEILING")).toBe(true);
+    expect(schemas.has("PREFERRED_TIME")).toBe(true);
   });
 
   it("draws M14's ceiling override as a bounded number, with the schema's own words", () => {
@@ -70,6 +71,35 @@ describe("the published schemas", () => {
     // limits: it says the rule reads the limits already on each teacher's record.
     expect(field?.description).toMatch(/each teacher's record/);
     expect(field?.description).toMatch(/Zero means no teaching at all/);
+  });
+
+  it("draws Stage 3's two preference weights, with the copy that explains D52", () => {
+    // The third parameterised type, and the first with two fields. §12 requires the form to
+    // explain five things a timetabler cannot infer from the field names: that discouraged
+    // bites immediately, that preferred is never a reward, that unpreferred is free by
+    // default, that raising it is what makes preferred matter, and that an entity which
+    // marked nothing is unaffected. Read off `params.rs` so the copy and the evaluator cannot
+    // drift.
+    const properties = supported(schemas.get("PREFERRED_TIME") ?? "");
+    expect(properties).toHaveLength(2);
+
+    const [discouraged, unpreferred] = properties;
+    expect(discouraged?.key).toBe("discouragedWeight");
+    expect(discouraged?.type).toBe("integer");
+    expect(discouraged?.minimum).toBe(0);
+    expect(discouraged?.maximum).toBe(10000);
+    expect(discouraged?.fallback).toBe(1);
+    expect(discouraged?.description).toMatch(/straight away/);
+
+    expect(unpreferred?.key).toBe("unpreferredWeight");
+    expect(unpreferred?.type).toBe("integer");
+    expect(unpreferred?.minimum).toBe(0);
+    expect(unpreferred?.maximum).toBe(10000);
+    expect(unpreferred?.fallback).toBe(0);
+    // There are no rewards, and the form has to say so rather than leaving a user to wonder
+    // why a preferred time does not improve the score.
+    expect(unpreferred?.description).toMatch(/no rewards/);
+    expect(unpreferred?.description).toMatch(/anybody who marked none is unaffected/);
   });
 
   it("generates a form for every one of them", () => {

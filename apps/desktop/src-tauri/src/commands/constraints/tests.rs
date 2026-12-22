@@ -94,6 +94,35 @@ impl Harness {
             first.section(&mut project, subject, "9MAT-A", None, None, Some(4), false);
             // A section declaring nothing, for the same reason.
             first.section(&mut project, subject, "9MAT-B", None, None, None, false);
+
+            // Stage 3's input: soft availability rows nothing reads until `preferred-time`
+            // is switched on. An `UNAVAILABLE` row goes in beside them precisely so the
+            // count can be shown **not** to include it -- `entity-unavailable` is mandatory
+            // and always in force, so disclosing that one as unenforced would be a lie.
+            let days = first.days(&mut project);
+            let first_day = days[0];
+            let second_day = days[1];
+            first.unavailable_on_day(
+                &mut project,
+                evara_db::AvailabilityEntity::Teacher,
+                capped,
+                first_day,
+                evara_db::AvailabilityStatus::Discouraged,
+            );
+            first.unavailable_on_day(
+                &mut project,
+                evara_db::AvailabilityEntity::Teacher,
+                daily_only,
+                second_day,
+                evara_db::AvailabilityStatus::Preferred,
+            );
+            first.unavailable_on_day(
+                &mut project,
+                evara_db::AvailabilityEntity::Teacher,
+                capped,
+                second_day,
+                evara_db::AvailabilityStatus::Unavailable,
+            );
         }
 
         let directory = project.directory().to_path_buf();
@@ -178,7 +207,7 @@ fn kind_of(error: &SetupError) -> &'static str {
 #[test]
 fn every_registered_type_is_exposed_with_the_registrys_own_answers() {
     let exposed = registered_types();
-    assert_eq!(exposed.len(), 12, "all twelve, and nothing invented");
+    assert_eq!(exposed.len(), 13, "all thirteen, and nothing invented");
 
     for (view, kind) in exposed.iter().zip(Registry::types()) {
         assert_eq!(view.key, kind.key(), "order follows evaluation order");
@@ -231,12 +260,12 @@ fn an_unconfigured_school_runs_the_mandatory_rules_and_no_optional_one() {
     // every one of them is nevertheless in force — which is exactly what the screen must not
     // render as "off".
     //
-    // **And the three optional rules are off**, which the screen must not render as a defect.
+    // **And the four optional rules are off**, which the screen must not render as a defect.
     // The two blanks look identical in `effective` and are told apart by `status`.
     let harness = Harness::new();
     let overview = harness.overview();
 
-    assert_eq!(overview.rules.len(), 12);
+    assert_eq!(overview.rules.len(), 13);
     assert!(overview.refusal.is_none());
     assert!(overview.unsupported.is_empty());
 
@@ -274,7 +303,10 @@ fn an_unconfigured_school_runs_the_mandatory_rules_and_no_optional_one() {
             );
         }
     }
-    assert_eq!((running, inactive), (9, 3));
+    // Nine mandatory in force with no row, four optional and visibly off. Stage 3 moved
+    // the second figure and nothing else: an optional type is added to the inactive side or
+    // it is a decision somebody has to defend.
+    assert_eq!((running, inactive), (9, 4));
 }
 
 #[test]
@@ -1097,6 +1129,48 @@ fn a_stored_ceiling_no_rule_is_reading_is_disclosed_with_its_figure() {
         .expect("one course declares a target");
     assert_eq!(target.count, 1);
     assert_eq!(target.records, "courses");
+
+    // Stage 3's, and the figure is the one that proves `UNAVAILABLE` is excluded: three
+    // availability rows were seeded and only the two soft ones are disclosed.
+    let preferences = overview
+        .unenforced
+        .iter()
+        .find(|held| held.type_key == ConstraintType::PreferredTime.key())
+        .expect("two soft availability rows and no rule reading them");
+    assert_eq!(
+        preferences.count, 2,
+        "the PREFERRED and the DISCOURAGED row -- and not the UNAVAILABLE one, which is          always enforced"
+    );
+    assert_eq!(preferences.records, "availability entries");
+    assert!(
+        preferences.holding.contains("preferred or discouraged"),
+        "the sentence says what is going unread: {}",
+        preferences.holding
+    );
+}
+
+#[test]
+fn the_preference_disclosure_goes_away_when_the_rule_is_switched_on() {
+    // The same contract the ceilings have: the remedy removes it, and nothing in Evara
+    // applies the remedy on the school's behalf. Asserted separately from the ceilings
+    // because `preferred-time` is the only one of the four whose inputs live in a different
+    // screen -- the availability grid -- and the decision not to put a second disclosure
+    // there rests on this one working.
+    let harness = Harness::with_populated_inputs();
+    create(
+        &harness.state,
+        &tuning(harness.school, ConstraintType::PreferredTime),
+    )
+    .expect("an optional rule can be turned on");
+
+    let overview = harness.overview();
+    assert!(
+        !overview
+            .unenforced
+            .iter()
+            .any(|held| held.type_key == ConstraintType::PreferredTime.key()),
+        "a rule that is running is reading the rows, so there is nothing to disclose"
+    );
 }
 
 #[test]

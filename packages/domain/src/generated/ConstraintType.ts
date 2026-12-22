@@ -31,4 +31,4 @@
  * rule has something to fire on. A lock is a property of a **placement** rather than of the
  * demand, which is why the column is on the entry and not on `activity` — ADR 0045.
  */
-export type ConstraintType = "teacher-clash" | "student-clash" | "room-clash" | "room-type-required" | "entity-unavailable" | "duration-contiguous" | "no-teaching-in-period" | "activity-fixed" | "activity-scheduled" | "teacher-max-per-day" | "teacher-max-per-cycle" | "periods-per-cycle";
+export type ConstraintType = "teacher-clash" | "student-clash" | "room-clash" | "room-type-required" | "entity-unavailable" | "duration-contiguous" | "no-teaching-in-period" | "activity-fixed" | "activity-scheduled" | "teacher-max-per-day" | "teacher-max-per-cycle" | "periods-per-cycle" | "preferred-time";

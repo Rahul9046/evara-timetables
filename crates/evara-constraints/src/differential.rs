@@ -76,10 +76,10 @@ use crate::{IncrementalScorer, Registry, evaluate};
 
 /// The default set — what a project that has configured nothing evaluates.
 ///
-/// Nine of the twelve since M14 Stage 2. The properties that predate Stage 2 keep running
+/// Nine of the thirteen since M14 Stage 2. The properties that predate Stage 2 keep running
 /// over exactly the rules they were written for, which is what makes "the original nine are
 /// unchanged" a thing this file still asserts rather than a claim. [`all_rules`] is the
-/// twelve, and the properties that need them say so.
+/// thirteen, and the properties that need them say so.
 fn rules() -> Vec<CompiledConstraint> {
     Registry::defaults()
 }
@@ -854,7 +854,7 @@ fn probing_a_move_of_a_locked_occurrence_is_refused() {
 /// `pinned` decides whether the pinned variant is included, which is the only way
 /// `activity-fixed` ever fires.
 ///
-/// Runs over **all twelve** rules rather than the defaults: an optional type that ships off
+/// Runs over **all thirteen** rules rather than the defaults: an optional type that ships off
 /// would otherwise be absent from every arrangement and the coverage property would report it
 /// as uncovered, which is true of a default project and not of the gate. The question this
 /// property asks is *"can this rule be exercised at all?"*, and a rule nobody can turn on is
@@ -1145,7 +1145,7 @@ fn a_probe_agrees_with_the_reference_about_the_violations_and_not_only_the_score
 // Properties A and B — a cell rule's two obligations
 // =======================================================================================
 
-/// Rows turning every optional type on, so the gate can see all twelve.
+/// Rows turning every optional type on, so the gate can see all thirteen.
 ///
 /// The ceilings get `maxPeriods: 1` rather than relying on the catalogue's stored limits:
 /// most fixtures record none, and a rule that cannot fire passes every property vacuously —
@@ -1153,10 +1153,20 @@ fn a_probe_agrees_with_the_reference_about_the_violations_and_not_only_the_score
 /// arrangement breaches constantly, which is what makes the cell arithmetic worth checking.
 fn optional_rows() -> Vec<StoredConstraint> {
     let mut rows = Vec::new();
-    for (n, key) in [
-        "teacher-max-per-day",
-        "teacher-max-per-cycle",
-        "periods-per-cycle",
+    // The parameters are per key rather than per `reads_options`, which stopped being one
+    // shape when `preferred-time` arrived. **Both of its weights are non-zero here**: with
+    // `unpreferredWeight` at its shipped default of zero the rule would charge only
+    // discouraged periods, and the half of its truth table that arms on a stated preference
+    // would be exercised by nothing — the vacuous pass this gate's coverage property exists
+    // to prevent.
+    for (n, (key, params)) in [
+        ("teacher-max-per-day", r#"{"maxPeriods": 1}"#),
+        ("teacher-max-per-cycle", r#"{"maxPeriods": 1}"#),
+        ("periods-per-cycle", "{}"),
+        (
+            "preferred-time",
+            r#"{"discouragedWeight": 3, "unpreferredWeight": 2}"#,
+        ),
     ]
     .iter()
     .enumerate()
@@ -1168,11 +1178,7 @@ fn optional_rows() -> Vec<StoredConstraint> {
             level: kind.default_level().stored().to_owned(),
             weight: 2 + i64::try_from(n).unwrap_or(0),
             enabled: true,
-            params: if kind.reads_options() {
-                String::from("{\"maxPeriods\": 1}")
-            } else {
-                String::from("{}")
-            },
+            params: (*params).to_owned(),
             term: None,
             applies_to: Vec::new(),
         });
@@ -1384,7 +1390,7 @@ fn declared_footprint(
 
 #[test]
 fn the_running_score_agrees_with_the_reference_with_every_rule_turned_on() {
-    // Property 3, over the full twelve. The cell rules are what makes it a new assertion
+    // Property 3, over the full thirteen. The cell rules are what makes it a new assertion
     // rather than a repetition: their delta comes from a different mechanism, and this is
     // the check that the two mechanisms sum to one correct figure.
     let rules = all_rules();

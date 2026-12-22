@@ -177,6 +177,14 @@ is an infeasible timetable" — unscheduled activities, unmet period counts, uns
 classes. It lets the solver return a *usable partial* timetable and tell the user exactly
 what it could not place, instead of returning nothing.
 
+**The third level has an occupant, since M14 Stage 3.** `preferred-time` is the first
+`SOFT` type in the registry: it refuses nothing at its shipped level and makes a legal
+timetable rank below an equally legal one that respects what a school said about its times.
+It is optional and ships off. **Scoring is not optimisation** — the construction solver does
+not choose a minimum-delta candidate, so a soft penalty is reported rather than avoided, and
+nothing in this repository may describe Stage 3's preferences as optimised. Stage 4's local
+search is what acts on them.
+
 **The arithmetic is bounded and the bound is enforced, since M14 Stage 2** (R13). A weight is
 capped at `CompiledConstraint::MAX_WEIGHT` = 10⁶ and a larger stored one is **refused, never
 clamped**. Beyond that, **every rule declares the largest total it can contribute over the
