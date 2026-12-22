@@ -14,6 +14,9 @@ export type GenerateSettings = {
 seed: number | null, 
 /**
  * The most candidate placements whose legality may be tested.
+ *
+ * Shared by construction **and** optimisation: the budget is declared over the whole
+ * generation, so the two phases together cannot exceed it.
  */
 maxCandidates: number | null, 
 /**
@@ -23,4 +26,21 @@ maxSteps: number | null,
 /**
  * The most sweeps over the unplaced occurrences.
  */
-maxPasses: number | null, };
+maxPasses: number | null, 
+/**
+ * The most move evaluations the optimisation phase may perform, Phase B and C together.
+ *
+ * `0` asks for construction alone. Every field here stays `Option`, so a caller that
+ * sends the object it has always sent gets the shipped defaults for the three M14 Stage 4
+ * figures rather than zeros — which for `max_moves` would silently switch optimisation
+ * off.
+ */
+maxMoves: number | null, 
+/**
+ * How many consecutive move evaluations may pass without improving the best score.
+ */
+maxUnimprovedMoves: number | null, 
+/**
+ * Late Acceptance Hill Climbing's list length. Clamped into `1..=100 000`.
+ */
+historyLength: number | null, };

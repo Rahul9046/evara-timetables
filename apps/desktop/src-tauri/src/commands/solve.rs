@@ -50,7 +50,7 @@ use evara_db::scheduling::{Assembly, SchedulingSelection};
 use evara_report::projection::{
     LessonFlags, ProjectionInput, ScopeGrid, ScopeKind, TimetableProjection,
 };
-use evara_solver::{ConstructionSolver, GenerateRequest, SolveConfig, SolveLimits, generate_with};
+use evara_solver::{GenerateRequest, LocalSearch, SolveConfig, SolveLimits, generate_with};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, State};
 use uuid::Uuid;
@@ -192,11 +192,25 @@ pub struct GenerateSettings {
     /// The seed every ordering decision derives from. Defaults to 2026, as the CLI does.
     pub seed: Option<u64>,
     /// The most candidate placements whose legality may be tested.
+    ///
+    /// Shared by construction **and** optimisation: the budget is declared over the whole
+    /// generation, so the two phases together cannot exceed it.
     pub max_candidates: Option<u64>,
     /// The most occurrences the constructor may attempt.
     pub max_steps: Option<u64>,
     /// The most sweeps over the unplaced occurrences.
     pub max_passes: Option<u32>,
+    /// The most move evaluations the optimisation phase may perform, Phase B and C together.
+    ///
+    /// `0` asks for construction alone. Every field here stays `Option`, so a caller that
+    /// sends the object it has always sent gets the shipped defaults for the three M14 Stage 4
+    /// figures rather than zeros — which for `max_moves` would silently switch optimisation
+    /// off.
+    pub max_moves: Option<u64>,
+    /// How many consecutive move evaluations may pass without improving the best score.
+    pub max_unimproved_moves: Option<u64>,
+    /// Late Acceptance Hill Climbing's list length. Clamped into `1..=100 000`.
+    pub history_length: Option<u32>,
 }
 
 impl GenerateSettings {
@@ -222,6 +236,15 @@ impl GenerateSettings {
         if let Some(passes) = self.max_passes {
             limits.max_passes = passes;
         }
+        if let Some(moves) = self.max_moves {
+            limits.max_moves = moves;
+        }
+        if let Some(unimproved) = self.max_unimproved_moves {
+            limits.max_unimproved_moves = unimproved;
+        }
+        if let Some(history) = self.history_length {
+            limits.late_acceptance_history = history;
+        }
         SolveConfig::seeded(self.seed.unwrap_or(2026)).with_limits(limits)
     }
 
@@ -231,13 +254,21 @@ impl GenerateSettings {
     /// `None` became a default long before the engine saw it, and recording the request
     /// rather than the resolution would make a stored run unreproducible.
     fn as_json(config: &SolveConfig) -> String {
+        // Purely additive: a stored row written before M14 Stage 4 simply does not name the
+        // three search keys, and nothing reads this column back — `solve_run.settings` is
+        // provenance. So an older row is not reinterpreted, it is read as what it is: a run
+        // from a build that had no optimisation phase.
         format!(
             "{{\"seed\":{},\"maxCandidateEvaluations\":{},\"maxConstructionSteps\":{},\
-             \"maxPasses\":{}}}",
+             \"maxPasses\":{},\"maxMoves\":{},\"maxUnimprovedMoves\":{},\
+             \"lateAcceptanceHistory\":{}}}",
             config.seed.get(),
             config.limits.max_candidate_evaluations,
             config.limits.max_construction_steps,
-            config.limits.max_passes
+            config.limits.max_passes,
+            config.limits.max_moves,
+            config.limits.max_unimproved_moves,
+            config.limits.late_acceptance_history
         )
     }
 }
@@ -263,6 +294,32 @@ pub struct ProgressEvent {
     /// The engine reads no clock — that is what keeps the same seed reproducible — so elapsed
     /// time is this layer's to measure and report.
     pub elapsed_ms: u64,
+    /// The optimisation phase's figures, once it has started. `null` while constructing.
+    ///
+    /// Its presence is what tells a screen the run has moved from placing lessons to improving
+    /// them. Never populated from a partially applied compound move: the engine applies,
+    /// measures and either commits or rolls back a swap, chain or ruin-and-recreate before it
+    /// reports anything, so no viewer can see an intermediate arrangement.
+    pub optimisation: Option<OptimisationEvent>,
+}
+
+/// What the optimisation phase has reached.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct OptimisationEvent {
+    /// Move evaluations so far.
+    pub moves: u64,
+    /// The **best** score found, at the hard level. Negative-going.
+    ///
+    /// The best rather than the current one: Late Acceptance Hill Climbing commits a worsening
+    /// move by design, and a figure that went backwards while the result improved would be
+    /// actively misleading. This is monotonic for the life of a run.
+    pub best_hard: i64,
+    /// The best score's medium level.
+    pub best_medium: i64,
+    /// The best score's soft level.
+    pub best_soft: i64,
 }
 
 /// The finished payload.
@@ -439,13 +496,22 @@ pub fn timetable_generate_start(
                             total: progress.total,
                             steps: progress.steps,
                             elapsed_ms: elapsed_ms(started),
+                            optimisation: progress.search.map(|search| OptimisationEvent {
+                                moves: search.moves,
+                                best_hard: search.best.hard,
+                                best_medium: search.best.medium,
+                                best_soft: search.best.soft,
+                            }),
                         },
                     );
                 },
             );
 
             let outcome = generate_with(
-                &ConstructionSolver,
+                // Phase A, then Phase B, then Phase C. `generate`'s default engine since M14
+                // Stage 4, and named explicitly here because this is the production path D39
+                // requires actually to optimise.
+                &LocalSearch,
                 &GenerateRequest {
                     problem: &worker.assembly.problem,
                     identity,

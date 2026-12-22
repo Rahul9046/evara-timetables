@@ -53,14 +53,15 @@
 
 use evara_constraints::{IncrementalScorer, PlacementVerdict};
 use evara_core::scheduling::{
-    ActivityIx, Assignment, CompiledConstraint, MovableSet, Placement, Problem, SolveStatistics,
-    Termination, UnplacedCause, repair::frozen_only,
+    ActivityIx, Assignment, CompiledConstraint, MovableSet, Placement, Problem, Score,
+    SolveStatistics, Termination, UnplacedCause, repair::frozen_only,
 };
 
 use crate::candidates::{
     Candidates, RoomChoices, RunCache, ValueRange, placement_of, run_is_available, value_range,
 };
 use crate::config::{Cancel, ProgressSink, SolveConfig};
+use crate::moves;
 
 /// What the construction phase ended up with.
 #[derive(Debug)]
@@ -86,6 +87,25 @@ pub(crate) struct Construction<'p> {
     pub(crate) attempted_placed: usize,
     /// How many occurrences the run was allowed to attempt.
     pub(crate) attempted_total: usize,
+}
+
+/// How [`place_one`] chooses between the candidates the engine allows.
+///
+/// # Why this is an engine choice and not a stored setting
+///
+/// It is not in [`SolveConfig`](crate::SolveConfig) and is not written to
+/// `solve_run.settings`, because it is not a budget a school tunes: it is which engine ran,
+/// which `solve_run.engine` already records. What it exists for is measurement — §27's
+/// comparison of *Stage 3 first-feasible* against *Stage 4 best-candidate* needs both to be
+/// runnable from one build, and a benchmark that could only reach the old behaviour by
+/// checking out an old commit is not a comparison anybody will repeat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CandidatePolicy {
+    /// Commit the best candidate in the walk, by [`PlacementVerdict::delta`]. **Stage 4.**
+    #[default]
+    BestFeasible,
+    /// Commit the first candidate the engine allows. **Stage 3, kept for measurement.**
+    FirstFeasible,
 }
 
 /// What a repair run may move, and what it must start from.
@@ -133,6 +153,8 @@ struct Pass<'a, 'p> {
     progress: &'a dyn ProgressSink,
     /// The problem's occurrence count, for the progress sink's denominator.
     total: usize,
+    /// Which candidate wins when several are legal.
+    policy: CandidatePolicy,
 }
 
 /// What one retry pass established.
@@ -172,7 +194,15 @@ fn run_pass<'a, 'p>(
             out.stopped = Some(Termination::StepLimitReached);
         } else {
             statistics.construction_steps += 1;
-            match place_one(ctx.problem, cache, scorer, statistics, ctx.config, prepared) {
+            match place_one(
+                ctx.problem,
+                cache,
+                scorer,
+                statistics,
+                ctx.config,
+                prepared,
+                ctx.policy,
+            ) {
                 Attempt::Placed => {
                     statistics.placements_committed += 1;
                     out.placed += 1;
@@ -262,6 +292,7 @@ pub(crate) fn construct<'p>(
     cancel: &dyn Cancel,
     progress: &dyn ProgressSink,
     repair: Option<&Repair<'_>>,
+    policy: CandidatePolicy,
 ) -> Option<Construction<'p>> {
     let mut cache = RunCache::default();
     let total = problem.activities.len();
@@ -282,6 +313,7 @@ pub(crate) fn construct<'p>(
         cancel,
         progress,
         total,
+        policy,
     };
 
     let order = prepare(problem, &mut cache, config, repair);
@@ -385,20 +417,42 @@ enum Attempt {
     OutOfBudget,
 }
 
-/// Tries every candidate for one occurrence and commits the first the engine allows.
+/// Tries the candidates for one occurrence and commits the best the engine allows.
 ///
-/// # "Cheapest feasible slot", and what that means while nothing is soft
+/// # "Cheapest feasible slot", now that something is soft
 ///
-/// `SOLVER.md` §5 says each occurrence is placed *"in its cheapest feasible slot"*. Cost is the
-/// score, and no soft constraint is implemented — `CONSTRAINT-ENGINE.md` §9 — so every feasible
-/// candidate for one occurrence has an identical delta: it resolves that occurrence's one
-/// `activity-scheduled` violation and adds nothing. There is nothing to compare, and a
-/// comparison would be a tie broken by a pretence of preference.
+/// `SOLVER.md` §5 says each occurrence is placed *"in its cheapest feasible slot"*. Until M14
+/// Stage 3 there was no soft rule, so every feasible candidate for one occurrence had an
+/// identical delta and the first in the seeded order won — the walk was already right and only
+/// the choice was degenerate. M14 Stage 4 makes it the real minimisation §10.4 asked for, over
+/// the same walk and the deltas that were always there in [`PlacementVerdict::delta`].
 ///
-/// So the first feasible candidate in the seeded order wins, and the **order** is where the
-/// spreading comes from ([`crate::candidates`]). When a soft rule exists this becomes a real
-/// minimisation over the same candidate walk, and the walk does not have to change: the deltas
-/// are already there in [`PlacementVerdict::delta`].
+/// The **order** still matters and is unchanged: [`crate::candidates`]' seeded permutation is
+/// what spreads placements across the grid, and it is what breaks a tie — the first candidate
+/// of an equal-best group wins, so the same seed commits the same placement.
+///
+/// # The early exit, and why it is sound rather than convenient
+///
+/// Walking every candidate of every occurrence would be `runs x rooms` probes each — for the
+/// `medium` fixture about forty times what first-feasible costs. The walk therefore stops at a
+/// candidate it can **prove** nothing can beat, which [`moves::unbeatable`] defines and argues
+/// rule by rule: for an **unplaced** occurrence every candidate's delta is `R - cost(c)` with
+/// `R` candidate-independent and `cost(c)` non-negative, so a candidate that introduces no
+/// violation at all attains the maximum.
+///
+/// Under the nine default rules every legal candidate introduces nothing, so the exit fires on
+/// the first one and this costs exactly what Stage 3 cost. With a soft rule configured the walk
+/// continues until it finds a free slot or runs out of candidates, which is the price of
+/// actually minimising. The argument is asserted over the catalogue by
+/// `an_unbeatable_candidate_really_is_unbeatable`, not trusted.
+///
+/// # Running out of budget mid-walk
+///
+/// The best candidate **already examined is committed**, rather than the occurrence being
+/// abandoned. It passed the engine, it is in hand, and refusing it for want of budget would
+/// leave a lesson unplaced when a legal home had already been found and paid for.
+/// [`Attempt::OutOfBudget`] is reserved for running out with nothing in hand, which is what
+/// ends the run.
 fn place_one(
     problem: &Problem,
     cache: &mut RunCache,
@@ -406,6 +460,7 @@ fn place_one(
     statistics: &mut SolveStatistics,
     config: &SolveConfig,
     prepared: &Prepared,
+    policy: CandidatePolicy,
 ) -> Attempt {
     // A pinned occurrence is placed where it is pinned, and nothing else is tried. Since M9A
     // `Problem::pinned` is populated by the caller that opened a timetable, from
@@ -471,6 +526,9 @@ fn place_one(
     let mut cause = UnplacedCause::BlockedByPlacements;
     let mut tried_any = false;
 
+    // The best legal candidate seen so far, and its delta. `None` until one is allowed.
+    let mut best: Option<(Placement, Score)> = None;
+
     while let Some((run_at, room_at)) = walk.next() {
         let run = &runs[run_at];
         let room = choices.at(room_at);
@@ -482,19 +540,44 @@ fn place_one(
         }
 
         if statistics.candidate_evaluations >= config.limits.max_candidate_evaluations {
-            return Attempt::OutOfBudget;
+            // Whatever was already found and paid for is committed; see this function's
+            // header. With nothing in hand the run has genuinely run out.
+            return match best {
+                Some((placement, _)) => {
+                    scorer.place(prepared.activity, placement);
+                    Attempt::Placed
+                }
+                None => Attempt::OutOfBudget,
+            };
         }
         statistics.candidate_evaluations += 1;
         tried_any = true;
 
         let placement = placement_of(run, room);
         let verdict = scorer.probe(prepared.activity, placement);
-        if verdict.allowed {
+        if !verdict.allowed {
+            statistics.candidates_rejected += 1;
+            cause = cause_of(&verdict);
+            continue;
+        }
+
+        if policy == CandidatePolicy::FirstFeasible {
             scorer.place(prepared.activity, placement);
             return Attempt::Placed;
         }
-        statistics.candidates_rejected += 1;
-        cause = cause_of(&verdict);
+        // Strictly greater, so the **first** candidate of an equal-best group is kept and the
+        // seeded order is what breaks the tie.
+        if best.is_none_or(|(_, held)| verdict.delta > held) {
+            best = Some((placement, verdict.delta));
+        }
+        if moves::unbeatable(&verdict) {
+            break;
+        }
+    }
+
+    if let Some((placement, _)) = best {
+        scorer.place(prepared.activity, placement);
+        return Attempt::Placed;
     }
 
     Attempt::Refused(if tried_any {

@@ -496,6 +496,20 @@ fn disclosure(outcome: &SolveOutcome, elapsed: std::time::Duration, out: &mut St
         statistics.construction_steps,
         statistics.passes
     );
+    // The optimisation phase's own line, and only where one ran. `None` is "no optimisation
+    // phase at all", which is a different fact from one that evaluated nothing -- so the line
+    // is absent rather than printing zeros.
+    if let Some(search) = outcome.search_termination {
+        let _ = writeln!(
+            out,
+            "  Optimisation: {} move(s) evaluated, {} committed, {} improvement(s) to the best \
+             — {}",
+            statistics.moves_evaluated,
+            statistics.moves_committed,
+            statistics.best_improvements,
+            search_label(search)
+        );
+    }
     // Wall-clock time is measured here and not inside the solver: the engine reads no clock, so
     // that the same seed reproduces the same timetable on every machine.
     let _ = writeln!(
@@ -503,6 +517,33 @@ fn disclosure(outcome: &SolveOutcome, elapsed: std::time::Duration, out: &mut St
         "  {} ms wall clock (measured by this command; the engine reads no clock)",
         elapsed.as_millis()
     );
+}
+
+/// Why the optimisation phase stopped, in a sentence.
+///
+/// Kept apart from [`termination_label`] because the two answer different questions and a
+/// reader needs both: one is *why did it stop placing lessons*, the other *why did it stop
+/// making the arrangement better*. Neither sentence claims optimality.
+fn search_label(search: evara_core::scheduling::SearchTermination) -> &'static str {
+    use evara_core::scheduling::SearchTermination;
+
+    match search {
+        SearchTermination::PerfectScore => {
+            "no configured rule found anything to charge for, so there was nothing to improve"
+        }
+        SearchTermination::NoBudget => "the move budget was zero, so nothing was tried",
+        SearchTermination::NothingMovable => "no lesson was free to move",
+        SearchTermination::MoveLimitReached => {
+            "the move limit was reached; a larger budget might improve it further"
+        }
+        SearchTermination::NoImprovement => {
+            "it stopped making progress; a larger budget might improve it further"
+        }
+        SearchTermination::CandidateLimitReached => {
+            "the candidate-evaluation limit was reached, which construction shares"
+        }
+        SearchTermination::Cancelled => "it was stopped",
+    }
 }
 
 /// Why the run stopped, in a sentence.
@@ -737,6 +778,12 @@ impl Request {
         let mut rest = args.iter();
 
         while let Some(arg) = rest.next() {
+            // The six limit flags, parsed in one place for both commands: see
+            // `crate::limits`. `false` means "not a limit flag", so this command's own
+            // arguments fall through to the match below unchanged.
+            if crate::limits::take(arg.as_str(), &mut rest, &mut limits)? {
+                continue;
+            }
             match arg.as_str() {
                 "--help" | "-h" => return Ok(Self::Help),
                 "--list" | "-l" => list = true,
@@ -746,24 +793,6 @@ impl Request {
                     seed = value
                         .parse()
                         .map_err(|_| format!("--seed {value:?} is not a number"))?;
-                }
-                "--max-candidates" => {
-                    let value = rest.next().ok_or("--max-candidates needs a number")?;
-                    limits.max_candidate_evaluations = value
-                        .parse()
-                        .map_err(|_| format!("--max-candidates {value:?} is not a number"))?;
-                }
-                "--max-steps" => {
-                    let value = rest.next().ok_or("--max-steps needs a number")?;
-                    limits.max_construction_steps = value
-                        .parse()
-                        .map_err(|_| format!("--max-steps {value:?} is not a number"))?;
-                }
-                "--max-passes" => {
-                    let value = rest.next().ok_or("--max-passes needs a number")?;
-                    limits.max_passes = value
-                        .parse()
-                        .map_err(|_| format!("--max-passes {value:?} is not a number"))?;
                 }
                 "--fixture" => {
                     let value = rest.next().ok_or("--fixture needs a name")?;
@@ -934,16 +963,21 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 /// The usage text.
-const USAGE: &str = "\
+pub(crate) const USAGE: &str = "\
 Usage: evara generate <fixture> [--seed N] [--json]
        evara generate --fixture <fixture> [--seed N] [--json]
        evara generate --list
        evara generate --project <path.evaraproj> --school <id> --cycle <id>
                       [--term <id>] [--seed N] [--json]
 
-Constructs a timetable with the construction heuristic and reports it: what was
-placed, what was not, and which of those two kinds of answer each unplaced lesson
-got — \"no timetable can place this\" or \"this arrangement did not\".
+Constructs a timetable with the construction heuristic, improves it with Late
+Acceptance Hill Climbing, and reports it: what was placed, what was not, and which
+of those two kinds of answer each unplaced lesson got — \"no timetable can place
+this\" or \"this arrangement did not\".
+
+The returned timetable is never worse than the construction it started from, under
+the lexicographic score order. It is NOT claimed to be optimal: reaching a budget is
+not a proof that nothing better exists.
 
 A complete result is described as having no CONFIRMED clash within the school
 solved, with the unverified counts beside it. Never as conflict-free.
@@ -961,6 +995,13 @@ Options:
   --max-candidates N Stop after this many candidate evaluations.
   --max-steps N      Stop after this many construction steps.
   --max-passes N     Stop after this many retry passes.
+  --max-moves N      Stop optimising after this many move evaluations. 0 turns the
+                     optimisation phase off entirely and constructs only.
+  --max-unimproved-moves N
+                     Stop optimising after this many consecutive moves that did not
+                     improve the best score.
+  --history-length N Late Acceptance Hill Climbing's list length -- the one parameter
+                     the algorithm has. Clamped into 1..=100000. Default 500.
   --json             Print the structured form instead of prose.
   --list, -l         List the fixtures.
   --help, -h         Show this text.

@@ -50,7 +50,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use evara_core::scheduling::display::LabelSet;
-use evara_core::scheduling::{CompiledConstraint, SolveOutcome, SolveStatus, Termination};
+use evara_core::scheduling::{CompiledConstraint, Score, SolveOutcome, SolveStatus, Termination};
 use evara_db::scheduling::{Assembly, SchedulingSelection};
 use evara_solver::{Cancel, ProgressSink};
 use serde::Serialize;
@@ -126,6 +126,14 @@ pub enum SessionPhase {
 }
 
 /// How far the engine has got, as the progress events report it.
+///
+/// # Two phases, and a reader must be able to tell them apart
+///
+/// Construction fills in `placed` of `total`; optimisation does not place occurrences one at a
+/// time and would have nothing honest to put there, so it reports through [`Progress::search`]
+/// instead. `search` being `Some` **is** the signal that the run has moved on from placing
+/// lessons to improving them, which is what lets a screen say *"Improving"* rather than
+/// leaving a placement bar apparently frozen for the whole of Phase B.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Progress {
     /// Occurrences placed so far.
@@ -134,6 +142,21 @@ pub struct Progress {
     pub total: usize,
     /// Attempts made, retries included.
     pub steps: u64,
+    /// The optimisation phase's figures, once it has started.
+    pub search: Option<SearchProgress>,
+}
+
+/// How the optimisation phase is getting on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchProgress {
+    /// The score of the **best** arrangement found, never the current one.
+    ///
+    /// Late Acceptance Hill Climbing commits a worsening move by design, so a bar driven by the
+    /// current score would go backwards several times a second while the result was in fact
+    /// improving. This is monotonic for the life of a run.
+    pub best: Score,
+    /// Move evaluations so far.
+    pub moves: u64,
 }
 
 /// A session's lifecycle, with no scheduling context attached.
@@ -710,11 +733,22 @@ impl Coalescer {
 pub trait ProgressReporter: Send + Sync {
     /// Records the latest progress.
     fn report(&self, progress: Progress);
+
+    /// What was last recorded.
+    ///
+    /// Needed because the two phases report different halves of the same payload: the
+    /// optimisation half has to carry the placement figures forward, and reading them back is
+    /// cheaper and less error-prone than threading them through the sink.
+    fn latest(&self) -> Progress;
 }
 
 impl ProgressReporter for Lifecycle {
     fn report(&self, progress: Progress) {
         Self::report(self, progress);
+    }
+
+    fn latest(&self) -> Progress {
+        Self::progress(self)
     }
 }
 
@@ -741,10 +775,35 @@ impl<F: Fn(Progress)> ProgressSink for CoalescingSink<F> {
             placed,
             total,
             steps,
+            // Construction reports no search figures. Carrying the previous ones forward would
+            // be wrong in the one case it could happen -- a repair's construction running after
+            // nothing -- and `None` is the honest answer for a phase that has not started.
+            search: None,
         };
         // Recorded on every call, so `generate_status` is always current even between events.
         self.life.report(progress);
 
+        if self.rate.due() {
+            (self.emit)(progress);
+        }
+    }
+
+    fn improved(&self, best: Score, moves: u64) {
+        // The placement figures are carried forward from the last construction report, because
+        // they are still true: optimisation does not unplace anything, and a bar that reset to
+        // zero when the phase changed would read as work being lost.
+        let held = self.life.latest();
+        let progress = Progress {
+            placed: held.placed,
+            total: held.total,
+            steps: held.steps,
+            search: Some(SearchProgress { best, moves }),
+        };
+        self.life.report(progress);
+
+        // Coalesced on the caller's clock exactly as `placed` is. The engine already bounds how
+        // often it calls this -- `evara_solver::MOVE_REPORT_INTERVAL` -- and this is the second
+        // bound, because a Tauri event is dearer than a function call.
         if self.rate.due() {
             (self.emit)(progress);
         }

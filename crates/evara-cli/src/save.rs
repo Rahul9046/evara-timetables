@@ -333,6 +333,13 @@ fn settings_json(limits: SolveLimits) -> String {
         "maxCandidateEvaluations": limits.max_candidate_evaluations,
         "maxConstructionSteps": limits.max_construction_steps,
         "maxPasses": limits.max_passes,
+        // Additive. A `solve_run.settings` row written before M14 Stage 4 simply does not name
+        // these three, and nothing reads the column back -- it is provenance. So an older row
+        // is never reinterpreted; it is read as what it is, a run from a build with no
+        // optimisation phase.
+        "maxMoves": limits.max_moves,
+        "maxUnimprovedMoves": limits.max_unimproved_moves,
+        "lateAcceptanceHistory": limits.late_acceptance_history,
     })
     .to_string()
 }
@@ -610,6 +617,12 @@ impl Request {
         let mut rest = args.iter();
 
         while let Some(arg) = rest.next() {
+            // The six limit flags, parsed in one place for both commands: see
+            // `crate::limits`. `false` means "not a limit flag", so this command's own
+            // arguments fall through to the match below unchanged.
+            if crate::limits::take(arg.as_str(), &mut rest, &mut limits)? {
+                continue;
+            }
             match arg.as_str() {
                 "--help" | "-h" => return Ok(Self::Help),
                 "--json" => json = true,
@@ -630,24 +643,6 @@ impl Request {
                     seed = value
                         .parse()
                         .map_err(|_| format!("--seed {value:?} is not a number"))?;
-                }
-                "--max-candidates" => {
-                    let value = rest.next().ok_or("--max-candidates needs a number")?;
-                    limits.max_candidate_evaluations = value
-                        .parse()
-                        .map_err(|_| format!("--max-candidates {value:?} is not a number"))?;
-                }
-                "--max-steps" => {
-                    let value = rest.next().ok_or("--max-steps needs a number")?;
-                    limits.max_construction_steps = value
-                        .parse()
-                        .map_err(|_| format!("--max-steps {value:?} is not a number"))?;
-                }
-                "--max-passes" => {
-                    let value = rest.next().ok_or("--max-passes needs a number")?;
-                    limits.max_passes = value
-                        .parse()
-                        .map_err(|_| format!("--max-passes {value:?} is not a number"))?;
                 }
                 other => return Err(format!("unknown option {other:?}\n\n{USAGE}")),
             }
@@ -722,10 +717,11 @@ const fn plural(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
 }
 
-const USAGE: &str = "\
+pub(crate) const USAGE: &str = "\
 Usage: evara save --project <path.evaraproj> --school <id> --cycle <id> [--term <id>]
                   [--name TEXT] [--seed N] [--json]
                   [--max-candidates N] [--max-steps N] [--max-passes N]
+                  [--max-moves N] [--max-unimproved-moves N] [--history-length N]
        evara save --project <path.evaraproj> --revalidate <timetable-id> [--json]
 
 Generates a timetable and SAVES it into the project, or re-scores one already stored.
@@ -754,6 +750,13 @@ Options:
   --max-candidates N Stop after this many candidate evaluations.
   --max-steps N      Stop after this many construction steps.
   --max-passes N     Stop after this many retry passes.
+  --max-moves N      Stop optimising after this many move evaluations. 0 turns the
+                     optimisation phase off entirely and constructs only.
+  --max-unimproved-moves N
+                     Stop optimising after this many consecutive moves that did not
+                     improve the best score.
+  --history-length N Late Acceptance Hill Climbing's list length -- the one parameter
+                     the algorithm has. Clamped into 1..=100000. Default 500.
   --json             Print the structured form instead of prose.
   --help, -h         Show this text.
 

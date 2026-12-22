@@ -55,10 +55,18 @@ mod candidates;
 mod config;
 mod construct;
 mod explain;
+mod moves;
 mod repair;
+mod search;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_search;
+
+#[cfg(test)]
+mod search_differential;
 
 #[cfg(test)]
 mod tests_repair;
@@ -72,14 +80,20 @@ mod stage2_budget;
 #[cfg(test)]
 mod stage3_budget;
 
+#[cfg(test)]
+mod stage4_budget;
+
 use evara_constraints::{EvaluationReport, evaluate};
 use evara_core::scheduling::{
     Assignment, CompiledConstraint, ConstraintLevel, ConstraintType, DiagnosticReport,
-    HardViolationCount, Problem, ProblemIdentity, SolveOutcome, SolveStatistics, SolveStatus,
-    Termination, UnverifiedCounts,
+    HardViolationCount, Problem, ProblemIdentity, SearchTermination, SolveOutcome, SolveStatistics,
+    SolveStatus, Termination, UnverifiedCounts,
 };
 
-pub use config::{Cancel, NeverCancel, NoProgress, ProgressSink, SolveConfig, SolveLimits};
+pub use config::{
+    Cancel, MOVE_REPORT_INTERVAL, NeverCancel, NoProgress, ProgressSink, SolveConfig, SolveLimits,
+};
+pub use construct::CandidatePolicy;
 pub use explain::unplaced_report;
 pub use repair::{
     RepairDefect, RepairOutcome, RepairRequest, ViolationPartition, placement_change, repair,
@@ -134,14 +148,73 @@ pub struct Solution {
         evara_core::scheduling::ActivityIx,
         evara_core::scheduling::UnplacedCause,
     )>,
+    /// Why the optimisation phase stopped, for an engine that has one.
+    ///
+    /// `None` from an engine that only constructs, which is a different fact from a search that
+    /// ran and committed nothing — see
+    /// [`SearchTermination`](evara_core::scheduling::SearchTermination).
+    pub search: Option<SearchTermination>,
 }
 
-/// Greedy insertion, hardest first: `SOLVER.md` §5's Phase A.
+/// Greedy insertion, hardest first: `SOLVER.md` §5's Phase A, and nothing after it.
 ///
-/// The only engine M6 ships. See [`construct`] for the algorithm and for what a static order
-/// plus retry passes does and does not recover.
+/// Constructs with [`CandidatePolicy::BestFeasible`] and does **not** optimise.
+/// [`LocalSearch`] is what [`generate`] uses; this stays for a caller that wants Phase A alone
+/// and for the measurement harness's middle column. See [`construct`] for the algorithm and for
+/// what a static order plus retry passes does and does not recover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ConstructionSolver;
+
+/// Phase A with Stage 3's *"the first feasible candidate wins"* rule.
+///
+/// Exists for one reason: §27's comparison needs Stage 3's construction and Stage 4's to be
+/// runnable from the same build, and a baseline that could only be reproduced by checking out
+/// an old commit is one nobody will reproduce. **Not** the engine any production path uses, and
+/// not a supported configuration — it is a measurement instrument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FirstFeasibleConstruction;
+
+/// Phase A, then Phase B, then Phase C: construct and then improve.
+///
+/// # The engine [`generate`] uses
+///
+/// `SOLVER.md` §5's three phases, in one engine behind the existing [`SolverEngine`] seam. It
+/// takes the construction's result as its starting point — always, because a search that
+/// started from nothing would discard Phase A — and returns the **best** arrangement it found,
+/// which under the lexicographic `Ord` is never worse than that starting point.
+///
+/// The two reported terminations are different questions and both are carried:
+/// [`Solution::termination`] is why placement stopped, in `Termination`'s eight stored values,
+/// and [`Solution::search`] is why optimisation stopped. See
+/// [`SearchTermination`](evara_core::scheduling::SearchTermination) for why they are separate
+/// vocabularies rather than one widened enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LocalSearch;
+
+/// Phase A, with the policy the engine chose.
+///
+/// Shared by all three engines so the construction half cannot drift between them.
+fn construct_only(
+    problem: &Problem,
+    constraints: &[CompiledConstraint],
+    config: &SolveConfig,
+    progress: &dyn ProgressSink,
+    cancel: &dyn Cancel,
+    policy: CandidatePolicy,
+) -> Solution {
+    // `construct` only returns `None` when a *starting arrangement* cannot be read against the
+    // problem, and a generation has none -- hence the expectation rather than a fallback.
+    let finished =
+        construct::construct(problem, constraints, config, cancel, progress, None, policy)
+            .expect("a generation has no starting arrangement to be unreadable");
+    Solution {
+        assignment: finished.scorer.assignment(),
+        termination: finished.termination,
+        statistics: finished.statistics,
+        unplaced: finished.unplaced,
+        search: None,
+    }
+}
 
 impl SolverEngine for ConstructionSolver {
     fn solve(
@@ -153,21 +226,96 @@ impl SolverEngine for ConstructionSolver {
         progress: &dyn ProgressSink,
         cancel: &dyn Cancel,
     ) -> Solution {
-        // A starting arrangement is the repair entry point. Nothing in M6 passes one — there is
-        // no stored timetable until M7 — so it is accepted and then re-derived through the same
-        // construction, which places what is missing and leaves what is there.
+        // A starting arrangement is the repair entry point, which has its own path through
+        // `repair_with`. Accepted and re-derived through the same construction here, which
+        // places what is missing and leaves what is there.
         let _ = start;
+        construct_only(
+            problem,
+            constraints,
+            config,
+            progress,
+            cancel,
+            CandidatePolicy::BestFeasible,
+        )
+    }
+}
 
-        // `None` for the repair scope, so this is M6's path unchanged. `construct` only returns
-        // `None` when a *starting arrangement* cannot be read against the problem, and there is
-        // no starting arrangement here -- hence the expectation rather than a fallback.
-        let finished = construct::construct(problem, constraints, config, cancel, progress, None)
-            .expect("a generation has no starting arrangement to be unreadable");
+impl SolverEngine for FirstFeasibleConstruction {
+    fn solve(
+        &self,
+        problem: &Problem,
+        start: Option<&Assignment>,
+        constraints: &[CompiledConstraint],
+        config: &SolveConfig,
+        progress: &dyn ProgressSink,
+        cancel: &dyn Cancel,
+    ) -> Solution {
+        let _ = start;
+        construct_only(
+            problem,
+            constraints,
+            config,
+            progress,
+            cancel,
+            CandidatePolicy::FirstFeasible,
+        )
+    }
+}
+
+impl SolverEngine for LocalSearch {
+    fn solve(
+        &self,
+        problem: &Problem,
+        start: Option<&Assignment>,
+        constraints: &[CompiledConstraint],
+        config: &SolveConfig,
+        progress: &dyn ProgressSink,
+        cancel: &dyn Cancel,
+    ) -> Solution {
+        let _ = start;
+        let mut finished = construct::construct(
+            problem,
+            constraints,
+            config,
+            cancel,
+            progress,
+            None,
+            CandidatePolicy::BestFeasible,
+        )
+        .expect("a generation has no starting arrangement to be unreadable");
+
+        let request = search::Request {
+            problem,
+            constraints,
+            config,
+            cancel,
+            progress,
+            // Every occurrence may move except a pinned one, which `Subjects` excludes. A
+            // generation has no movable set: that is a repair's restriction.
+            subjects: moves::Subjects::of(problem, None),
+        };
+        let outcome = search::optimise(&request, &mut finished.scorer, &mut finished.statistics);
+
         Solution {
-            assignment: finished.scorer.assignment(),
+            // An occurrence the search placed is no longer unplaced, and keeping the
+            // construction's cause for it would be reporting a reason for a lesson that now has
+            // a home. Nothing is added to the list, because no move family can unplace an
+            // occurrence that was placed -- `MoveFamily::changes_placed_set`.
+            unplaced: finished
+                .unplaced
+                .into_iter()
+                .filter(|(activity, _)| outcome.best.placement(*activity).is_none())
+                .collect(),
+            assignment: outcome.best,
+            // The **placement** termination, unchanged. A search that improved the quality of a
+            // complete timetable has not changed the fact that every occurrence was placed, and
+            // a search that could not place the last two has not changed the fact that
+            // construction was exhausted. `Solution::search` is where the other question is
+            // answered.
             termination: finished.termination,
             statistics: finished.statistics,
-            unplaced: finished.unplaced,
+            search: Some(outcome.termination),
         }
     }
 }
@@ -237,7 +385,7 @@ pub struct GenerateRequest<'a> {
 /// school cannot detect for itself.
 #[must_use]
 pub fn generate(request: &GenerateRequest<'_>) -> SolveOutcome {
-    generate_with(&ConstructionSolver, request, &NoProgress, &NeverCancel)
+    generate_with(&LocalSearch, request, &NoProgress, &NeverCancel)
 }
 
 /// [`generate`], with a chosen engine, progress sink and cancellation.
@@ -306,6 +454,7 @@ pub fn generate_with(
         unverified,
         preflight: request.preflight.clone(),
         statistics: solution.statistics,
+        search_termination: solution.search,
         assignment: solution.assignment,
     }
 }
@@ -349,6 +498,9 @@ fn refused_for_arithmetic(
         unverified,
         preflight: request.preflight.clone(),
         statistics: SolveStatistics::default(),
+        // No engine ran, so there is no optimisation phase to report on. Deliberately not
+        // a search that found nothing: see `SearchTermination`.
+        search_termination: None,
     }
 }
 
@@ -373,6 +525,7 @@ fn refused(request: &GenerateRequest<'_>, unverified: UnverifiedCounts) -> Solve
         unverified,
         preflight: request.preflight.clone(),
         statistics: SolveStatistics::default(),
+        search_termination: None,
     }
 }
 

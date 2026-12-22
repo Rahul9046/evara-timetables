@@ -45,12 +45,20 @@ legal was never its job.
 | Phase | State |
 | --- | --- |
 | **A — construction.** Greedy insertion, hardest first | ✅ shipped |
-| B — local search. Late Acceptance Hill Climbing over a move set | **Not built.** `SCHEDULING-ARCHITECTURE-DECISIONS.md` §6 keeps local search out of the MVP |
-| C — polish. Soft-only hill climb | **Not built**, and could not be: no soft constraint exists |
+| B — local search. Late Acceptance Hill Climbing over a move set | ✅ **M14 Stage 4** — [SOLVER.md](SOLVER.md) §5 and [ADR 0072](adr/0072-a-move-is-a-target-state-and-the-best-is-not-the-last.md) |
+| C — polish. Soft-only hill climb | ✅ **M14 Stage 4**, with Phase B |
 
-So this engine **constructs** a timetable and does not improve one. That distinction is visible
-in the result rather than implied: a `Termination` says why the constructor stopped, and an
-exhausted construction is never reported as a proof that no better timetable exists.
+So **this document describes Phase A**, which is one phase of three. The engine `generate` uses
+is `LocalSearch`: construction, then improvement. That distinction is visible in the result
+rather than implied — `Termination` says why the constructor stopped placing lessons and
+`SearchTermination` says why the optimiser stopped improving them — and an exhausted
+construction is never reported as a proof that no better timetable exists.
+
+**One thing in this document changed when Phase B arrived**, and it is in §4: `place_one`'s
+*"the first feasible candidate wins"* became a real minimisation over `PlacementVerdict::delta`,
+with an early exit at a candidate that can be **proved** unbeatable. Under the nine default rules
+every legal candidate is unbeatable on its first test, so the walk costs exactly what it costed
+before — `medium`'s 14 622 candidate evaluations, unchanged. Everything else below stands.
 
 Nothing in **this crate** is persisted, and `evara generate` still writes nothing at all. M7
 added the persistence beside it: `evara save` is the command that writes, and
@@ -664,8 +672,8 @@ is still planned and is where they will live.
 
 | Limitation | Why | Where it goes |
 | --- | --- | --- |
-| **No local search.** A greedy construction that strands a lesson cannot un-choose the placement that stranded it | Phase B is out of the MVP (`SCHEDULING-ARCHITECTURE-DECISIONS.md` §6). Retry passes recover some of it; backtracking recovers the rest | `SOLVER.md` §5 Phase B |
-| **No optimisation at all.** Nothing prefers a good timetable to a merely legal one | No soft constraint is implemented, so there is nothing to optimise against | after the MVP |
+| ~~**No local search.**~~ **Resolved in M14 Stage 4.** A greedy construction that strands a lesson still cannot un-choose the placement that stranded it, but the search that follows can: its move set includes *place an unplaced occurrence*, and chain and ruin-and-recreate moves to make room for one | Retry passes recover some of it; Phase B recovers more; backtracking recovers the rest | `SOLVER.md` §5 Phase B, [ADR 0072](adr/0072-a-move-is-a-target-state-and-the-best-is-not-the-last.md) |
+| ~~**No optimisation at all.**~~ **Resolved in M14 Stages 3 and 4.** `preferred-time` is something to optimise against and Phase B optimises against it. What is **not** claimed is optimality: reaching a budget proves nothing about what a larger one would find | — | `SOLVER.md` §5 |
 | **A partial result is never a proof of impossibility** | A property of greedy construction, stated rather than hidden | §11; a proof needs `SOLVER.md` §8's counting diagnostics or Layer 3 |
 | **`room-capacity` is not checked.** The engine can place a class of 32 in a room for 20 | ADR 0034 defers it until expected attendance exists. Counted and disclosed | ADR 0034 |
 | **Indeterminate group pairs are not kept apart** | ADR 0035 §6: enforce what is proved. Counted and disclosed | ADR 0035 |

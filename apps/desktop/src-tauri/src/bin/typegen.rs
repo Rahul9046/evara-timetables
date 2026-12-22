@@ -686,11 +686,11 @@ fn timetables() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
     use evara_desktop_lib::commands::session::SessionPhase;
     use evara_desktop_lib::commands::solve::{
         FindingLine, FinishedEvent, GenerateResult, GenerateSettings, GenerateStarted,
-        GenerateStatus, ProgressEvent, SavedView, ValidationView,
+        GenerateStatus, OptimisationEvent, ProgressEvent, SavedView, ValidationView,
     };
     use evara_desktop_lib::commands::views::{
-        DeletedView, OutcomeView, RunView, ScoringView, SharedEntity, TimetableSummary,
-        TimetableView, UnscheduledView,
+        DeletedView, OptimisationView, OutcomeView, RunView, ScoringView, SharedEntity,
+        TimetableSummary, TimetableView, UnscheduledView,
     };
     use evara_report::findings::{FindingCounts, FindingEntity, FindingSource, FindingView};
     use evara_report::projection::{
@@ -740,6 +740,7 @@ fn timetables() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
         SavedView,
         SessionPhase,
         ProgressEvent,
+        OptimisationEvent,
         FinishedEvent,
         // Saved timetables.
         TimetableSummary,
@@ -748,6 +749,7 @@ fn timetables() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
         UnscheduledView,
         SharedEntity,
         OutcomeView,
+        OptimisationView,
         RunView,
         DeletedView,
         // Manual editing — M9A. Every verdict in here is the registry's; the interface

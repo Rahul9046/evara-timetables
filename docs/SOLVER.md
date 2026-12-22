@@ -368,42 +368,82 @@ pin and tries nothing else, and `activity-fixed` is the registered rule judging 
 so a pin honoured here and a pin checked there cannot disagree. A pin the arrangement makes
 impossible is **reported**, through the same `probe`, rather than forced.
 
-**Phase B — Local search.** **Not built. Specified for M14 Stage 4**, and
+**Phase B — Local search.** ✅ **Built in M14 Stage 4.** Late Acceptance Hill Climbing over the
+construction's result, behind the existing `SolverEngine` seam as `LocalSearch` —
+[ADR 0072](adr/0072-a-move-is-a-target-state-and-the-best-is-not-the-last.md) is the decision and
 [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §10 is the
-implementation contract: the construction's result as the starting point, deterministic move
-enumeration from the existing seeded `Rng`, count-only limits (`max_moves`,
-`max_unimproved_moves`), the caller's `Cancel` and no clock, pinned occurrences never a move's
-subject, a move whose `PlacementVerdict::allowed` is false never committed, **best tracked
-separately from current** because LAHC accepts a worsening move by design, and the returned best
-**never worse than the construction it started from** under the existing `Ord`. `LineMove` is
-excluded — `line` is M15.
+contract it implements. `generate` uses it, so the production path optimises rather than merely
+being able to.
 
-`SCHEDULING-ARCHITECTURE-DECISIONS.md` §6 keeps local search out of the MVP, so M6 constructs and
-does not improve. Late Acceptance Hill Climbing. Chosen over simulated
-annealing because it has effectively one parameter (the late-acceptance list length)
-instead of a cooling schedule that needs tuning per school size, and over plain hill
-climbing because it escapes local optima. Tabu search can be added behind the same
+Chosen over simulated annealing because it has effectively one parameter (the late-acceptance
+list length) instead of a cooling schedule that needs tuning per school size, and over plain hill
+climbing because it escapes local optima — which is demonstrated rather than assumed: over 59
+seeds on the preference fixture with all thirteen rules active it beats improving-only hill
+climbing at 25 of them, ties at 33 and **loses at one**. Tabu search can be added behind the same
 interface later.
 
-Move types, each a small struct with `do`/`undo`:
+```text
+current  ← the construction's result
+best     ← current
+history  ← [score(current)] × L
 
-| Move | Effect |
-| --- | --- |
-| `ChangeTimeslot` | one activity to another slot |
-| `ChangeRoom` | one activity to another room |
-| `SwapTimeslots` | exchange two activities' slots |
-| `SwapRooms` | exchange two activities' rooms |
-| `LineMove` | move every activity in a line/block together |
-| `ChainMove` | 3-cycle rotation, for tightly packed timetables where no pairwise swap is legal |
-| `Ruin&Recreate` | unassign a cluster (a teacher's week, a year level) and rebuild it |
+repeat until a count-based limit or a cancel:
+    m ← the next move from the deterministic enumeration
+    Δ ← probe(m)                                       IncrementalScorer, the existing one
+    if score(current) + Δ  ≥  history[step mod L]  or  ≥ score(current):
+        commit m
+        if score(current) > score(best): best ← current
+    history[step mod L] ← score(current)
+return best
+```
 
-Moves that break a *structural* invariant (a pinned activity, a non-candidate room, a
-hard unavailability) are never generated — filtering is cheaper than scoring and
-rejecting.
+**Every iteration advances the step, writes the history slot and spends a unit of `max_moves`** —
+whether the draw produced a move, whether it was legal and whether it was accepted. That is both
+LAHC's own definition of its window and the loop's bound: a family whose draw keeps finding
+nothing cannot starve the others, and a rejected or ungeneratable move cannot spin.
 
-**Phase C — Polish.** **Not built, and could not be** before M14: no soft constraint is
-implemented, so there is nothing to polish against. Soft-only hill climb with hard constraints
-frozen, so the final run cannot trade feasibility for preference. **M14 Stage 4**, with Phase B.
+Move types, **each a set of target states rather than a `do`/`undo` pair** — ADR 0072 §1, because
+seven implementations of the same two sweeps is how a swap forgets to put the second lesson back:
+
+| Move | Effect | Built |
+| --- | --- | --- |
+| `ChangeTimeslot` | one activity to another slot, keeping its room where that stays valid | ✅ |
+| `ChangeRoom` | one activity to another room, at the same time | ✅ |
+| `SwapTimeslots` | exchange two activities' slots, each span resolved independently | ✅ |
+| `SwapRooms` | exchange two activities' rooms, refusing an ineligible assignment | ✅ |
+| `ChainMove` | bounded displacement chain, for tightly packed timetables where no pairwise swap is legal | ✅ — 4 occurrences, 8 homes per displacement, no backtracking |
+| `Ruin&Recreate` | withdraw a small subset and rebuild it | ✅ — 3 occurrences, 24 candidates each |
+| *place an unplaced occurrence* | the one move that improves a MEDIUM score | ✅ |
+| `LineMove` | move every activity in a line/block together | ✗ — `line` is **M15** |
+
+A move is **applied in two sweeps**: every named occurrence withdrawn, then every named
+occurrence placed. The transient in which A clashes with the B it is swapping with is therefore
+unrepresentable rather than tolerated. Legality is then **one predicate over the finished
+state** — `after.hard >= before.hard`, read from the score the scorer already maintains — which on
+a hard-feasible arrangement is equivalent to `PlacementVerdict::allowed` for every occurrence
+involved, asserted over the catalogue.
+
+Moves that break a *structural* invariant (a pinned activity, a non-candidate room, a hard
+unavailability) are never generated — filtering is cheaper than scoring and rejecting. A pinned
+or out-of-scope occurrence is **absent from the subject list** rather than filtered out of it,
+which is the stronger statement.
+
+**Phase C — Polish.** ✅ **Built in M14 Stage 4**, with Phase B. A soft-only climb that starts
+from Phase B's **best**, over the same compiled rules, the same evaluators and the same legality
+predicate — nothing is disabled. What differs is the acceptance rule: hard **equal**, medium
+**equal**, soft strictly better. Equality rather than *"no worse"* freezes the hard set, the
+placed occurrence set and every MEDIUM figure at the values the best solution reached, so the
+last thing the engine does cannot trade any of them for a preference.
+
+**Budget division.** `max_moves` covers Phase B and Phase C together. Phase C is reserved a
+**quarter**, rounded up, **before Phase B starts** — not whatever Phase B leaves, which would
+usually be nothing, and which would make the division depend on when Phase B stalled rather than
+on the configuration a reader can see.
+
+**Monotonicity.** The returned best is **never worse than the construction it started from**,
+under the existing lexicographic `Ord`. Asserted from outside the engine, over every solvable
+fixture, every rule set and several seeds. It is *not* a claim of optimality: reaching a budget
+proves nothing about what a larger one would find.
 
 ### Termination and determinism
 
@@ -411,6 +451,16 @@ Termination on any of: time limit, unimproved-step limit, score target, or user 
 The RNG is explicitly seeded and stored on `solve_run.seed`; the same seed, problem and
 config must reproduce the same timetable byte-for-byte. This is non-negotiable — it is
 what makes solver regressions debuggable and benchmark baselines meaningful.
+
+> **Two terminations, two vocabularies, since M14 Stage 4.** `Termination` answers *why did the
+> engine stop looking for places to put lessons* and keeps its eight stored values;
+> `SearchTermination` answers *why did it stop trying to make the arrangement better* and is
+> carried on the result as an `Option` — `None` meaning **no optimisation phase ran**, which is
+> not the same fact as one that ran and committed nothing. The second is **not persisted**:
+> `solve_run.termination` is a `CHECK`ed column of a `STRICT` table and widening one is ADR 0020's
+> twelve-step rebuild, which Stage 4 was not authorised to perform. A caller reading a stored run
+> reports the optimisation figures as *not recorded*, never as zero. `OPEN-DECISIONS.md` **D53**
+> is where `V19` pays it.
 
 > **M6 implements this with one change: every limit is a count, never a duration.** Candidate
 > evaluations, construction steps and retry passes. A time limit reads a clock and stops in a

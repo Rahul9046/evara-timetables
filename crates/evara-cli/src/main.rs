@@ -31,6 +31,7 @@
 mod evaluate;
 mod fixture;
 mod generate;
+mod limits;
 mod report;
 mod save;
 mod transfer;

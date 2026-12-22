@@ -15,8 +15,9 @@ and understand exactly why a change is or is not allowed.
 > **Status: in development.** Phases 0–10 of Milestone 1 are implemented — a project is
 > created, set up, validated, generated, viewed, edited by hand, repaired, moved between
 > installations as a portable file, and **written out as a CSV, an Excel workbook or a printed
-> page** — and the scheduling rules Evara enforces are now **configurable** from a
-> Constraints screen. Packaging is built but unaccepted.
+> page** — the scheduling rules Evara enforces are **configurable** from a Constraints screen,
+> and generation now **improves** the timetable it builds rather than only building one.
+> Packaging is built but unaccepted.
 >
 > One limitation is worth knowing before you rely on printing: Evara prints through the
 > operating system's own dialogue, the page layout is measured, and **nobody has yet pressed
@@ -76,6 +77,25 @@ whole project and import it into another installation; print and export timetabl
 > marking a time *preferred* costs nothing and earns nothing; what the new rule charges is a
 > *discouraged* time, and — only if you raise its second setting, and only for somebody who
 > actually marked a preference — a time they did not ask for.
+
+> **Generation now improves a timetable rather than only building one.** Evara builds a
+> timetable and then spends a bounded, deterministic effort trying to make it better: moving a
+> lesson to another period or room, exchanging two lessons' times or rooms, displacing a short
+> chain of lessons to free a slot, rebuilding a small cluster from scratch, and placing a lesson
+> the first pass could not fit.
+>
+> Three things are guaranteed about it, and one deliberately is not. The result is **never worse
+> than the timetable Evara first built** — improving it cannot make it worse, however long or
+> briefly the search runs. A timetable with no clash **stays** clash-free: no improvement is ever
+> bought with a rule violation. And a lesson that was placed is **never unplaced** to win a
+> preference. What is *not* claimed is that the result is the best possible one. Stopping is a
+> budget being spent, not a proof that nothing better exists, and Evara says which.
+>
+> Generation is still **reproducible**: the same project, the same settings and the same seed
+> produce the same timetable on every machine. Every limit is a count of decisions rather than a
+> stopwatch, so a faster computer searches no further than a slower one — it just waits less.
+> Pressing Stop is the one thing that makes a run unrepeatable, and that is said where the seed
+> is shown.
 >
 > **Nothing optimises a preference yet.** Evara now *finds, reports and scores* a discouraged
 > placement rather than moving a lesson to avoid one: a timetable with fewer of them scores

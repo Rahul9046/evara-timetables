@@ -109,8 +109,9 @@ pub use index::{
     SectionIx, StudentIx, TeacherIx, TimeslotIx,
 };
 pub use outcome::{
-    HardViolationCount, ProblemIdentity, Score, Seed, SolveOutcome, SolveStatistics, SolveStatus,
-    Termination, UnplacedCause, UnscheduledActivity, UnverifiedCounts,
+    HardViolationCount, ProblemIdentity, Score, SearchTermination, Seed, SolveOutcome,
+    SolveStatistics, SolveStatus, Termination, UnplacedCause, UnscheduledActivity,
+    UnverifiedCounts,
 };
 pub use overlap::{
     Contradiction, GroupMembers, OverlapOutcome, StudentMask, evaluate as evaluate_overlap,

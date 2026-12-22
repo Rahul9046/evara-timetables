@@ -31,6 +31,7 @@ fn outcome_with(termination: Termination, status: SolveStatus, applyable: bool) 
             unverified: UnverifiedCounts::default(),
             preflight: DiagnosticReport::empty(),
             statistics: SolveStatistics::default(),
+            search_termination: None,
             assignment: Assignment::empty(0),
         },
         hard_partition: ViolationPartition::default(),
@@ -265,6 +266,7 @@ fn progress_is_readable_while_running() {
         placed: 7,
         total: 20,
         steps: 9,
+        search: None,
     });
     let seen = life.progress();
     assert_eq!(seen.placed, 7);

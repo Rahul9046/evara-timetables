@@ -35,6 +35,7 @@ fn an_outcome(status: SolveStatus, termination: Termination) -> SolveOutcome {
         unverified: UnverifiedCounts::default(),
         preflight: DiagnosticReport::default(),
         statistics: SolveStatistics::default(),
+        search_termination: None,
     }
 }
 
@@ -380,6 +381,7 @@ fn progress_is_recorded_on_every_call_even_between_emitted_events() {
         placed: 3,
         total: 10,
         steps: 7,
+        search: None,
     });
     let seen = life.progress();
     assert_eq!(seen.placed, 3);

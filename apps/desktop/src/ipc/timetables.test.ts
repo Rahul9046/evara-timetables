@@ -112,10 +112,22 @@ describe("every command is called by the name and arguments the backend declares
   }
 
   it("passes the settings through when a caller chooses limits", async () => {
-    await timetables.startGeneration(SELECTION, { seed: 7, maxCandidates: null, maxSteps: null, maxPasses: null });
+    // Every field stays nullable, including the three M14 Stage 4 search limits: a caller that
+    // sends `null` gets the shipped default rather than nought, which for `maxMoves` would
+    // silently switch the optimisation phase off.
+    const settings = {
+      seed: 7,
+      maxCandidates: null,
+      maxSteps: null,
+      maxPasses: null,
+      maxMoves: null,
+      maxUnimprovedMoves: null,
+      historyLength: null,
+    };
+    await timetables.startGeneration(SELECTION, settings);
     expect(invoke).toHaveBeenCalledWith("timetable_generate_start", {
       selection: SELECTION,
-      settings: { seed: 7, maxCandidates: null, maxSteps: null, maxPasses: null },
+      settings,
     });
   });
 

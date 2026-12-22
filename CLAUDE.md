@@ -652,9 +652,39 @@ aggregate guarantee is still `check_arithmetic`'s, not the parameter bound's. Th
 `Dependency::Local` with **no cell, no new `CellKind` and no new `Problem` field** — the
 compiled availability index already carried the masks. `AvailabilityRule::weight` stays
 **dropped** (proposal §9.5): the instance weight and its two parameters are the whole of the
-configuration, and no per-slot weight is added. **Stage 3 scores preferences and optimises
-nothing** — a violation is found, reported and scored, and no lesson moves to avoid one.
+configuration, and no per-slot weight is added.
 
+- **A move is a target state, legality is one predicate over the finished state, and the best is
+  not the last thing visited.** M14 Stage 4 built `SOLVER.md` §5's Phase B and Phase C: Late
+  Acceptance Hill Climbing over the construction's result, behind the existing `SolverEngine`
+  seam as `LocalSearch`, which **`generate` uses** — so the production path optimises rather than
+  merely being able to. All seven move families share **one** representation, *a list of distinct
+  occurrences and where each ends up*, applied by **withdrawing every one and then placing every
+  one**: the transient in which a swap's first lesson clashes with the second is unrepresentable
+  rather than tolerated, so no family needs an exception and none can forget one. There is no
+  per-family `do`/`undo` pair, for the reason ADR 0041 refused a per-rule delta. Legality is
+  `after.hard >= before.hard` read from the maintained score — on a hard-feasible arrangement
+  exactly `PlacementVerdict::allowed` for every occurrence involved, asserted over the catalogue
+  — so a feasible arrangement stays feasible and an infeasible one cannot be made worse at the
+  hard level. **`best` is tracked apart from `current` and is what comes back** on every exit,
+  because LAHC commits a worsening move by design. **Every iteration** advances the step, writes
+  the history slot and spends a unit of `max_moves`, which is both LAHC's window and the loop's
+  bound. A **pinned or out-of-scope occurrence is absent from the subject list**, so such a move
+  is never *generated* rather than rejected — which is what leaves ADR 0048, 0049, 0051 and 0052
+  untouched by a repair that now optimises inside its scope. **No family can shrink the placed
+  set**: a chain or a reconstruction that cannot rehome what it displaced fails and rolls back,
+  so *"never discard a placed lesson to win a preference"* is a property of the move model. Phase
+  C starts from Phase B's best and accepts only a strict soft improvement with hard and medium
+  held **equal**. The guarantee is **monotonicity, asserted from outside the engine** — the
+  returned best is never worse than the construction it started from — and **never optimality**:
+  reaching a budget proves nothing about a larger one. `place_one` became a real minimisation
+  with an early exit that is *proved* unbeatable rather than assumed, so the nine default rules
+  cost what they costed before. `Termination` keeps its eight stored values and a separate
+  `SearchTermination` answers *why the optimiser stopped*; it is **not persisted**, because
+  widening a `CHECK` on a `STRICT` table is ADR 0020's rebuild — a stored run reports the
+  optimisation figures as *not recorded*, never as zero (**D53**, `V19` in M15).
+  [adr/0072](docs/adr/0072-a-move-is-a-target-state-and-the-best-is-not-the-last.md),
+  [SOLVER.md](docs/SOLVER.md) §5.
 
 ## 5. Process
 
@@ -690,7 +720,9 @@ nothing** — a violation is found, reported and scored, and no lesson moves to 
 | `cargo run -p evara-cli -- fixture tiny` | Write one as JSON — synthetic test data, **not** a timetable |
 | `cargo run -p evara-cli -- validate tiny` | Pre-solve validation of a fixture's inputs; exits 1 on a blocking finding |
 | `cargo run -p evara-cli -- evaluate tiny` | Score an arrangement against the constraint rules; exits 1 on a hard violation |
-| `cargo run -p evara-cli -- generate tiny --seed 42` | **Construct** a timetable over a fixture; exits 1 if partial, 3 if refused |
+| `cargo run -p evara-cli -- generate tiny --seed 42` | **Construct and then improve** a timetable over a fixture; exits 1 if partial, 3 if refused |
+| `cargo run -p evara-cli -- generate tiny --max-moves 0` | The same, **construction only** — Stage 3's behaviour exactly, for comparing against the optimiser |
+| `cargo test -p evara-solver --release --lib stage4_budget -- --ignored --nocapture` | What the optimisation phase costs: first-feasible construction, best-candidate construction, and construction plus search, at two budgets |
 | `cargo run -p evara-cli -- generate --project <path> --school <id> --cycle <id>` | Construct a timetable for a **real project**, read-only — migrates nothing, writes nothing, persists no timetable |
 | `cargo run -p evara-cli -- save --project <path> --school <id> --cycle <id>` | Generate **and save** a timetable. The one command that writes one; never overwrites an existing timetable |
 | `cargo run -p evara-cli -- save --project <path> --revalidate <id>` | Re-score a stored timetable and replace its current findings, leaving the generation record alone |

@@ -729,14 +729,21 @@ apart would undo §2's distinction at the last step.
 | --- | --- |
 | ~~`activity-fixed`~~ | ✅ **Done in M9A** — §3, and [ADR 0045](adr/0045-a-lock-is-a-property-of-a-placement.md). The lock is `timetable_entry.is_locked`, not `activity.is_locked` |
 | `room-capacity` | ADR 0034 — with `class_section.expected_attendance` |
-| every soft type (`preferred-time`, `spread-across-days`, `teacher-min-gaps`, …) | **M14**, and the inventory is thirteen rather than the roadmap's approximate eleven — [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §5. Nothing in the engine optimises yet, and `ConstraintLevel::Soft` is still only selectable. **Four of the thirteen can be written against the engine as it stands; nine cannot** — ADR 0070 and **D50** |
+| ◐ every soft type (`spread-across-days`, `teacher-min-gaps`, …) | **M14 Stages 5–6**, and the inventory is thirteen rather than the roadmap's approximate eleven — [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §5. **Thirteen are now implemented** — nine mandatory, four optional and off until a row turns one on — and `preferred-time` (Stage 3) is the first `SOFT` occupant. The nine that cannot be written as local rules now can be, as **cell** rules — ADR 0071, **D50 resolved** |
+| ~~nothing optimises~~ | ✅ **Done in M14 Stage 4.** `evara_solver::generate` constructs and then improves, with Late Acceptance Hill Climbing over seven move families. `ConstraintLevel::Soft` is no longer merely selectable: a soft penalty moves lessons. What is **not** claimed is optimality — [ADR 0072](adr/0072-a-move-is-a-target-state-and-the-best-is-not-the-last.md) |
 | `resource-clash`, `same-period`, the workload ceilings | CONSTRAINTS.md §3's `M1` set beyond the first nine |
 | ~~`IncrementalScorer` and the property test between the two scorers~~ | ✅ **Done in M6** — §4b, and [ADR 0041](adr/0041-the-incremental-scorer-lives-with-the-evaluators.md) |
 | ~~a configuration screen~~ | ✅ **Done in M13** — the Constraints area, nine commands, parameter forms generated from the schemas above. [CONSTRAINTS.md](CONSTRAINTS.md) §5 and [ADR 0069](adr/0069-the-configuration-surface-reads-the-registry.md) |
 | ~~persisted violations~~ | ✅ **Done in M7.** `violation` and `violation_ref` hang off a `timetable_evaluation`, so what the generator found and what is wrong now are different rows — [ADR 0042](adr/0042-a-stored-timetable-is-a-version-and-a-save-refuses-stale-inputs.md) C3 |
 
-A clean report from this engine means: *of the nine rules implemented, none is broken by the
+A clean report from this engine means: *of the rules in force, none is broken by the
 arrangement you gave me* — or, when `evara-solver` built the arrangement, *none is broken by the
 one I produced.* It does not mean the timetable is good, complete, or possible to
 improve on — and where the engine cannot check something, M3's pre-solve validation says so
 out loud rather than leaving the silence to be read as approval.
+
+Since M14 Stage 4 the engine's answer is also **acted on**: `evara_solver`'s Phase B reads this
+scorer's delta to decide which of thousands of candidate moves to commit. That does not make a
+clean report a stronger claim. It makes the engine's correctness matter more, which is what
+`differential.rs`'s five properties and `evara-solver`'s own
+`search_differential` — the same properties over the production move generators — exist for.
