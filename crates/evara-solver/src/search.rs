@@ -406,8 +406,15 @@ fn run_phase<'p>(
         &placements,
         &request.subjects,
     );
-    if rotation.is_empty() || move_budget == 0 {
+    if move_budget == 0 {
         return settled(scorer, SearchTermination::NoBudget);
+    }
+    // Unreachable: `MoveFamily::all()` is non-empty, and the only family the eligibility filter
+    // can remove is `PlaceUnplaced`. Guarded anyway because `step` indexes into it, and reported
+    // as *nothing to move* rather than *no budget* because that is what an empty rotation would
+    // actually mean.
+    if rotation.is_empty() {
+        return settled(scorer, SearchTermination::NothingMovable);
     }
 
     let mut rng = Rng::new(request.config.seed.get() ^ phase.salt());
@@ -464,7 +471,6 @@ fn run_phase<'p>(
             // so far. A snapshot per probe would dominate the cost of the search.
             best_assignment = scorer.assignment();
         }
-        let improved = attempted.improved;
 
         // The window advances on every iteration, drawn or not, accepted or not. See this
         // module's header for why that is both LAHC's definition and the loop's bound.
@@ -475,7 +481,7 @@ fn run_phase<'p>(
         // Reported cumulatively, so a bar driven by it cannot go backwards when Phase C
         // starts its own count.
         let reported = steps_before.saturating_add(step);
-        if improved {
+        if attempted.improved {
             unimproved = 0;
             request.progress.improved(best, reported);
         } else {
