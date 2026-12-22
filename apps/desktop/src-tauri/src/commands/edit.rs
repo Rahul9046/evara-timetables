@@ -348,6 +348,12 @@ pub fn edit_open(state: State<'_, AppState>, timetable_id: Uuid) -> SetupResult<
             Registry::compile(&stored, selection.term_id).map_err(|error| SetupError::Invalid {
                 message: format!("this school's constraint configuration cannot be read: {error}"),
             })?;
+        // R13, at the one door into editing. A session scores on every command — the state
+        // view runs the reference `evaluate`, and every drag probes the incremental scorer —
+        // so the gate belongs where the session is built rather than at each of those.
+        // Refusing to open is the honest outcome: there is no arrangement of this timetable
+        // whose score could be reported exactly.
+        super::constraints::gate_arithmetic(&assembly.problem, &rules)?;
         let entries = ws.timetables()?.entries(timetable_id)?;
         let stamp = ws.timetables()?.arrangement_stamp(timetable_id)?;
         let pins = ws.timetables()?.pins(timetable_id, &assembly)?;

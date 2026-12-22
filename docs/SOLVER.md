@@ -177,6 +177,23 @@ is an infeasible timetable" — unscheduled activities, unmet period counts, uns
 classes. It lets the solver return a *usable partial* timetable and tell the user exactly
 what it could not place, instead of returning nothing.
 
+**The arithmetic is bounded and the bound is enforced, since M14 Stage 2** (R13). A weight is
+capped at `CompiledConstraint::MAX_WEIGHT` = 10⁶ and a larger stored one is **refused, never
+clamped**. Beyond that, **every rule declares the largest total it can contribute over the
+actual problem**, `evara_constraints::check_arithmetic` sums those per level with checked
+arithmetic, and a problem whose total exceeds `Score::SAFE_MAGNITUDE` (2^53 − 1, the
+JavaScript safe integer) is **refused before a single candidate is evaluated** —
+`generate_with` returns `Termination::InputRejected` without scoring, and so does
+`repair_with`, which has its own gate because a repair never passes through `generate_with`.
+In both, the arithmetic refusal precedes the **input-rejected** path, because that path
+evaluates the empty arrangement to report a baseline score and so scores as well.
+
+That is what makes `Score::plus`'s saturation unreachable rather than improbable, and the
+distinction is not academic: saturation **breaks reversibility**, so a scorer that reached it
+would disagree with its own undo. An earlier version of this paragraph claimed safety from the
+size of the largest *benchmarked* problem, which was never an enforced limit.
+[CONSTRAINT-ENGINE.md](CONSTRAINT-ENGINE.md) §6 carries the shapes and the figures.
+
 ---
 
 ## 4. Constraints: a registry, not a function
@@ -282,7 +299,32 @@ and is the gate on any new constraint.
 > Since **M14 Stage 1** it also asserts that every registered rule is **exercised** — two were
 > not, and had been passing vacuously since M6 — and covers swaps, undo, long repeated sequences
 > and the probe's violation identities. `dependency.rs` is the companion module that takes the
-> precondition apart, with two negative controls proving a deliberately wrong delta is caught.
+> precondition apart, with negative controls proving a deliberately wrong delta is caught.
+>
+> **M14 Stage 2 generalised the identity rather than replacing it**
+> ([ADR 0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md)). A rule that cannot satisfy
+> locality — every ceiling, gap, run and indicator, which is nine of M14's thirteen — declares
+> the **aggregation cells** its contribution partitions into and offers `evaluate_cell`, and the
+> delta becomes
+>
+> ```text
+> Δ = [involving(after, a) − involving(before, a)]          over the local rules
+>   + Σ over c ∈ footprint(before, a) ∪ footprint(after, a)
+>       [contribution(after, c) − contribution(before, c)]  over the cell rules
+> ```
+>
+> Ten of the twelve registered rules are `Dependency::Local` and are scored exactly as before.
+> **There is still no hand-written per-rule delta** — `evaluate_cell` shares one body with the
+> rule's other two drivers, and the scorer recomputes rather than caching, because a cache plus
+> an invalidation rule is a hand-written delta wearing a different hat. The gate gained
+> **properties A and B** — cell closure, and the declared footprint containing every cell whose
+> contribution changed, brute-forced over the fixtures — and three negative controls.
+> [CONSTRAINT-ENGINE.md](CONSTRAINT-ENGINE.md) §4c is the mechanism.
+>
+> Measured on `medium` (500 occurrences, 80 teachers, release): a probe costs **4.65 µs** with
+> no cell rule active and **5.38 µs** with both teacher ceilings on, against **481 µs** for one
+> reference sweep. The construction outcome with every optional rule inactive is **identical**
+> to the pre-Stage-2 outcome, asserted as whole-outcome equality rather than compared by eye.
 
 ---
 

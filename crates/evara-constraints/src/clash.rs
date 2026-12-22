@@ -36,8 +36,8 @@
 //! [`ViolationKey`](evara_core::scheduling::ViolationKey) to deduplicate on.
 
 use evara_core::scheduling::{
-    ActivityIx, AffectedSet, CompiledConstraint, ConstraintType, EntityKind, EntityRef,
-    Explanation, Problem, RoomIx, SectionFact, TeacherIx, Violation, ViolationSink,
+    ActivityIx, AffectedSet, CellKey, CompiledConstraint, ConstraintType, Dependency, EntityKind,
+    EntityRef, Explanation, Problem, RoomIx, SectionFact, TeacherIx, Violation, ViolationSink,
 };
 
 use crate::occupancy::{Occupancy, day_label};
@@ -134,6 +134,58 @@ impl ConstraintEvaluator for TeacherClash {
                 })
                 .collect(),
         )
+    }
+
+    /// Pairwise, **once per shared teacher**: `n(n−1)/2 × widest team × weight`.
+    ///
+    /// The densest shape of the twelve, and the one that decides the aggregate for any large
+    /// problem. The team factor is not decoration: this rule's own `evaluate` loops over
+    /// every teacher, so two occurrences of one three-teacher section overlapping are
+    /// **three** violations — as the note on `evaluate` above says, and as
+    /// `teacher_clash_is_bounded_per_shared_teacher_and_not_per_pair` demonstrates. A bound
+    /// of `pairs(n)` alone counted each pair once and was therefore below what the rule can
+    /// charge; it survived review because no catalogue fixture co-teaches.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(
+            crate::bounds::pairs(problem.activities.len())?
+                .checked_mul(crate::bounds::widest_team(problem))?,
+            constraint,
+        )
+    }
+
+    /// A clash is determined by the placements of the two occurrences it names.
+    ///
+    /// ADR 0070's locality, stated rather than assumed: this rule is scored through the
+    /// occurrences its violations name, and ADR 0071's cell machinery never touches it.
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Local, so one occurrence's footprint is the occurrence itself.
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Unreachable for a local rule: the scorer reads [`Self::dependency`] first.
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
     }
 
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
@@ -237,6 +289,46 @@ impl ConstraintEvaluator for StudentClash {
                 })
                 .collect(),
         )
+    }
+
+    /// Pairwise, like every clash rule: `n(n−1)/2 × weight`.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(crate::bounds::pairs(problem.activities.len())?, constraint)
+    }
+
+    /// A clash is determined by the placements of the two occurrences it names.
+    ///
+    /// ADR 0070's locality, stated rather than assumed: this rule is scored through the
+    /// occurrences its violations name, and ADR 0071's cell machinery never touches it.
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Local, so one occurrence's footprint is the occurrence itself.
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Unreachable for a local rule: the scorer reads [`Self::dependency`] first.
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
     }
 
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
@@ -359,6 +451,46 @@ impl ConstraintEvaluator for RoomClash {
                 })
                 .collect(),
         )
+    }
+
+    /// Pairwise, like every clash rule: `n(n−1)/2 × weight`.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(crate::bounds::pairs(problem.activities.len())?, constraint)
+    }
+
+    /// A clash is determined by the placements of the two occurrences it names.
+    ///
+    /// ADR 0070's locality, stated rather than assumed: this rule is scored through the
+    /// occurrences its violations name, and ADR 0071's cell machinery never touches it.
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Local, so one occurrence's footprint is the occurrence itself.
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Unreachable for a local rule: the scorer reads [`Self::dependency`] first.
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
     }
 
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {

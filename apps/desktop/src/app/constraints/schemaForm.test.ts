@@ -47,9 +47,29 @@ describe("the published schemas", () => {
   const schemas = publishedSchemas();
 
   it("finds them, so a silent zero does not make this suite vacuous", () => {
-    expect(schemas.size).toBeGreaterThanOrEqual(2);
+    expect(schemas.size).toBeGreaterThanOrEqual(3);
     expect(schemas.has("NO_PARAMETERS")).toBe(true);
     expect(schemas.has("DURATION_CONTIGUOUS")).toBe(true);
+    expect(schemas.has("TEACHER_CEILING")).toBe(true);
+  });
+
+  it("draws M14's ceiling override as a bounded number, with the schema's own words", () => {
+    // The second parameterised type, and the first integer field the generator has had to
+    // draw for a real rule. Read from `params.rs` rather than restated, so a schema that
+    // dropped its bound would fail here — and that bound is load-bearing: half of R13's
+    // proof that the score cannot overflow is `MAX_WEIGHT × MAX_PERIODS`, and `maximum` is
+    // where the second factor is declared.
+    const properties = supported(schemas.get("TEACHER_CEILING") ?? "");
+    expect(properties).toHaveLength(1);
+    const field = properties[0];
+    expect(field?.key).toBe("maxPeriods");
+    expect(field?.type).toBe("integer");
+    expect(field?.minimum).toBe(0);
+    expect(field?.maximum).toBe(10000);
+    // The copy that keeps the editor from looking like a second place to enter teacher
+    // limits: it says the rule reads the limits already on each teacher's record.
+    expect(field?.description).toMatch(/each teacher's record/);
+    expect(field?.description).toMatch(/Zero means no teaching at all/);
   });
 
   it("generates a form for every one of them", () => {

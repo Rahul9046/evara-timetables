@@ -100,6 +100,12 @@ pub enum ConstraintType {
     ActivityFixed,
     /// Every activity in scope must be placed, exactly once.
     ActivityScheduled,
+    /// A teacher may not be timetabled beyond their daily ceiling.
+    TeacherMaxPerDay,
+    /// A teacher may not be timetabled beyond their ceiling for the whole cycle.
+    TeacherMaxPerCycle,
+    /// A declared periods-per-cycle target must have occurrences to place.
+    PeriodsPerCycle,
 }
 
 impl ConstraintType {
@@ -116,6 +122,9 @@ impl ConstraintType {
             Self::NoTeachingInPeriod => "no-teaching-in-period",
             Self::ActivityFixed => "activity-fixed",
             Self::ActivityScheduled => "activity-scheduled",
+            Self::TeacherMaxPerDay => "teacher-max-per-day",
+            Self::TeacherMaxPerCycle => "teacher-max-per-cycle",
+            Self::PeriodsPerCycle => "periods-per-cycle",
         }
     }
 
@@ -147,6 +156,9 @@ impl ConstraintType {
             Self::NoTeachingInPeriod,
             Self::ActivityFixed,
             Self::ActivityScheduled,
+            Self::TeacherMaxPerDay,
+            Self::TeacherMaxPerCycle,
+            Self::PeriodsPerCycle,
         ]
     }
 
@@ -164,8 +176,16 @@ impl ConstraintType {
     #[must_use]
     pub const fn default_level(self) -> ConstraintLevel {
         match self {
-            Self::ActivityScheduled => ConstraintLevel::Medium,
-            Self::TeacherClash
+            Self::ActivityScheduled | Self::PeriodsPerCycle => ConstraintLevel::Medium,
+            // The two M14 ceilings are HARD per the roadmap, and the M14 proposal's §8.6 is
+            // why that is safe during construction: an empty arrangement is at zero load and
+            // every placement moves towards a limit rather than past it, so the first one
+            // that would breach a ceiling is refused — unlike `activity-scheduled`, which
+            // would make every intermediate state infeasible. They share an arm with the
+            // eight because the answer is the same, not because the reasoning is.
+            Self::TeacherMaxPerDay
+            | Self::TeacherMaxPerCycle
+            | Self::TeacherClash
             | Self::StudentClash
             | Self::RoomClash
             | Self::RoomTypeRequired
@@ -188,7 +208,21 @@ impl ConstraintType {
     /// accepting one that would do nothing.
     #[must_use]
     pub const fn is_mandatory(self) -> bool {
-        true
+        match self {
+            Self::TeacherClash
+            | Self::StudentClash
+            | Self::RoomClash
+            | Self::RoomTypeRequired
+            | Self::EntityUnavailable
+            | Self::DurationContiguous
+            | Self::NoTeachingInPeriod
+            | Self::ActivityFixed
+            | Self::ActivityScheduled => true,
+            // M14's three. A school that has not asked for a workload ceiling or a
+            // periods-per-cycle check has not asked for its timetable to be reshaped, so these
+            // are off until a row turns them on -- see [`ConstraintType::runs_unconfigured`].
+            Self::TeacherMaxPerDay | Self::TeacherMaxPerCycle | Self::PeriodsPerCycle => false,
+        }
     }
 
     /// Whether this type can be narrowed to particular entities by `constraint_ref` rows.
@@ -213,7 +247,10 @@ impl ConstraintType {
     /// rather than leaving each evaluator to decide whether its options mean anything.
     #[must_use]
     pub const fn reads_options(self) -> bool {
-        matches!(self, Self::DurationContiguous)
+        matches!(
+            self,
+            Self::DurationContiguous | Self::TeacherMaxPerDay | Self::TeacherMaxPerCycle
+        )
     }
 
     /// Which group of rules this one belongs to.
@@ -232,8 +269,11 @@ impl ConstraintType {
             Self::EntityUnavailable | Self::NoTeachingInPeriod | Self::ActivityFixed => {
                 ConstraintFamily::AvailabilityAndTime
             }
-            Self::DurationContiguous | Self::ActivityScheduled => {
+            Self::DurationContiguous | Self::ActivityScheduled | Self::PeriodsPerCycle => {
                 ConstraintFamily::FrequencyAndDistribution
+            }
+            Self::TeacherMaxPerDay | Self::TeacherMaxPerCycle => {
+                ConstraintFamily::TeacherWorkloadAndComfort
             }
         }
     }
@@ -255,6 +295,9 @@ impl ConstraintType {
             Self::NoTeachingInPeriod => "No lessons in non-teaching periods",
             Self::ActivityFixed => "Locked placements stay put",
             Self::ActivityScheduled => "Every lesson placed",
+            Self::TeacherMaxPerDay => "Teaching periods a day",
+            Self::TeacherMaxPerCycle => "Teaching periods a cycle",
+            Self::PeriodsPerCycle => "Lessons entered against the course target",
         }
     }
 
@@ -298,6 +341,18 @@ impl ConstraintType {
             Self::ActivityScheduled => {
                 "Every occurrence the school has asked for is placed somewhere, exactly once."
             }
+            Self::TeacherMaxPerDay => {
+                "A teacher is not timetabled for more periods on one cycle day than their \
+                 record allows. Counted within the school being solved."
+            }
+            Self::TeacherMaxPerCycle => {
+                "A teacher is not timetabled for more periods across the cycle than their \
+                 record allows. Counted within the school being solved."
+            }
+            Self::PeriodsPerCycle => {
+                "A course that says how many periods a cycle it needs has that many lessons \
+                 entered against it. Whether they are placed is a separate check."
+            }
         }
     }
 
@@ -315,6 +370,23 @@ impl ConstraintType {
     #[must_use]
     pub fn permits_level(self, level: ConstraintLevel) -> bool {
         !self.is_mandatory() || level <= self.default_level()
+    }
+
+    /// Whether an unconfigured project evaluates this rule.
+    ///
+    /// **The answer to "is an optional rule on by default?", and it is no.** Before M14 every
+    /// type was mandatory and this was the same question as
+    /// [`ConstraintType::is_mandatory`]; M14's three are optional and ship **off**, so the two
+    /// questions come apart and this is the one [`Registry::defaults``] reads.
+    ///
+    /// A school that has never configured a workload ceiling has not asked for one, and
+    /// turning three rules on at a default weight would change the timetable every existing
+    /// project generates on the day the new build is installed. An optional type that one day
+    /// ships **on** returns `true` here and from nothing else — `is_mandatory` would then be
+    /// claiming it cannot be switched off, which is a different and much stronger statement.
+    #[must_use]
+    pub const fn runs_unconfigured(self) -> bool {
+        self.is_mandatory()
     }
 
     /// Whether a stored row may switch this rule off.
@@ -358,6 +430,8 @@ pub enum ConstraintFamily {
     AvailabilityAndTime,
     /// How often a lesson runs and how its occurrences sit together.
     FrequencyAndDistribution,
+    /// How much a teacher is asked to do, and how their day is shaped.
+    TeacherWorkloadAndComfort,
 }
 
 impl ConstraintFamily {
@@ -368,6 +442,7 @@ impl ConstraintFamily {
             Self::ClashesAndCapacity => "clashes-and-capacity",
             Self::AvailabilityAndTime => "availability-and-time",
             Self::FrequencyAndDistribution => "frequency-and-distribution",
+            Self::TeacherWorkloadAndComfort => "teacher-workload-and-comfort",
         }
     }
 
@@ -378,6 +453,7 @@ impl ConstraintFamily {
             Self::ClashesAndCapacity => "Clashes and capacity",
             Self::AvailabilityAndTime => "Availability and time windows",
             Self::FrequencyAndDistribution => "Frequency, duration and distribution",
+            Self::TeacherWorkloadAndComfort => "Teacher workload and comfort",
         }
     }
 
@@ -388,6 +464,7 @@ impl ConstraintFamily {
             Self::ClashesAndCapacity,
             Self::AvailabilityAndTime,
             Self::FrequencyAndDistribution,
+            Self::TeacherWorkloadAndComfort,
         ]
     }
 }
@@ -463,17 +540,19 @@ impl ConstraintLevel {
 
 /// The typed parameters a constraint was configured with.
 ///
-/// # One field, because the MVP has one parameter
+/// # Still a struct, and the threshold for an enum is named
 ///
-/// Eight of the nine implemented types take no parameters at all, and `duration-contiguous`
-/// takes exactly one — `CONSTRAINTS.md` describes it as *"consecutive periods on one day, not
-/// spanning a break unless permitted"*, and this is the permission.
+/// Nine of the twelve implemented types take no parameters at all. `duration-contiguous`
+/// takes the break permission, and M14's two workload ceilings share one optional override.
 ///
-/// A struct rather than an enum of nine variants, eight of them empty. When a second
-/// parameterised type arrives it adds a field; when that becomes unwieldy it becomes an enum,
-/// and the typed boundary means that change is a compiler error rather than a silent
-/// misreading. The JSON Schema each type publishes lives beside its evaluator in
-/// `evara-constraints`, which is the only place that parses a stored `params` string.
+/// A struct rather than an enum of twelve variants, nine of them empty — and this record's
+/// earlier note said *"when that becomes unwieldy it becomes an enum"*, so the threshold is
+/// worth stating rather than rediscovering: **when two types need a field of the same name
+/// and a different meaning.** They do not yet. `max_periods` means the same thing to both
+/// ceilings — an override of the teacher's own column — and nothing else reads it. The JSON
+/// Schema each type publishes lives beside its evaluator in `evara-constraints`, which is the
+/// only place that parses a stored `params` string, and it is what stops
+/// `duration-contiguous` being configured with a `max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConstraintOptions {
@@ -483,6 +562,31 @@ pub struct ConstraintOptions {
     /// run is broken by any non-teaching period between two teaching ones. A school that
     /// genuinely timetables a double across morning break sets this.
     pub allow_break_span: bool,
+    /// A ceiling that overrides the teacher's own stored limit, where a school set one.
+    ///
+    /// Read by `teacher-max-per-day` and `teacher-max-per-cycle` and by nothing else. Three
+    /// states, and they are three answers rather than two and a default:
+    ///
+    /// | | |
+    /// | --- | --- |
+    /// | `None` | no override. Each teacher is judged by their own `max_periods_per_day` or `max_periods_per_cycle`, and a teacher with neither is not constrained |
+    /// | `Some(0)` | nobody in scope teaches at all. A real statement, and the reason this is not an `Option` collapsed to a default of zero |
+    /// | `Some(n)` | every teacher in scope is capped at `n`, whatever their record says |
+    ///
+    /// Bounded by [`ConstraintOptions::MAX_PERIODS`] at the schema boundary, which is half of
+    /// why the score arithmetic cannot overflow — see [`CompiledConstraint::MAX_WEIGHT`].
+    pub max_periods: Option<i64>,
+}
+
+impl ConstraintOptions {
+    /// The largest `maxPeriods` any schema accepts.
+    ///
+    /// A ceiling is compared against the periods a teacher actually occupies, so a figure
+    /// beyond every slot in any conceivable cycle is already meaningless — and bounding it is
+    /// one of the two bounds that make the penalty arithmetic provably safe rather than
+    /// hopefully safe (R13). Ten thousand periods is about thirty years of teaching in one
+    /// cycle.
+    pub const MAX_PERIODS: i64 = 10_000;
 }
 
 /// What a constraint instance was narrowed to.
@@ -558,6 +662,42 @@ pub struct CompiledConstraint {
 }
 
 impl CompiledConstraint {
+    /// The largest weight any authority accepts, and the reason the score cannot overflow.
+    ///
+    /// # R13, and why a bound alone would not have been enough
+    ///
+    /// `constraint_instance.weight` is `INTEGER CHECK (weight >= 0)` with no upper bound, and
+    /// `Score` is three `i64`s summed with `+`. A weight above `i64::MAX / 2` therefore
+    /// overflowed: a panic in a debug build and, worse, a **silent wrap** in release that
+    /// would put the hard field above zero and rank a broken timetable above a clean one,
+    /// because [`Score::is_feasible`](super::Score::is_feasible) reads `hard == 0` and [`Ord`]
+    /// reads the sign.
+    ///
+    /// The fix is a bound **and** checked arithmetic, because neither is sufficient alone: a
+    /// weight bound says nothing about how many violations are summed, and saturating
+    /// arithmetic alone would merge two catastrophic scores into one figure. Together they
+    /// give a proof with a stated premise:
+    ///
+    /// > one violation contributes at most `MAX_WEIGHT × MAX_PERIODS` = 10^6 × 10^4 = 10^10.
+    /// > `i64::MAX` is 9.22 × 10^18, so the level overflows only above **9.2 × 10^8
+    /// > violations**. The pair rules are the densest, at `n(n−1)/2` violations for `n`
+    /// > occurrences, so that needs **n > 42 000** — twenty times the 2 000-occurrence upper
+    /// > end this engine has ever been measured at, and eighty-four times the `medium`
+    /// > fixture.
+    ///
+    /// [`Score::plus`](super::Score::plus) saturates underneath that as defence in depth, so a
+    /// problem beyond the premise degrades to a merged worst score rather than to a wrapped
+    /// one. `the_arithmetic_premise_holds` asserts the figures and
+    /// `a_saturated_score_is_still_worse_than_any_reachable_one` asserts the degradation
+    /// direction.
+    ///
+    /// **A stored weight above this is refused, never clamped.** An existing project that
+    /// holds one gets `ConstraintError::WeightTooLarge` naming the bound, which the M13 screen
+    /// shows as the configuration the engine will not run. Rewriting somebody's stored number
+    /// to make a build start is the kind of silent repair this repository refuses everywhere
+    /// else.
+    pub const MAX_WEIGHT: i64 = 1_000_000;
+
     /// A mandatory built-in at its shipped level, with no stored row and no narrowing.
     ///
     /// What the registry hands an evaluator for a project that has configured nothing, which
@@ -582,6 +722,28 @@ impl CompiledConstraint {
     #[must_use]
     pub fn applies_to_term(&self, term: Option<Uuid>) -> bool {
         self.scope.term.is_none() || self.scope.term == term
+    }
+
+    /// The negative-going penalty of `multiple` units of this rule being broken.
+    ///
+    /// **The one place a weight becomes a penalty**, so every evaluator gets the sign, the
+    /// multiplication and the overflow behaviour from one implementation rather than twelve.
+    /// Checked, and saturating at `i64::MIN` if a premise above is ever violated — which
+    /// [`CompiledConstraint::MAX_WEIGHT`] shows cannot happen for a configuration any
+    /// authority accepts, and which would make the score worse rather than better if it did.
+    ///
+    /// A negative `multiple` is a caller bug and yields no penalty rather than a reward: a
+    /// positive contribution would put a score above [`Score::PERFECT`](super::Score::PERFECT)
+    /// and break the comparison every search in the product is built on.
+    #[must_use]
+    pub const fn penalty(&self, multiple: i64) -> i64 {
+        if multiple <= 0 {
+            return 0;
+        }
+        match self.weight.checked_mul(multiple) {
+            Some(cost) => -cost,
+            None => i64::MIN,
+        }
     }
 }
 
@@ -884,6 +1046,68 @@ impl AffectedSet {
     }
 }
 
+/// The largest penalty magnitude a problem and configuration can reach, level by level.
+///
+/// Produced by `evara_constraints::check_arithmetic` by asking **each rule** for its own maximum
+/// contribution over the actual problem and summing with checked arithmetic. Every field is a
+/// non-negative *magnitude*; penalties are negative-going, so the reachable score at a level
+/// lies in `-bound ..= 0`.
+///
+/// # Why a bound is computed rather than assumed
+///
+/// M14 Stage 2's first attempt at R13 argued that saturation was unreachable from a
+/// per-violation ceiling and the size of the largest benchmarked problem. Neither half
+/// supports the conclusion: a benchmark is not an enforced limit, and one violation's ceiling
+/// says nothing about an aggregate over twelve rules and every configured instance. This type
+/// is the aggregate, and [`ScoreBound::fits`] is the question asked of it before any scoring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScoreBound {
+    /// The largest total hard penalty magnitude reachable.
+    pub hard: i64,
+    /// The largest total medium penalty magnitude reachable.
+    pub medium: i64,
+    /// The largest total soft penalty magnitude reachable.
+    pub soft: i64,
+}
+
+impl ScoreBound {
+    /// Adds one rule's contribution at one level, or `None` if the sum cannot be represented.
+    ///
+    /// Checked, because the bound calculation is itself arithmetic over numbers chosen to be
+    /// large: a bound that overflowed while proving that nothing overflows would be the
+    /// funniest possible way to get this wrong.
+    #[must_use]
+    pub fn adding(self, level: ConstraintLevel, magnitude: i64) -> Option<Self> {
+        let mut held = self;
+        let slot = match level {
+            ConstraintLevel::Hard => &mut held.hard,
+            ConstraintLevel::Medium => &mut held.medium,
+            ConstraintLevel::Soft => &mut held.soft,
+        };
+        *slot = slot.checked_add(magnitude)?;
+        Some(held)
+    }
+
+    /// The largest magnitude at any level.
+    #[must_use]
+    pub const fn worst(&self) -> i64 {
+        let mut worst = self.hard;
+        if self.medium > worst {
+            worst = self.medium;
+        }
+        if self.soft > worst {
+            worst = self.soft;
+        }
+        worst
+    }
+
+    /// Whether every level fits inside [`Score::SAFE_MAGNITUDE`](super::Score::SAFE_MAGNITUDE).
+    #[must_use]
+    pub const fn fits(&self) -> bool {
+        self.worst() <= super::Score::SAFE_MAGNITUDE
+    }
+}
+
 /// A constraint that cannot be compiled from what is stored.
 ///
 /// Every variant is a refusal rather than a fallback. `CLAUDE.md`'s rule about persisted values
@@ -892,6 +1116,39 @@ impl AffectedSet {
 /// scope is worse than refusing to evaluate it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConstraintError {
+    /// The problem and configuration together can reach a score Evara cannot carry exactly.
+    ///
+    /// Refused **before any candidate is evaluated**, because the alternative is a number that
+    /// saturates — which loses reversibility as well as magnitude, and would make the
+    /// incremental scorer disagree with its own undo.
+    #[error(
+        "this timetable is too large to score exactly with the rules configured: {rule} alone          can reach {rule_magnitude} penalty points over {occurrences} lesson(s), and the total          of {worst} is beyond the {limit} Evara can carry. Lower that rule's weight, narrow          the term, or split the school."
+    )]
+    ArithmeticRangeExceeded {
+        /// The rule contributing the most, which is the one worth lowering first.
+        rule: &'static str,
+        /// What that rule alone can reach.
+        rule_magnitude: i64,
+        /// How many occurrences the problem holds, which is what drives most of the total.
+        occurrences: usize,
+        /// The largest level total.
+        worst: i64,
+        /// [`Score::SAFE_MAGNITUDE`](super::Score::SAFE_MAGNITUDE).
+        limit: i64,
+    },
+    /// A stored weight is beyond what the score arithmetic can carry safely.
+    #[error(
+        "{key} has a weight of {stored}, and the largest Evara can score safely is {limit}. \
+         Lower it; nothing has been changed."
+    )]
+    WeightTooLarge {
+        /// The rule the row names.
+        key: &'static str,
+        /// What the row holds.
+        stored: i64,
+        /// [`CompiledConstraint::MAX_WEIGHT`].
+        limit: i64,
+    },
     /// The stored `type_key` is not one this build implements.
     #[error("`{key}` is not a constraint type this version of Evara implements")]
     UnknownType {

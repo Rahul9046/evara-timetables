@@ -29,12 +29,20 @@
 //! holds no table of its own, because a list of nine rules maintained here would be a second
 //! registry and would be wrong the first time a tenth landed.
 //!
-//! # Nothing is seeded
+//! # Nothing is seeded, and since M14 not everything is on
 //!
-//! ADR 0039: the nine are mandatory **in the registry**, so an unconfigured school is fully
-//! checked and there is no row whose deletion disables a safety rule. [`constraint_overview`]
-//! therefore reports every registered type whether or not a row configures it, and a delete
-//! is described as *returning a rule to its shipped level* rather than as switching it off.
+//! ADR 0039: the nine mandatory rules are mandatory **in the registry**, so an unconfigured
+//! school is fully checked and there is no row whose deletion disables a safety rule.
+//! [`constraint_overview`] therefore reports every registered type whether or not a row
+//! configures it.
+//!
+//! **M14 Stage 2 added three optional types and they ship off**, which breaks a sentence this
+//! module used to be able to say. *"A delete returns a rule to its shipped level"* is true of
+//! a mandatory rule and means *"the rule stops running"* for an optional one whose shipped
+//! state is off. The screen must not say the wrong one of those, so the state is computed in
+//! Rust ([`ConstraintRuleStatus`]) rather than inferred in TypeScript from the presence of a
+//! row — which is the same reason every other fact about a rule is projected rather than
+//! restated.
 
 // Tauri's command macro dictates these signatures: `State` is a guard type taken by value,
 // and every other parameter is deserialised from the IPC payload rather than borrowed. See
@@ -46,7 +54,9 @@ use evara_core::scheduling::{
     CompiledConstraint, ConstraintError, ConstraintFamily, ConstraintLevel, ConstraintType,
     ScopeRef, StoredConstraint,
 };
-use evara_db::{ConstraintInstance, ConstraintInstanceInput, ConstraintScopeEntry, Expected};
+use evara_db::{
+    ConstraintInstance, ConstraintInstanceInput, ConstraintScopeEntry, Expected, PopulatedInputs,
+};
 use serde::Serialize;
 use tauri::State;
 use uuid::Uuid;
@@ -212,6 +222,45 @@ pub struct EffectiveConstraintView {
     pub term_id: Option<Uuid>,
 }
 
+/// Whether a rule is running, and on whose authority.
+///
+/// # Five states, because `effective.is_none()` now means two different things
+///
+/// Before M14 every registered type was mandatory, so *"no effective rule"* could only mean
+/// *"this school's configuration does not compile"*. An optional type that ships off is also
+/// not running, and the two need completely different sentences on screen — one is a defect
+/// to fix and the other is the ordinary state of a rule nobody asked for.
+///
+/// Computed here rather than derived in the view layer from `mandatory`, `instances` and
+/// `effective`, for the reason every other fact about a rule is: three booleans combined by
+/// a screen is a second implementation of a question the registry already answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ConstraintRuleStatus {
+    /// Running at the level and weight Evara ships, with no stored row. ADR 0039's model.
+    ShippedDefault,
+    /// Running because a stored row says so — a tuned mandatory rule, or an optional one
+    /// somebody turned on. [`ConstraintRuleView::meta`]'s `mandatory` tells those apart.
+    Configured,
+    /// Optional, not configured, and off — which is what *optional* ships as.
+    ///
+    /// **Not a defect and not a warning.** The rule is available and nobody has asked for it.
+    InactiveDefault,
+    /// Optional, configured, and the configuration says off.
+    ///
+    /// Distinct from [`ConstraintRuleStatus::InactiveDefault`] because *Remove* means
+    /// something different in each: here it discards a deliberate choice, there there is
+    /// nothing to discard.
+    TurnedOff,
+    /// Nothing is in force **for any rule**, because the configuration does not compile.
+    ///
+    /// [`ConstraintOverview::refusal`] says which row. Compilation is all-or-nothing, so a
+    /// single unreadable row puts every rule in this state and a screen showing twelve
+    /// shipped defaults would be describing an engine that is not running.
+    NotCompiled,
+}
+
 /// One registered rule, its stored configuration, and what runs.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -221,13 +270,17 @@ pub struct ConstraintRuleView {
     pub meta: ConstraintTypeView,
     /// Every stored row configuring it, in the order the registry reads them.
     pub instances: Vec<ConstraintConfiguredView>,
-    /// What the engine runs, or `None` when this school's configuration does not compile.
+    /// Whether it is running, and on whose authority.
+    pub status: ConstraintRuleStatus,
+    /// What the engine runs, or `None` when it runs nothing for this rule.
     ///
-    /// `None` is not "nothing runs for this rule"; it is *"nothing runs at all"*.
-    /// `Registry::compile` is all-or-nothing, so one unreadable row leaves the whole school
-    /// uncompilable and a solve would refuse to start. [`ConstraintOverview::refusal`] says
-    /// which row, and the screen must say so rather than showing nine shipped defaults that
-    /// are not in force.
+    /// **Two reasons for `None` since M14, and [`ConstraintRuleView::status`] is what tells
+    /// them apart.** Either this school's configuration does not compile — all-or-nothing, so
+    /// one unreadable row leaves every rule here and a solve would refuse to start — or the
+    /// rule is optional and off, which is the ordinary state of a rule nobody configured.
+    ///
+    /// A screen reading this field alone would show the same blank for a defect and for a
+    /// default, which is the confusion the status field exists to prevent.
     pub effective: Option<EffectiveConstraintView>,
 }
 
@@ -261,6 +314,22 @@ impl ConstraintRefusalView {
             ConstraintError::InvalidParams { key, .. } => {
                 ((*key).to_owned(), ConstraintRefusedPart::Parameters)
             }
+            // The weight, and it is the weight control the user has to reach — not the
+            // severity and not the parameter form. R13: a stored weight above
+            // `CompiledConstraint::MAX_WEIGHT` is refused rather than clamped, so a project
+            // holding one shows its whole configuration as not in force until somebody
+            // lowers it, which is the honest answer and the one that loses nothing.
+            // The whole configuration is too large to score over *this* school, and the
+            // control that fixes it is the named rule's weight — lowering it is the one
+            // change that moves the total without changing what any rule means. Unlike
+            // `WeightTooLarge` this depends on the problem as well as the row, so it can
+            // appear after a school grows rather than only after somebody types a number.
+            ConstraintError::ArithmeticRangeExceeded { rule, .. } => {
+                ((*rule).to_owned(), ConstraintRefusedPart::Weight)
+            }
+            ConstraintError::WeightTooLarge { key, .. } => {
+                ((*key).to_owned(), ConstraintRefusedPart::Weight)
+            }
         };
         Self {
             type_key,
@@ -268,6 +337,27 @@ impl ConstraintRefusalView {
             message: error.to_string(),
         }
     }
+}
+
+/// **R13's gate, for every command that is about to score a compiled problem.**
+///
+/// `evara_solver::generate_with` and `repair_with` have one of these each, so generation and
+/// repair are covered by the crate that owns them. Nothing else was: opening an editing
+/// session, compiling a timetable view, re-scoring a stored timetable and the repair
+/// pre-flight all pair a `Problem` with compiled rules in *this* layer and then call
+/// `evaluate` or build an `IncrementalScorer` directly.
+///
+/// One implementation, called at each of those points. The refusal is the engine's own
+/// sentence, routed through [`ConstraintRefusalView`] so it reaches the Constraints screen
+/// attached to the weight control — the one that resolves it — exactly as a refusal raised
+/// while saving a row does.
+pub(crate) fn gate_arithmetic(
+    problem: &evara_core::scheduling::Problem,
+    rules: &[CompiledConstraint],
+) -> SetupResult<()> {
+    evara_constraints::check_arithmetic(problem, rules)
+        .map(|_| ())
+        .map_err(|error| ConstraintRefusalView::of("", &error).into())
 }
 
 impl From<ConstraintRefusalView> for SetupError {
@@ -299,6 +389,38 @@ pub struct ConstraintOverview {
     pub unsupported: Vec<ConstraintConfiguredView>,
     /// Why the engine would refuse this school's configuration, if it would.
     pub refusal: Option<ConstraintRefusalView>,
+    /// Values this school has entered that no rule is currently reading.
+    ///
+    /// Empty when every optional rule whose inputs are populated is running, which is the
+    /// state a school reaches by turning the rules on.
+    pub unenforced: Vec<UnenforcedInputView>,
+}
+
+/// A stored value an optional rule would read, and does not, because the rule is off.
+///
+/// # Why this is disclosed rather than acted on
+///
+/// `teacher.max_periods_per_day` has existed since `V10`, the spreadsheet importer has always
+/// written it, and until M14 Stage 2 **nothing read it**. The rule that now can ships **off**,
+/// deliberately: a build that started reshaping an existing project's timetable the day it was
+/// installed would be the same broken promise as a rule that cannot be switched off (ADR 0039,
+/// inverted). So the ordinary state after upgrading is *a number entered and not enforced*,
+/// and a screen that did not say so would be letting a school believe otherwise.
+///
+/// The two things this is **not**: it is not a defect, and nothing enables a rule or rewrites
+/// a stored configuration on the strength of it. The user turns the rule on, or does not.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct UnenforcedInputView {
+    /// The rule that would read it.
+    pub type_key: String,
+    /// How many records hold a value.
+    pub count: i64,
+    /// What those records are, as a noun a sentence can use — *"teachers"*, *"courses"*.
+    pub records: String,
+    /// What they hold, as a noun phrase — *"a maximum periods a day"*.
+    pub holding: String,
 }
 
 /// The answer to *"would this configuration be accepted?"*, asked before saving.
@@ -317,6 +439,45 @@ pub struct ConstraintCheckView {
 // =======================================================================================
 // Commands
 // =======================================================================================
+
+/// Which of the five states one rule is in.
+///
+/// Reads the compiled answer rather than reconstructing it: `in_force` is what
+/// `Registry::compile` kept, and this function only has to name the reason it is absent.
+fn status_of(
+    kind: ConstraintType,
+    compiles: bool,
+    in_force: Option<&EffectiveConstraintView>,
+    configured: &[ConstraintConfiguredView],
+) -> ConstraintRuleStatus {
+    if !compiles {
+        return ConstraintRuleStatus::NotCompiled;
+    }
+    match in_force {
+        Some(_)
+            if configured
+                .iter()
+                .any(|row| row.state == ConstraintInstanceState::Effective) =>
+        {
+            ConstraintRuleStatus::Configured
+        }
+        // Running with no row that won: the registry default. True of every mandatory rule in
+        // an unconfigured school, and of a mandatory rule whose only rows name another term.
+        Some(_) => ConstraintRuleStatus::ShippedDefault,
+        // Not running. An optional rule with a row that applies is off because somebody said
+        // so; one without is off because that is what it ships as. A *mandatory* rule can
+        // never be here while the configuration compiles, and that is worth leaving
+        // unreachable rather than inventing a sixth state for.
+        None if configured
+            .iter()
+            .any(|row| row.state != ConstraintInstanceState::OtherTerm) =>
+        {
+            let _ = kind;
+            ConstraintRuleStatus::TurnedOff
+        }
+        None => ConstraintRuleStatus::InactiveDefault,
+    }
+}
 
 /// Every constraint type this build implements, with its metadata and parameter schema.
 ///
@@ -366,9 +527,12 @@ pub(crate) fn overview(
     for instance in &instances {
         scopes.push(repo.scope_of(instance.id)?);
     }
+    let populated = repo.populated_inputs(school_id)?;
     drop(ws);
 
-    Ok(assemble(school_id, term_id, &instances, &stored, scopes))
+    Ok(assemble(
+        school_id, term_id, &instances, &stored, scopes, populated,
+    ))
 }
 
 /// Every stored row for one school, in the order the registry reads them.
@@ -583,6 +747,7 @@ fn assemble(
     instances: &[ConstraintInstance],
     stored: &[StoredConstraint],
     scopes: Vec<Vec<ConstraintScopeEntry>>,
+    populated: PopulatedInputs,
 ) -> ConstraintOverview {
     // `list` and `stored_for` read the same rows in the same `(type_key, id)` order, which is
     // what makes the registry's "first row wins" deterministic. Compiled once per row here,
@@ -638,14 +803,12 @@ fn assemble(
         }
     }
 
-    let rules = Registry::types()
+    let rules: Vec<ConstraintRuleView> = Registry::types()
         .iter()
         .copied()
         .zip(by_rule)
-        .map(|(kind, configured)| ConstraintRuleView {
-            meta: ConstraintTypeView::of(kind),
-            instances: configured,
-            effective: effective.as_ref().and_then(|set| {
+        .map(|(kind, configured)| {
+            let in_force = effective.as_ref().and_then(|set| {
                 set.iter()
                     .find(|rule| rule.constraint_type == kind)
                     .map(|rule| EffectiveConstraintView {
@@ -655,9 +818,17 @@ fn assemble(
                         instance_id: rule.id,
                         term_id: rule.scope.term,
                     })
-            }),
+            });
+            ConstraintRuleView {
+                status: status_of(kind, effective.is_some(), in_force.as_ref(), &configured),
+                meta: ConstraintTypeView::of(kind),
+                instances: configured,
+                effective: in_force,
+            }
         })
         .collect();
+
+    let unenforced = unenforced(&rules, populated);
 
     ConstraintOverview {
         school_id,
@@ -665,7 +836,60 @@ fn assemble(
         rules,
         unsupported,
         refusal,
+        unenforced,
     }
+}
+
+/// Which populated inputs no rule is currently reading.
+///
+/// Joins the two halves neither crate can join alone: `evara-db` counted the stored values and
+/// knows nothing about the registry, and the registry knows which rules run and nothing about
+/// what a school has entered.
+///
+/// **Only when the rule is not running, and only when there is something to report.** A rule
+/// that is on is reading the values, and a rule that is off over a school that entered none
+/// has nothing to disclose — an empty list is the ordinary answer and the screen shows
+/// nothing. [`ConstraintRuleStatus::NotCompiled`] counts as not running, because it is: one
+/// unreadable row and the engine evaluates nothing at all.
+fn unenforced(
+    rules: &[ConstraintRuleView],
+    populated: PopulatedInputs,
+) -> Vec<UnenforcedInputView> {
+    let running = |kind: ConstraintType| {
+        rules
+            .iter()
+            .find(|rule| rule.meta.key == kind.key())
+            .is_some_and(|rule| rule.effective.is_some())
+    };
+    [
+        (
+            ConstraintType::TeacherMaxPerDay,
+            populated.teachers_with_daily_limit,
+            "teachers",
+            "a maximum number of teaching periods a day",
+        ),
+        (
+            ConstraintType::TeacherMaxPerCycle,
+            populated.teachers_with_cycle_limit,
+            "teachers",
+            "a maximum number of teaching periods a cycle",
+        ),
+        (
+            ConstraintType::PeriodsPerCycle,
+            populated.courses_with_declared_target,
+            "courses",
+            "a declared number of periods a cycle",
+        ),
+    ]
+    .into_iter()
+    .filter(|(kind, count, _, _)| *count > 0 && !running(*kind))
+    .map(|(kind, count, records, holding)| UnenforcedInputView {
+        type_key: kind.key().to_owned(),
+        count,
+        records: records.to_owned(),
+        holding: holding.to_owned(),
+    })
+    .collect()
 }
 
 #[cfg(test)]

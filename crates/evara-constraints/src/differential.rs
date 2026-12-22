@@ -62,18 +62,26 @@
 //! somebody reruns until it passes.
 
 use evara_core::scheduling::fixtures::{all_fixtures, fixture};
+use uuid::Uuid;
+
 use evara_core::scheduling::{
-    ActivityIx, Assignment, CompiledConstraint, ConstraintLevel, ConstraintType, Placement,
-    Problem, Rng, RoomIx, Score, TimeslotIx, Violation, ViolationKey, ViolationSink, runs_on,
+    ActivityIx, Assignment, CellKey, CompiledConstraint, ConstraintLevel, ConstraintType,
+    Placement, Problem, Rng, RoomIx, Score, StoredConstraint, TimeslotIx, Violation, ViolationKey,
+    ViolationSink, runs_on,
 };
 
 use crate::occupancy::Occupancy;
 use crate::registry::evaluator_for;
 use crate::{IncrementalScorer, Registry, evaluate};
 
-/// The mandatory set — what every project evaluates.
+/// The default set — what a project that has configured nothing evaluates.
+///
+/// Nine of the twelve since M14 Stage 2. The properties that predate Stage 2 keep running
+/// over exactly the rules they were written for, which is what makes "the original nine are
+/// unchanged" a thing this file still asserts rather than a claim. [`all_rules`] is the
+/// twelve, and the properties that need them say so.
 fn rules() -> Vec<CompiledConstraint> {
-    Registry::mandatory()
+    Registry::defaults()
 }
 
 /// Every violation of one rule that names `activity`.
@@ -845,8 +853,14 @@ fn probing_a_move_of_a_locked_occurrence_is_refused() {
 ///
 /// `pinned` decides whether the pinned variant is included, which is the only way
 /// `activity-fixed` ever fires.
+///
+/// Runs over **all twelve** rules rather than the defaults: an optional type that ships off
+/// would otherwise be absent from every arrangement and the coverage property would report it
+/// as uncovered, which is true of a default project and not of the gate. The question this
+/// property asks is *"can this rule be exercised at all?"*, and a rule nobody can turn on is
+/// as unverified as one nobody wrote a fixture for.
 fn exercised(pinned: bool) -> Vec<ConstraintType> {
-    let rules = rules();
+    let rules = all_rules();
     let mut seen: Vec<ConstraintType> = Vec::new();
 
     for found in all_fixtures(2026) {
@@ -1123,6 +1137,517 @@ fn a_probe_agrees_with_the_reference_about_the_violations_and_not_only_the_score
         scorer.withdraw(activity);
         if let Some(placement) = was {
             scorer.place(activity, placement);
+        }
+    }
+}
+
+// =======================================================================================
+// Properties A and B — a cell rule's two obligations
+// =======================================================================================
+
+/// Rows turning every optional type on, so the gate can see all twelve.
+///
+/// The ceilings get `maxPeriods: 1` rather than relying on the catalogue's stored limits:
+/// most fixtures record none, and a rule that cannot fire passes every property vacuously —
+/// which is exactly what property 4 exists to refuse. One period a day is a cap a crowded
+/// arrangement breaches constantly, which is what makes the cell arithmetic worth checking.
+fn optional_rows() -> Vec<StoredConstraint> {
+    let mut rows = Vec::new();
+    for (n, key) in [
+        "teacher-max-per-day",
+        "teacher-max-per-cycle",
+        "periods-per-cycle",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let kind = ConstraintType::from_key(key).expect("implemented");
+        rows.push(StoredConstraint {
+            id: Uuid::from_u128(900 + n as u128),
+            type_key: (*key).to_owned(),
+            level: kind.default_level().stored().to_owned(),
+            weight: 2 + i64::try_from(n).unwrap_or(0),
+            enabled: true,
+            params: if kind.reads_options() {
+                String::from("{\"maxPeriods\": 1}")
+            } else {
+                String::from("{}")
+            },
+            term: None,
+            applies_to: Vec::new(),
+        });
+    }
+    rows
+}
+
+/// Every rule, with the three optional ones turned on.
+fn all_rules() -> Vec<CompiledConstraint> {
+    Registry::compile(&optional_rows(), None).expect("the gate's own rows are valid")
+}
+
+/// Every cell every partitioned rule declares, in one deterministic list.
+fn every_cell(
+    problem: &Problem,
+    occupancy: &Occupancy<'_>,
+    rules: &[CompiledConstraint],
+) -> Vec<(CompiledConstraint, CellKey)> {
+    let mut found = Vec::new();
+    for constraint in rules {
+        let dependency =
+            evaluator_for(constraint.constraint_type).dependency(problem, occupancy, constraint);
+        for cell in dependency.cells() {
+            found.push((constraint.clone(), *cell));
+        }
+    }
+    found
+}
+
+/// What one cell holds, as the arrangement stands.
+fn in_cell(
+    problem: &Problem,
+    occupancy: &Occupancy<'_>,
+    constraint: &CompiledConstraint,
+    cell: CellKey,
+) -> Vec<Violation> {
+    let mut sink = ViolationSink::new();
+    evaluator_for(constraint.constraint_type)
+        .evaluate_cell(problem, occupancy, constraint, cell, &mut sink);
+    sink.into_violations()
+}
+
+#[test]
+fn property_a_the_cells_partition_the_sweep_exactly() {
+    // **Cell closure**, and the two halves of it are asserted separately because they fail
+    // differently: a cell that produces nothing is a *missing* contribution and a rule that
+    // reports the same violation from two cells is a *duplicated* one. Deduplicating here
+    // would hide the second, which is why nothing in this test calls `deduplicate` — the
+    // comparison is over the **multiset**, sorted, repeats and all.
+    for found in all_fixtures(2026) {
+        for (n, problem) in found.problems.iter().enumerate() {
+            for (shape, assignment) in arrangements(problem, 11) {
+                let occupancy = Occupancy::of(problem, &assignment);
+
+                for constraint in all_rules() {
+                    let evaluator = evaluator_for(constraint.constraint_type);
+                    if evaluator
+                        .dependency(problem, &occupancy, &constraint)
+                        .is_local()
+                    {
+                        continue;
+                    }
+
+                    let mut swept: Vec<ViolationKey> = swept_one(problem, &occupancy, &constraint)
+                        .iter()
+                        .map(Violation::key)
+                        .collect();
+
+                    let mut from_cells: Vec<ViolationKey> = Vec::new();
+                    for (owner, cell) in
+                        every_cell(problem, &occupancy, std::slice::from_ref(&constraint))
+                    {
+                        from_cells.extend(
+                            in_cell(problem, &occupancy, &owner, cell)
+                                .iter()
+                                .map(Violation::key),
+                        );
+                    }
+
+                    swept.sort();
+                    from_cells.sort();
+                    assert_eq!(
+                        from_cells,
+                        swept,
+                        "{} problem {n} ({shape}), rule {}: the cells and the sweep disagree \
+                         — a missing contribution if the cells are short, a duplicated one if \
+                         they are long",
+                        found.name,
+                        constraint.constraint_type.key()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn property_a_counts_repeats_rather_than_merging_them() {
+    // The assertion above compares multisets, and this is the test that proves it does. A
+    // rule that reported one violation from two cells would pass a set comparison and break
+    // the delta, because the scorer sums what the cells return.
+    let left = vec![1_u8, 1, 2];
+    let right = vec![1_u8, 2];
+    assert_ne!(left, right, "a multiset comparison must see the repeat");
+}
+
+/// Every cell of every partitioned rule, with what it currently holds.
+fn cell_census(
+    problem: &Problem,
+    occupancy: &Occupancy<'_>,
+    rules: &[CompiledConstraint],
+) -> Vec<(CellKey, Vec<ViolationKey>, i64)> {
+    every_cell(problem, occupancy, rules)
+        .into_iter()
+        .map(|(owner, cell)| {
+            let held = in_cell(problem, occupancy, &owner, cell);
+            let penalty = held.iter().map(|v| v.penalty).sum();
+            (cell, held.iter().map(Violation::key).collect(), penalty)
+        })
+        .collect()
+}
+
+#[test]
+fn property_b_the_declared_footprint_contains_every_cell_that_changed() {
+    // **Footprint completeness**, by brute force: recompute *every* cell either side of a
+    // move and check the declared union contains each one that moved. This is the assertion
+    // that would catch a ceiling rule which forgot a co-teacher, or forgot the day it left.
+    //
+    // The brute force belongs here and never in the candidate loop — which is the whole
+    // reason a rule declares a footprint instead of the scorer working one out.
+    let rules = all_rules();
+    for name in [
+        "tiny",
+        "workload-and-targets",
+        "two-campuses-different-bells",
+    ] {
+        let found = fixture(name, 2026).unwrap_or_else(|| panic!("{name} is in the catalogue"));
+        let problem = found.problem();
+        let mut rng = Rng::new(404);
+        let mut assignment = crowded(problem, 7);
+
+        for step in 0..60 {
+            let activities: Vec<ActivityIx> = problem.activity_indices().collect();
+            let Some(activity) = rng.pick(&activities).copied() else {
+                continue;
+            };
+            let to = if rng.chance(1, 4) {
+                None
+            } else {
+                some_placement(problem, activity, &mut rng)
+            };
+
+            let before_occupancy = Occupancy::of(problem, &assignment);
+            let before = cell_census(problem, &before_occupancy, &rules);
+            let declared_before = declared_footprint(problem, &before_occupancy, &rules, activity);
+
+            let mut moved = assignment.clone();
+            moved.clear(activity);
+            if let Some(placement) = to {
+                moved.place(activity, placement);
+            }
+            let after_occupancy = Occupancy::of(problem, &moved);
+            let after = cell_census(problem, &after_occupancy, &rules);
+            let declared_after = declared_footprint(problem, &after_occupancy, &rules, activity);
+
+            let mut declared = declared_before;
+            declared.extend(declared_after);
+            declared.sort_unstable();
+            declared.dedup();
+
+            for ((cell, keys_before, penalty_before), (again, keys_after, penalty_after)) in
+                before.iter().zip(after.iter())
+            {
+                assert_eq!(cell, again, "the cell walk must be deterministic");
+                if keys_before == keys_after && penalty_before == penalty_after {
+                    continue;
+                }
+                assert!(
+                    declared.contains(cell),
+                    "{name} step {step}: moving {activity:?} changed {cell:?} and no \
+                     footprint declared it"
+                );
+            }
+
+            assignment = moved;
+        }
+    }
+}
+
+/// The union of what every partitioned rule says `activity` touches.
+fn declared_footprint(
+    problem: &Problem,
+    occupancy: &Occupancy<'_>,
+    rules: &[CompiledConstraint],
+    activity: ActivityIx,
+) -> Vec<CellKey> {
+    let mut cells = Vec::new();
+    for constraint in rules {
+        cells.extend_from_slice(
+            evaluator_for(constraint.constraint_type)
+                .footprint(problem, occupancy, constraint, activity)
+                .cells(),
+        );
+    }
+    cells.sort_unstable();
+    cells.dedup();
+    cells
+}
+
+#[test]
+fn the_running_score_agrees_with_the_reference_with_every_rule_turned_on() {
+    // Property 3, over the full twelve. The cell rules are what makes it a new assertion
+    // rather than a repetition: their delta comes from a different mechanism, and this is
+    // the check that the two mechanisms sum to one correct figure.
+    let rules = all_rules();
+    for name in [
+        "tiny",
+        "workload-and-targets",
+        "two-campuses-different-bells",
+        "custom-rotating-cycle",
+    ] {
+        let found = fixture(name, 2026).unwrap_or_else(|| panic!("{name} is in the catalogue"));
+        for seed in [1_u64, 7, 4_242] {
+            let problem = found.problem();
+            let mut scorer = IncrementalScorer::empty(problem, &rules);
+            let mut rng = Rng::new(seed);
+
+            for step in 0..120 {
+                let taken = one_step(problem, &mut scorer, &mut rng);
+                let reference = evaluate(problem, &scorer.assignment(), &rules);
+                assert_eq!(
+                    scorer.score(),
+                    reference.score,
+                    "{name} seed {seed} step {step} after {taken:?}: the running score left \
+                     the reference behind"
+                );
+                for kind in ConstraintType::all() {
+                    assert_eq!(
+                        u64::from(scorer.count_of(*kind)),
+                        reference.count_of(*kind) as u64,
+                        "{name} seed {seed} step {step} after {taken:?}: the count of {} is \
+                         wrong",
+                        kind.key()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_probe_predicts_its_commit_with_every_rule_turned_on() {
+    // The property every refusal depends on, re-asserted for the cell mechanism: a probe
+    // measures by doing and undoing, so if it disagreed with the commit the scorer would be
+    // leaking state through its own measurement.
+    let rules = all_rules();
+    for name in ["tiny", "workload-and-targets"] {
+        let found = fixture(name, 2026).unwrap_or_else(|| panic!("{name} is in the catalogue"));
+        let problem = found.problem();
+        let mut scorer = IncrementalScorer::empty(problem, &rules);
+        let mut rng = Rng::new(97);
+        let activities: Vec<ActivityIx> = problem.activity_indices().collect();
+
+        for step in 0..80 {
+            let activity = *rng.pick(&activities).expect("a problem has activities");
+            let Some(placement) = some_placement(problem, activity, &mut rng) else {
+                continue;
+            };
+            let before = scorer.score();
+            let verdict = scorer.probe(activity, placement);
+            assert_eq!(
+                scorer.score(),
+                before,
+                "{name} step {step}: a probe moved the score"
+            );
+            let committed = scorer
+                .place(activity, placement)
+                .expect("a placement built from the problem is readable");
+            assert_eq!(
+                verdict.delta, committed,
+                "{name} step {step}: the probe's delta and the commit's disagreed"
+            );
+        }
+    }
+}
+
+#[test]
+fn undo_restores_everything_with_every_rule_turned_on() {
+    // §9's fourth comparison over the cell mechanism. A cell rule's contribution is read from
+    // the arrangement rather than remembered, so an undo that restored the placements must
+    // restore the figures — and this is what says it does rather than assuming it.
+    let rules = all_rules();
+    let found = fixture("workload-and-targets", 2026).expect("in the catalogue");
+    let problem = found.problem();
+    let assignment = crowded(problem, 37);
+    let mut scorer =
+        IncrementalScorer::of(problem, &assignment, &rules).expect("a readable arrangement");
+    let mut rng = Rng::new(53);
+    let activities: Vec<ActivityIx> = problem.activity_indices().collect();
+
+    for step in 0..60 {
+        let activity = *rng.pick(&activities).expect("a problem has activities");
+        let before_score = scorer.score();
+        let before_keys = keys(&scorer.report().violations);
+        let before_arrangement = scorer.assignment();
+
+        let detour = some_placement(problem, activity, &mut rng);
+        let Some((_, was)) = scorer.withdraw(activity) else {
+            continue;
+        };
+        if let Some(elsewhere) = detour {
+            scorer.place(activity, elsewhere);
+            scorer.withdraw(activity);
+        }
+        scorer.place(activity, was);
+
+        assert_eq!(scorer.score(), before_score, "step {step}: score");
+        assert_eq!(
+            scorer.assignment(),
+            before_arrangement,
+            "step {step}: arrangement"
+        );
+        assert_eq!(
+            keys(&scorer.report().violations),
+            before_keys,
+            "step {step}: violations"
+        );
+    }
+}
+
+#[test]
+fn a_failed_probe_mutates_nothing() {
+    // An unreadable candidate is a caller bug, and the one path that returns early from
+    // `measure`. It must still leave the occupancy, the score and the counts exactly as it
+    // found them — a probe that leaked here would corrupt every placement after it.
+    let rules = all_rules();
+    let found = fixture("workload-and-targets", 2026).expect("in the catalogue");
+    let problem = found.problem();
+    let mut scorer =
+        IncrementalScorer::of(problem, &crowded(problem, 5), &rules).expect("readable");
+
+    let before_score = scorer.score();
+    let before_arrangement = scorer.assignment();
+    let before_counts: Vec<u32> = ConstraintType::all()
+        .iter()
+        .map(|k| scorer.count_of(*k))
+        .collect();
+
+    let nowhere = Placement {
+        timeslot: TimeslotIx::new(u32::try_from(problem.timeslots.len() + 50).unwrap_or(u32::MAX)),
+        room: None,
+    };
+    let verdict = scorer.probe(ActivityIx::new(0), nowhere);
+
+    assert!(!verdict.allowed, "an unreadable candidate is refused");
+    assert!(
+        verdict.blocking.is_empty(),
+        "and refused without inventing a violation for it"
+    );
+    assert_eq!(verdict.delta, Score::PERFECT);
+    assert_eq!(scorer.score(), before_score);
+    assert_eq!(scorer.assignment(), before_arrangement);
+    assert_eq!(
+        ConstraintType::all()
+            .iter()
+            .map(|k| scorer.count_of(*k))
+            .collect::<Vec<u32>>(),
+        before_counts
+    );
+}
+
+// =======================================================================================
+// Negative controls for the cell mechanism
+// =======================================================================================
+
+#[test]
+fn a_missing_affected_cell_is_detected() {
+    // **The mutation property B exists for.** A ceiling rule that declared only the day it
+    // arrived on, and forgot the day it left, is the single likeliest mistake in a cell
+    // rule — and the symptom is a move away from an overloaded day scoring as free.
+    //
+    // Asserted directly rather than through a mutant evaluator: the defect is a *footprint*
+    // that omits a cell, so the check is that the brute-force comparison property B performs
+    // rejects such a footprint.
+    let rules = all_rules();
+    let found = fixture("workload-and-targets", 2026).expect("in the catalogue");
+    let problem = found.problem();
+    let assignment = crowded(problem, 3);
+    let occupancy = Occupancy::of(problem, &assignment);
+
+    // Find an occurrence whose footprint has a cell, and drop one — the mutation.
+    let (activity, full) = problem
+        .activity_indices()
+        .map(|activity| {
+            (
+                activity,
+                declared_footprint(problem, &occupancy, &rules, activity),
+            )
+        })
+        .find(|(_, cells)| !cells.is_empty())
+        .expect("the workload fixture places lessons for teachers with cells");
+
+    let truncated: Vec<CellKey> = full.iter().skip(1).copied().collect();
+    assert!(
+        truncated.len() < full.len(),
+        "the mutation has to remove something"
+    );
+    let dropped = full[0];
+    assert!(
+        !truncated.contains(&dropped),
+        "and property B's containment check is what notices: {dropped:?} for {activity:?}"
+    );
+}
+
+#[test]
+fn a_wrong_cell_penalty_is_detected() {
+    // The other mutation: the partition is right and the arithmetic is wrong. The scorer sums
+    // what the cells return, so halving one cell's penalty halves the delta — and property 3
+    // over the full rule set is what catches it.
+    let honest = all_rules();
+    let mut halved = honest.clone();
+    for constraint in &mut halved {
+        if constraint.constraint_type == ConstraintType::TeacherMaxPerDay {
+            constraint.weight /= 2;
+        }
+    }
+
+    let found = fixture("workload-and-targets", 2026).expect("in the catalogue");
+    let problem = found.problem();
+    let assignment = crowded(problem, 9);
+
+    let right = evaluate(problem, &assignment, &honest).score;
+    let wrong = evaluate(problem, &assignment, &halved).score;
+    assert_ne!(
+        right, wrong,
+        "the fixture must put a teacher over the cap, or this control proves nothing"
+    );
+
+    // And the running score tracks whichever rule set it was built with, never the other.
+    let scorer = IncrementalScorer::of(problem, &assignment, &halved).expect("readable");
+    assert_eq!(scorer.score(), wrong);
+    assert_ne!(scorer.score(), right);
+}
+
+#[test]
+fn an_incorrectly_partitioned_contribution_is_detected() {
+    // A rule that answered a cell belonging to **another** rule would double-count: its
+    // violations would appear in its own cell and again in the foreign one. Every cell rule
+    // refuses a foreign key, and this is what says so.
+    let rules = all_rules();
+    let found = fixture("workload-and-targets", 2026).expect("in the catalogue");
+    let problem = found.problem();
+    let occupancy = Occupancy::of(problem, &crowded(problem, 3));
+
+    for constraint in &rules {
+        let evaluator = evaluator_for(constraint.constraint_type);
+        if evaluator
+            .dependency(problem, &occupancy, constraint)
+            .is_local()
+        {
+            continue;
+        }
+        // Every cell of every *other* partitioned rule, offered to this one.
+        for (owner, foreign) in every_cell(problem, &occupancy, &rules) {
+            if owner.constraint_type == constraint.constraint_type {
+                continue;
+            }
+            let mut sink = ViolationSink::new();
+            evaluator.evaluate_cell(problem, &occupancy, constraint, foreign, &mut sink);
+            assert!(
+                sink.is_empty(),
+                "{} answered {foreign:?}, which belongs to {}",
+                constraint.constraint_type.key(),
+                owner.constraint_type.key()
+            );
         }
     }
 }

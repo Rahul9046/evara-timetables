@@ -83,9 +83,31 @@ No `appliesTo` rows means project-wide. `term_id` on the instance scopes it in t
 
 Status: `M1` = Milestone 1, `M2+` = later, `R` = schema reserved only.
 
-> **The `Status` column is a plan, not a record of what works.** As of `V17`, **nine of
+> **The `Status` column is a plan, not a record of what works.** As of `V17`, **twelve of
 > the types below are implemented** and the rest are not: the engine, the two tables and the
-> nine evaluators exist, and `evara evaluate` runs them headlessly. Eight arrived in M5 —
+> twelve evaluators exist, and `evara evaluate` runs them headlessly.
+>
+> **Nine are mandatory and three are optional, and the difference is new.** The nine are
+> always evaluated and can be tuned but never switched off (ADR 0039). M14 Stage 2's three —
+> `teacher-max-per-day`, `teacher-max-per-cycle` and `periods-per-cycle`, each marked
+> **✅ M14** — are **off unless a school turns them on**, which is what *optional* has to mean
+> if it is to mean anything: a build that started reshaping an existing project's timetable the
+> day it was installed would be the same broken promise as a rule that cannot be switched off.
+> `Registry::defaults()` is what an unconfigured project evaluates and it holds nine of the
+> twelve; `Registry::mandatory()` is the nine that cannot be removed from it. §5.5 is what the
+> screen does with the distinction.
+>
+> **Two of the twelve are scored differently from the other ten**, and that is the deeper
+> change. A ceiling is not determined by the occurrences its violation names, so the
+> incremental identity does not hold for it in any phrasing
+> ([adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md)). The two
+> workload rules therefore declare the **(teacher, day)** and **(teacher, cycle)** cells their
+> contribution partitions into, and the scorer recomputes the cells a move touches
+> ([adr/0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md)).
+> `periods-per-cycle` is a third shape: it has cells and an **empty footprint**, because no
+> placement can change a structural shortfall. [CONSTRAINT-ENGINE.md](CONSTRAINT-ENGINE.md) §4c.
+>
+> Eight arrived in M5 —
 > `teacher-clash`, `student-clash`, `room-clash`, `room-type-required`, `entity-unavailable`,
 > `duration-contiguous`, `no-teaching-in-period` and `activity-scheduled`, each marked
 > **✅ M5** in the tables — and `activity-fixed` arrived with M9A's locks, marked **✅ M9A**.
@@ -191,7 +213,7 @@ Status: `M1` = Milestone 1, `M2+` = later, `R` = schema reserved only.
 | Key | Default | Semantics | Status |
 | --- | --- | --- | --- |
 | `activity-scheduled` | MEDIUM | Every activity in scope must be placed somewhere. One violation per unplaced occurrence, because each is a separate thing to place. Since M6 this is also what makes a **partial** timetable returnable: the constructor leaves an occurrence unplaced rather than placing it illegally, and a school that raised the level to HARD gets its partial work *and* is told the result does not meet its requirement. | ✅ M5 |
-| `periods-per-cycle` | MEDIUM | A course's scheduled periods per cycle must equal its target. `CORE-008` | M1 |
+| `periods-per-cycle` | MEDIUM | **Optional, ships off.** Charges the **structural** shortfall only — `max(0, declared − demand)`, the periods no lesson has been entered for. The unplaced half is `activity-scheduled`'s and is not charged twice. `CORE-008`. §3.2 | **✅ M14** |
 | `duration-contiguous` | HARD | A multi-period activity occupies consecutive periods on one day, not spanning a break unless permitted (`params: { allowBreakSpan }`). The measure is ADR 0033 §5's `runs_on`, so a wall-clock gap between consecutive bells does not break a run and a non-teaching period does. | ✅ M5 |
 | `spread-across-days` | SOFT | Repeated lessons of one course for one group should fall on different days. `CORE-009` | M1 |
 | `max-per-day` | SOFT | At most N periods of a subject for a group per day (`params: { max }`). | M1 |
@@ -213,8 +235,8 @@ Status: `M1` = Milestone 1, `M2+` = later, `R` = schema reserved only.
 
 | Key | Default | Semantics | Status |
 | --- | --- | --- | --- |
-| `teacher-max-per-day` | HARD | `params: { max }`, or the teacher's own column. | M1 |
-| `teacher-max-per-cycle` | HARD | Total teaching load ceiling. | M1 |
+| `teacher-max-per-day` | HARD | **Optional, ships off.** `params: { max }`, or the teacher's own `max_periods_per_day`. Counts the **occupied** periods of every placement in the school being solved, on one cycle day. §3.1 | **✅ M14** |
+| `teacher-max-per-cycle` | HARD | **Optional, ships off.** The same measure over the whole cycle, against `max_periods_per_cycle`. §3.1 | **✅ M14** |
 | `teacher-max-consecutive` | SOFT | No more than N teaching periods in a row. | M1 |
 | `teacher-min-gaps` | SOFT | Minimise idle periods between a teacher's first and last lesson of a day. `CORE-010` | M1 |
 | `teacher-free-day` | SOFT | A teacher should have a whole cycle day free. | M2+ |
@@ -257,6 +279,73 @@ Status: `M1` = Milestone 1, `M2+` = later, `R` = schema reserved only.
 | `substitute-fair-share` | SOFT | Spread cover duty. | R |
 | `absence-respected` | HARD | No teacher is scheduled during a recorded absence (dated layer). | R |
 
+### 3.1 What a workload ceiling counts — M14 Stage 2
+
+Twelve questions, answered once here so the two rules, the explanation and the tests cannot
+drift apart. The M14 proposal's §8.2 is where each answer was argued.
+
+| Question | Answer |
+| --- | --- |
+| **The unit** | the **occupied** periods of the resolved `Occupancy` span — `span.slots.len()`, never `duration_periods`. `Occupancy` resolves what each occurrence occupies once and every evaluator reads it; a broken or short run is already a hard `duration-contiguous` violation, and the load rule describes the arrangement as it **is** |
+| **A multi-period lesson** | every period it occupies, so a double counts two |
+| **Co-teaching** | **each named teacher bears the full load**, never a share. Nothing in the schema expresses a share, and a half-share would make a ceiling meaningless at a school that co-teaches |
+| **A teacher shared across schools** | the ceiling is **per school solved**, and the finding says so when the teacher is shared. The other school's timetable is not in this `Problem`, so summing across schools would be inventing a figure. ADR 0032 rule 3; `TeacherFact::also_at` is the disclosure |
+| **Two campuses on different bells** | no difficulty for either measure. A day is `PlacementSpan::cycle_day`, which has no campus and no bell schedule in it, and a cycle is every day of the cycle. This is exactly what makes a ceiling safe where a timeslot comparison would not be |
+| **A `NULL` limit** | **no ceiling.** The rule produces nothing for that teacher — `V11`'s availability rule restated: the absence of a restriction is not a restriction |
+| **A `0` limit** | **no teaching at all**, and a real statement an administrator may make. Never conflated with `NULL` |
+| **A `params.max`** | overrides every teacher's own column, for every teacher in scope. *"Cap everybody at six"* and *"cap each part-timer individually"* are both needed, which is why the parameter is nullable rather than absent |
+| **A partial timetable** | a ceiling can only be under or at its limit until the occurrence that breaks it is placed, so the empty arrangement is feasible and every prefix of a construction is. That is why HARD is safe here where it would not be for `activity-scheduled` |
+| **A teacher with no lessons** | an empty cell and no finding. `max(0, 0 − m) = 0` |
+| **An occurrence with no teacher** | contributes to no load cell. `section-without-teacher` is the pre-solve finding that reports it |
+| **Being under a ceiling** | **not a finding.** Never report that a demand *can* be scheduled |
+
+The two rules stay **two types** rather than one with a `scope` parameter: a school sets
+different numbers for them, the two stored columns are two columns, and this file has listed
+them separately since M1. The shared measure is a shared function, not a shared type.
+
+### 3.2 What `periods-per-cycle` charges, and what it does not — M14 Stage 2
+
+Three quantities, and conflating any two of them produces either a double charge or a silence:
+
+```text
+declared   the course's periods_per_cycle        what the course says it needs
+demand     Σ duration over its activities        what rows exist to place
+scheduled  Σ duration over its PLACED activities what this arrangement places
+
+declared − scheduled  =  (declared − demand)  +  (demand − scheduled)
+                          a property of the      a property of this
+                          PROBLEM                ARRANGEMENT
+```
+
+`demand − scheduled` is **exactly** what `activity-scheduled` reports, one MEDIUM violation per
+unplaced occurrence. So `periods-per-cycle` charges **`w · max(0, declared − demand)` and
+nothing else** — the structural half, which `evara_core::lessons` has reported as advice since
+ADR 0029 §3 and which no timetable score has ever carried. No period of shortfall is charged
+by both rules and none by neither.
+
+**That is not a claim that the two decompose the total exactly.** They have independent weights
+and independent levels, so their penalties are not addends of one figure and no report may
+present them as one.
+
+Three consequences worth stating rather than discovering:
+
+- **Over-declaration is silent here.** A course declaring *fewer* periods than the occurrences
+  entered against it is a real disagreement, and `max(0, …)` is zero for it. The pre-solve
+  curriculum diagnostics already report that case and this rule neither replaces nor weakens
+  them.
+- **The violation names no occurrence at all**, a shape no rule produced before M14. It is
+  within the arity invariant (zero ≤ two) and `ViolationKey` tells two of them apart by their
+  `subject`, which is the section. The detail still reports the whole `declared − scheduled`
+  gap, refreshed from the arrangement being scored rather than cached, because a head of
+  department wants the real number.
+- **Configured HARD, it makes every arrangement infeasible and rejects no candidate.** Both
+  halves are deliberate. `PlacementVerdict::blocking` is built from the violations naming the
+  occurrence being probed and this rule's name none, so construction places everything
+  normally and then reports `SolveStatus::Infeasible` with the structural violation as the
+  reason. No misleading rejection, no endless search, and a school that asked for a guarantee
+  it cannot structurally meet is told exactly that — the remedy being *add an occurrence*, not
+  a scheduling instruction.
+
 ---
 
 ## 4. Vendor mapping
@@ -298,16 +387,26 @@ For each: its name and one-sentence description, the severity and weight **in fo
 it is always evaluated, whether anything has been configured, and which term a configuration
 names.
 
-Three states a reader has to be able to tell apart, and the screen names each:
+**Five states** a reader has to be able to tell apart, computed in Rust as
+`ConstraintRuleStatus` and never inferred in the view layer from `mandatory`, `instances` and
+`effective`. Three of them existed in M13; the last two arrived with the first optional type,
+because *"nothing is in force"* then stopped having one meaning:
 
-| On screen | Means |
-| --- | --- |
-| *Evara default* | no stored row. The rule is running at the level and weight in §3's tables |
-| *In force* | a stored row is what the engine runs for this rule |
-| *Not in force* | a stored row exists and the engine is not running it — another row takes precedence, or the whole configuration will not compile |
+| On screen | `ConstraintRuleStatus` | Means |
+| --- | --- | --- |
+| *Evara default* | `shippedDefault` | no stored row that applies, and the rule is running at the level and weight in §3's tables. Every mandatory rule in an unconfigured school |
+| *Configured* | `configured` | a stored row is what the engine runs for this rule — a tuned mandatory rule, or an optional one somebody switched on |
+| *Available, not switched on* | `inactiveDefault` | optional, nothing configured, and off. **Not a defect and not a warning:** it is what *optional* ships as |
+| *Switched off* | `turnedOff` | optional, configured, and the configuration says off. Distinct from the row above because *Remove* discards a deliberate choice here and discards nothing there |
+| *Nothing is in force* | `notCompiled` | the school's configuration does not compile, so **no rule is running at all**. Compilation is all-or-nothing, so one unreadable row puts every rule here and a screen showing twelve shipped defaults would be describing an engine that is not running |
 
-**An unconfigured rule is never shown as off.** There is no row to show, and the rule is
-running; a table of `constraint_instance` rows would be empty in every project that exists.
+**An unconfigured *mandatory* rule is never shown as off**, which is nine of the twelve. An
+unconfigured *optional* rule is shown as off, because it is. The screen does not show a
+severity or a weight beside a rule that is not running: a level shown there reads as the level
+it is being enforced at.
+
+A stored row still carries its own state within a rule — *In force*, *Another term*, *Not in
+force*, *Cannot be read* — and that is unchanged; precedence semantics are untouched by M14.
 
 ### 5.2 What it refuses, and who refuses it
 
@@ -324,8 +423,12 @@ rather than greyed out, and the sentence saying why is composed in Rust.
 
 ### 5.3 Three things it deliberately does not do
 
-- **It seeds nothing.** Removing a configuration returns a rule to the level Evara ships; the
-  confirmation says so, because the obvious reading of *Remove* is the opposite.
+- **It seeds nothing.** For a **mandatory** rule, removing a configuration returns it to the
+  level Evara ships and the confirmation says so, because the obvious reading of *Remove* is
+  the opposite. For an **optional** rule, which ships off, removing the configuration really
+  does stop the rule — and the confirmation says *that*, because reassuring the user that it
+  does not would be the same mistake pointed the other way. Which sentence appears is decided
+  from the registry's `mandatory`, in Rust.
 - **It offers no scope picker.** None of the nine can be narrowed (§2's note), so M13 ships the
   explanation. The orphan sweep is exposed read-only — a dangling scope reference is evidence
   about a record that was removed.
@@ -348,25 +451,58 @@ periods* — and **no new type at all** for a morning-versus-afternoon preferenc
 of `teacher-min-gaps` rather than a second type.
 
 **Every one of the thirteen is optional**, which is the first time that has been true. All nine
-today are mandatory in the registry, `ConstraintType::is_mandatory` is a literal `true`, and
-§5.1's *"an unconfigured rule is never shown as off"* stops being true the moment an optional
-rule ships off. Proposal §11 is the list of what the screen and the registry owe before the
-first one lands — including the one defect in it: a disabled optional row would currently
-compile to an **enabled** constraint, because `CompiledConstraint` has nowhere to record that a
-rule is off.
+before M14 were mandatory in the registry, `ConstraintType::is_mandatory` was a literal `true`,
+and §5.1's *"an unconfigured rule is never shown as off"* stopped being true the moment an
+optional rule shipped off. Proposal §11 is the list of what the screen and the registry owed
+before the first one landed — **all of it paid in Stage 2**, including the two latent defects
+it named: `Registry::mandatory()` would have evaluated an optional rule in a project that never
+asked for it, and a row with `enabled = 0` would have compiled to an **enabled** constraint
+because `CompiledConstraint` had nowhere to record that a rule is off. See §5.5.
 
-**Nine of the thirteen cannot be written against the engine as it stands.** Every ceiling,
+**Nine of the thirteen cannot be written against the engine as M13 left it.** Every ceiling,
 indicator, run and gap rule in the tables above — `teacher-max-per-day`, `max-per-day`,
 `teacher-min-gaps`, `teacher-room-stability`, `teacher-free-day` and the rest — has a penalty
 whose multilinear expansion has degree above two, and an arity-≤2 formulation of such a penalty
 does not exist. [adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md) is
-the proof and **D50** is the proposed remedy. The four that can be written today are
-`preferred-time`, `subject-time-window`, `periods-per-cycle` and `spread-across-days`.
+the proof. **Stage 2 built the remedy**
+([adr/0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md), D50 resolved): such a rule
+declares the aggregation cells it partitions into and the scorer recomputes the cells a move
+touches. Two of the nine — the teacher ceilings — are written against it; the other seven owe
+cell closure and footprint completeness independently, and the differential gate is what
+collects that. The four that needed nothing new are `preferred-time`, `subject-time-window`,
+`periods-per-cycle` and `spread-across-days`.
 
 **`periods-per-cycle` charges less than its name suggests, deliberately.** A course's shortfall
 splits into *declared minus demand* — rows that do not exist — and *demand minus scheduled* —
 rows that were not placed. The second is exactly what `activity-scheduled` already reports, so
-this rule charges only the first and reports the whole figure in its detail. Proposal §8.3.
+this rule charges only the first and reports the whole figure in its detail. §3.2 above is the
+shipped semantics; proposal §8.3 is the argument.
+
+### 5.5 What Stage 2 changed about this screen
+
+Three things, all of them consequences of the first optional type rather than new policy.
+
+**The intro copy.** *"Every rule below is evaluated whether or not it has been configured
+here"* was true of nine rules and is false of twelve. It now says most are, that a few ship
+switched off, and that each row says which.
+
+**Five states instead of three**, §5.1's table. The state is `ConstraintRuleStatus`, computed
+in Rust from the compiled set; the view layer renders a label and a sentence from it and
+derives nothing. A rule that is not running shows no severity and no weight, because a level
+printed beside an inactive rule reads as the level it is being enforced at.
+
+**A row for a rule nobody switched on offers *Switch on…* rather than *Configure…***, and its
+removal confirmation says the rule will stop rather than that it will return to a default. Both
+sentences are chosen from the registry's `mandatory`.
+
+**And one thing that is not about the screen's states at all:** a school can hold a teacher
+ceiling in `teacher.max_periods_per_day` and no row to enforce it. That is the **ordinary**
+state after upgrading — the columns have existed since `V10`, the spreadsheet importer has
+always written them, and nothing read them until now. `ConstraintOverview.unenforced` counts
+the records holding such a value for each inactive optional rule, and the rule's row says so
+with the figure. It is a disclosure and not a warning: nothing is wrong, nothing is enabled
+automatically, and switching the rule on makes it go away. The same applies to a course's
+declared `periods_per_cycle`.
 
 ---
 

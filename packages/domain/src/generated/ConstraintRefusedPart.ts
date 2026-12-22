@@ -6,4 +6,4 @@
  * One variant per [`evara_core::scheduling::ConstraintError`], so a screen can mark the
  * control that is wrong rather than showing a banner over a form with five fields in it.
  */
-export type ConstraintRefusedPart = "rule" | "level" | "scope" | "parameters";
+export type ConstraintRefusedPart = "rule" | "level" | "scope" | "parameters" | "weight";

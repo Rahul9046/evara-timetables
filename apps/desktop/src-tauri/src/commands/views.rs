@@ -530,6 +530,10 @@ pub(super) fn compile(
     let rules = Registry::compile(&stored_rules, selection.term_id).map_err(|error| {
         format!("this school's constraint configuration cannot be read: {error}")
     })?;
+    // R13: this compiles a problem and scores it, so it is one of the entry points the
+    // arithmetic gate has to cover. `generate_with`'s gate does not reach here.
+    evara_constraints::check_arithmetic(&assembly.problem, &rules)
+        .map_err(|error| error.to_string())?;
     let report = evaluate(&assembly.problem, &arrangement.assignment, &rules);
     let findings = evara_report::explain_all(&assembly.problem, &report.violations);
 
@@ -827,6 +831,10 @@ pub fn timetable_revalidate(
             message: format!("this school's constraint configuration cannot be read: {error}"),
         }
     })?;
+    // R13, and this one **writes**: `record_revalidation` persists the score below. A
+    // saturated figure stored against a timetable would outlive the session that produced
+    // it, so the refusal has to come before the evaluation, not before the write.
+    super::constraints::gate_arithmetic(&assembly.problem, &rules)?;
     let report = evaluate(&assembly.problem, &arrangement.assignment, &rules);
 
     let recorded = ws.timetables()?.record_revalidation(

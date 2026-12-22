@@ -236,6 +236,30 @@ duplicate would be a second implementation of a rule the database owns. It is *a
 facts already loaded, with no query of its own, and a violation is reported as corruption:
 `teacher-not-eligible-for-campus`, blocking. See §12.
 
+### The two workload ceilings — M14 Stage 2
+
+`max_periods_per_day` and `max_periods_per_cycle` are read from `teacher` and carried verbatim
+onto `TeacherFact`. **No migration**: both columns have existed since `V10:69–70`, written by
+`repo::people` and by the spreadsheet importer (`import/kinds.rs`), and named by nothing in
+`evara_core::scheduling` or here until now. This is a widening of a **scheduling** input read
+by an evaluator, which is what ADR 0037 §2 permits and what its requirement — a new `Problem`
+field must have an actual consumer — is satisfied by: `teacher-max-per-day` and
+`teacher-max-per-cycle` read them.
+
+Three properties of the carry, each deliberate:
+
+- **Three states, kept apart.** `NULL` is *no ceiling* and the rule produces nothing for that
+  teacher; `0` is *no teaching at all*, which the `CHECK` permits and an administrator is;
+  a positive integer is a maximum. Nothing derives a ceiling from `fte_percent`, from
+  `max_consecutive_periods` or from anything else — `NULL` is `NULL`.
+- **Project-level, like the identity they sit on.** A ceiling is a fact about a person's
+  contract rather than about one school's timetable, which is why the columns carry no
+  `school_id`. The *rule* counts only the placements of the school being solved (ADR 0032
+  rule 3), and `TeacherFact::also_at` is the disclosure that there may be others.
+- **One representation from both write paths.** The Teachers screen carries the fields through
+  without displaying them and the importer writes them directly; both reach `teacher` and so
+  both reach this fact, which `evara-db`'s loader tests assert rather than assume.
+
 ## 9. Student groups
 
 Groups are the scheduling population (ADR 0035 §5) — never an expanded set of students, which

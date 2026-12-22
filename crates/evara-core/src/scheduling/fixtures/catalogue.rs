@@ -103,6 +103,8 @@ pub enum FixtureKind {
     MissingAvailabilityContext,
     /// A six-day rotation, to prove nothing reads a weekday.
     CustomRotatingCycle,
+    /// Stored teacher ceilings and declared course targets — M14 Stage 2's three inputs.
+    WorkloadAndTargets,
 }
 
 impl FixtureKind {
@@ -134,6 +136,7 @@ impl FixtureKind {
             Self::RosterWithoutGroup,
             Self::MissingAvailabilityContext,
             Self::CustomRotatingCycle,
+            Self::WorkloadAndTargets,
         ]
     }
 
@@ -165,6 +168,7 @@ impl FixtureKind {
             Self::RosterWithoutGroup => "roster-without-group",
             Self::MissingAvailabilityContext => "missing-availability-context",
             Self::CustomRotatingCycle => "custom-rotating-cycle",
+            Self::WorkloadAndTargets => "workload-and-targets",
         }
     }
 
@@ -210,6 +214,7 @@ impl FixtureKind {
             Self::RosterWithoutGroup => roster_without_group(seed),
             Self::MissingAvailabilityContext => missing_availability_context(seed),
             Self::CustomRotatingCycle => custom_rotating_cycle(seed),
+            Self::WorkloadAndTargets => workload_and_targets(seed),
         }
     }
 
@@ -352,6 +357,12 @@ const PURPOSES: &[(&str, &str)] = &[
         "A six-day rotation with two schedules: resolution \
                  and overlap read no weekday. ADR 0033 test 14, ADR 0035 test 16.",
     ),
+    (
+        "workload-and-targets",
+        "Two stored teacher ceilings, a teacher with none, \
+                 and three courses declaring more, exactly, and nothing. M14 Stage 2's three \
+                 inputs, which no rule reads until one is configured on.",
+    ),
 ];
 
 /// Generates one fixture by name, or `None` if nothing is called that.
@@ -376,6 +387,106 @@ pub fn all_fixtures(seed: u64) -> Vec<SchedulingFixture> {
         .iter()
         .map(|k| k.generate(seed))
         .collect()
+}
+
+/// A school carrying the three inputs M14 Stage 2 reads and M13 could not.
+///
+/// Deliberately small enough to check by hand, and shaped so each of the three new rules has
+/// something to find **and** something not to find:
+///
+/// | | |
+/// | --- | --- |
+/// | A. Ashdown | `max_periods_per_day = 2`, `max_periods_per_cycle = 5`, and six periods of demand — so both ceilings are reachable and the cycle one is breached by any arrangement |
+/// | B. Brightwater | no ceilings at all, teaching the same amount — the `None` case, which must produce nothing |
+/// | Mathematics 9A | declares 5 periods a cycle with 4 entered — a **structural** shortfall of one, which no arrangement can fix |
+/// | English 9A | declares 2 with 2 entered — the matching case, which must produce nothing |
+/// | Science 9A | declares nothing — the *has not said* case, which is not a shortfall of zero |
+///
+/// The two teachers share a group, so `student-clash` keeps the arrangement honest and a
+/// crowded walk over this fixture produces real violations of several rules at once.
+fn workload_and_targets(seed: u64) -> SchedulingFixture {
+    let mut builder = SchoolBuilder::new(
+        seed,
+        school_name(seed, 0),
+        "Standard week",
+        CycleKind::Weekly,
+    );
+    builder.term("Autumn");
+    let campus = builder.add_campus("Main Campus");
+    builder.add_cycle_days(WEEKDAYS, 5);
+    let schedule = builder.add_bell_schedule("Standard Day", Some(campus), &two_run_day());
+    builder.materialise(schedule);
+
+    let general = builder.add_room_type("General Classroom");
+    builder.add_room(
+        RoomFactSpec::new("Room 1", 30)
+            .on_campus(campus)
+            .of_type(general),
+    );
+    builder.add_room(
+        RoomFactSpec::new("Room 2", 30)
+            .on_campus(campus)
+            .of_type(general),
+    );
+
+    // Ceilings a school has entered. Two a day and five a cycle against six periods of
+    // demand, so the cycle ceiling cannot be met by any arrangement and the daily one can.
+    let capped = builder.add_teacher(
+        TeacherFactSpec::new(&teacher_name(0))
+            .with_max_periods_per_day(Some(2))
+            .with_max_periods_per_cycle(Some(5)),
+    );
+    // The ordinary state: no ceiling entered, which is not a ceiling of zero.
+    let uncapped = builder.add_teacher(TeacherFactSpec::new(&teacher_name(1)));
+
+    let group = builder.add_group(GroupSpec::new("9A", GroupKind::Class).sized(26));
+    builder.declare_overlap(group, group, Overlap::Overlaps);
+
+    // Declares more than it has entered: a structural shortfall of one period.
+    let maths = builder.add_section(
+        SectionSpec::new("Mathematics 9A")
+            .taught_by(capped)
+            .taught_to(group)
+            .declares_periods(5)
+            .attendance(ExpectedAttendance::Known { people: 26 }),
+    );
+    builder.add_activities(maths, &[2, 1, 1]);
+
+    // Declares exactly what it has entered.
+    let english = builder.add_section(
+        SectionSpec::new("English 9A")
+            .taught_by(capped)
+            .taught_to(group)
+            .declares_periods(2)
+            .attendance(ExpectedAttendance::Known { people: 26 }),
+    );
+    builder.add_activities(english, &[1, 1]);
+
+    // Declares nothing, which is a different state from declaring zero.
+    let science = builder.add_section(
+        SectionSpec::new("Science 9A")
+            .taught_by(uncapped)
+            .taught_to(group)
+            .attendance(ExpectedAttendance::Known { people: 26 }),
+    );
+    builder.add_activities(science, &[1, 1, 1, 1]);
+
+    one_problem(
+        FixtureKind::WorkloadAndTargets,
+        seed,
+        builder.finish(),
+        Expectations {
+            notes: vec![
+                "Carries the three inputs M14 Stage 2 reads: two stored teacher ceilings, a \
+                 teacher with none, a course declaring more periods than it has entered, one \
+                 declaring exactly what it has, and one declaring nothing. None of the three \
+                 rules that read them is on by default, so this fixture's findings are empty \
+                 until a configuration turns them on — which is the point of it."
+                    .to_owned(),
+            ],
+            ..Expectations::default()
+        },
+    )
 }
 
 // =======================================================================================

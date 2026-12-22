@@ -66,6 +66,9 @@ mod tests_repair;
 #[cfg(test)]
 mod repair_budget;
 
+#[cfg(test)]
+mod stage2_budget;
+
 use evara_constraints::{EvaluationReport, evaluate};
 use evara_core::scheduling::{
     Assignment, CompiledConstraint, ConstraintLevel, ConstraintType, DiagnosticReport,
@@ -247,6 +250,23 @@ pub fn generate_with(
 ) -> SolveOutcome {
     let unverified = disclose(request);
 
+    // **R13's gate, and it runs before anything is scored — including before the
+    // input-rejected path.** A problem and configuration whose aggregate penalty cannot be
+    // carried exactly is refused here rather than scored into a saturated figure — which
+    // would not merely lose magnitude but break the incremental scorer's exact-restoration
+    // contract, since a clamped subtraction does not invert.
+    // `evara_constraints::check_arithmetic` carries the reasoning and the actionable
+    // message; this call site only has to not proceed.
+    //
+    // **The order of these two refusals is load-bearing.** `refused` evaluates the empty
+    // arrangement to report the baseline score, and on an unbounded configuration that
+    // evaluation is itself the thing being prevented — `activity-scheduled` fires once per
+    // unplaced occurrence, so the empty arrangement is the *densest* case for it. Gating
+    // second meant a problem that was both input-rejected and unbounded scored anyway.
+    if evara_constraints::check_arithmetic(request.problem, request.constraints).is_err() {
+        return refused_for_arithmetic(request, unverified);
+    }
+
     if !request.may_solve {
         return refused(request, unverified);
     }
@@ -291,6 +311,44 @@ pub fn generate_with(
 ///
 /// Carries the empty arrangement and every occurrence as unplaced, so a screen rendering a
 /// result has the same shape to render whatever happened — and the findings say why.
+/// A run refused because its score could not be carried exactly.
+///
+/// Deliberately **does not evaluate anything**, which is the whole point: the reason for
+/// refusing is that scoring this problem is unsafe, so producing a score to put in the
+/// outcome would be doing the thing being prevented. `score` is therefore
+/// [`Score::PERFECT`] and is **not a claim about any timetable** — `status` is `Failed` and
+/// every occurrence is reported as `InputRejected`, which is what a reader should act on.
+///
+/// The actionable sentence — which rule, how large, and what to lower — belongs to
+/// `ConstraintError::ArithmeticRangeExceeded` and is surfaced by the caller that compiled the
+/// configuration, for the same reason the two refusal authorities are kept apart everywhere
+/// else: the engine says *no*, and the layer that holds the user's configuration says *why*.
+fn refused_for_arithmetic(
+    request: &GenerateRequest<'_>,
+    unverified: UnverifiedCounts,
+) -> SolveOutcome {
+    let empty = Assignment::empty(request.problem.activities.len());
+    let unplaced: Vec<_> = request
+        .problem
+        .activity_indices()
+        .map(|at| (at, evara_core::scheduling::UnplacedCause::InputRejected))
+        .collect();
+
+    SolveOutcome {
+        problem: request.identity.clone(),
+        seed: request.config.seed,
+        status: SolveStatus::Failed,
+        termination: Termination::InputRejected,
+        assignment: empty,
+        unscheduled: explain::unplaced_report(request.problem, &unplaced, &request.preflight),
+        score: evara_core::scheduling::Score::PERFECT,
+        hard_violations: Vec::new(),
+        unverified,
+        preflight: request.preflight.clone(),
+        statistics: SolveStatistics::default(),
+    }
+}
+
 fn refused(request: &GenerateRequest<'_>, unverified: UnverifiedCounts) -> SolveOutcome {
     let empty = Assignment::empty(request.problem.activities.len());
     let report = evaluate(request.problem, &empty, request.constraints);

@@ -1087,3 +1087,132 @@ fn a_crowded_assignment_round_trips_through_the_result() {
     let back: Assignment = serde_json::from_str(&json).expect("and parses back");
     assert_eq!(back, outcome.assignment);
 }
+
+// =======================================================================================
+// R13 — every entry point into this crate refuses an unbounded configuration first
+// =======================================================================================
+
+/// A problem with `n` occurrences, so the aggregate bound can be breached without a weight
+/// that `MAX_WEIGHT` would refuse.
+///
+/// Only the counts are read by `max_contribution`, so growing the activity list is a faithful
+/// input and costs nothing to place.
+fn grown(problem: &Problem, n: usize) -> Problem {
+    let mut grown = problem.clone();
+    let one = grown
+        .activities
+        .first()
+        .cloned()
+        .expect("a problem with activities");
+    grown.activities = std::iter::repeat_n(one, n).collect();
+    grown
+}
+
+/// `teacher-clash` at the largest weight a row may carry.
+fn at_max_weight() -> Vec<CompiledConstraint> {
+    vec![CompiledConstraint {
+        weight: CompiledConstraint::MAX_WEIGHT,
+        ..CompiledConstraint::mandatory(evara_core::scheduling::ConstraintType::TeacherClash)
+    }]
+}
+
+#[test]
+fn an_unbounded_configuration_is_refused_before_the_input_rejected_path_scores() {
+    // **The ordering, asserted.** `refused` — the `may_solve == false` path — calls
+    // `evaluate` on the empty arrangement to report a baseline score. The gate used to run
+    // *after* it, so a problem that was both input-rejected and arithmetically unbounded was
+    // scored anyway, which is the one thing the gate exists to prevent.
+    let problem = grown(&one_of_everything(&[1, 1]), 200_000);
+    let rules = at_max_weight();
+    let mut asked = request(&problem, &rules);
+    asked.may_solve = false;
+
+    let outcome = generate(&asked);
+
+    assert_eq!(outcome.status, SolveStatus::Failed);
+    assert_eq!(outcome.termination, Termination::InputRejected);
+    assert_eq!(
+        outcome.score,
+        evara_core::scheduling::Score::PERFECT,
+        "the refusal must report no score: producing one is what is being prevented"
+    );
+    assert!(
+        outcome.hard_violations.is_empty(),
+        "and no violations, because nothing was evaluated"
+    );
+    assert_eq!(outcome.statistics.candidate_evaluations, 0);
+}
+
+#[test]
+fn a_repair_refuses_an_unbounded_configuration_before_it_scores_the_baseline() {
+    // `repair_with` does not go through `generate_with`, so it had no gate at all: the first
+    // thing it did was `evaluate` the baseline against whatever was configured.
+    let small = one_of_everything(&[1, 1]);
+    let problem = grown(&small, 200_000);
+    let rules = at_max_weight();
+    let baseline = Assignment::empty(problem.activities.len());
+    let movable = evara_core::scheduling::MovableSet::everything(problem.activities.len())
+        .expect("a non-empty problem");
+
+    let outcome = crate::repair(&crate::RepairRequest {
+        problem: &problem,
+        identity: ProblemIdentity {
+            school: problem.context.school.id,
+            cycle: problem.context.cycle.id,
+            term: None,
+        },
+        constraints: &rules,
+        preflight: DiagnosticReport::empty(),
+        may_solve: true,
+        unenforced_restrictions: 0,
+        config: SolveConfig::seeded(2026),
+        baseline: &baseline,
+        movable: &movable,
+    });
+
+    assert_eq!(outcome.outcome.status, SolveStatus::Failed);
+    assert_eq!(outcome.outcome.termination, Termination::InputRejected);
+    assert!(
+        !outcome.applyable,
+        "a refused repair must never be applyable -- applying one writes a new version"
+    );
+    assert!(
+        outcome.violations.is_empty() && outcome.baseline_violations.is_empty(),
+        "nothing was scored, so there is nothing to report"
+    );
+    assert_eq!(
+        outcome.outcome.statistics.candidate_evaluations, 0,
+        "and no candidate was evaluated"
+    );
+}
+
+#[test]
+fn a_bounded_repair_is_unaffected_by_the_gate() {
+    // The gate must refuse the unbounded case and nothing else. Same problem, ordinary rules.
+    let problem = one_of_everything(&[1, 1]);
+    let baseline = Assignment::empty(problem.activities.len());
+    let movable = evara_core::scheduling::MovableSet::everything(problem.activities.len())
+        .expect("a non-empty problem");
+
+    let outcome = crate::repair(&crate::RepairRequest {
+        problem: &problem,
+        identity: ProblemIdentity {
+            school: problem.context.school.id,
+            cycle: problem.context.cycle.id,
+            term: None,
+        },
+        constraints: &rules(),
+        preflight: DiagnosticReport::empty(),
+        may_solve: true,
+        unenforced_restrictions: 0,
+        config: SolveConfig::seeded(2026),
+        baseline: &baseline,
+        movable: &movable,
+    });
+
+    assert_ne!(
+        outcome.outcome.termination,
+        Termination::InputRejected,
+        "an ordinary configuration must pass the gate untouched"
+    );
+}

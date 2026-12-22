@@ -128,7 +128,8 @@ fn generate_fixture(
         format!("no fixture is called {name:?}. Run `evara generate --list` to see them.")
     })?;
 
-    let rules = Registry::mandatory();
+    // What an unconfigured project evaluates -- see `evara_constraints::Registry::defaults`.
+    let rules = Registry::defaults();
     let mut worst = Outcome::Complete;
     for (n, problem) in found.problems.iter().enumerate() {
         let preflight = evara_core::scheduling::validate(problem);

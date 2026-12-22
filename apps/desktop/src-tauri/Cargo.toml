@@ -80,6 +80,10 @@ tempfile = { workspace = true }
 # `fixtures` is off by default, so nothing shipped carries it -- the same arrangement
 # `evara-project` has for its own round-trip tests.
 evara-db = { workspace = true, features = ["fixtures"] }
+# R13's gate is a function of the problem's dimensions, so the test that it refuses needs a
+# problem with dimensions -- the synthetic catalogue, grown. Dev-only and off in the shipped
+# build, exactly as the `evara-db` line above.
+evara-core = { workspace = true, features = ["fixtures"] }
 tempfile = { workspace = true }
 # T-41 reads back the workbook the CLI binary wrote and the one this crate's command wrote,
 # and compares them cell by cell: an `.xlsx` is a ZIP, so the one metadata value the two

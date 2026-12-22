@@ -488,6 +488,8 @@ fn constraint_configuration() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf
         cmd::ConstraintTypeView,
         cmd::ConstraintOverview,
         cmd::ConstraintRuleView,
+        cmd::ConstraintRuleStatus,
+        cmd::UnenforcedInputView,
         cmd::ConstraintConfiguredView,
         cmd::ConstraintInstanceState,
         cmd::EffectiveConstraintView,

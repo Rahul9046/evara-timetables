@@ -177,6 +177,9 @@ function rule(overrides: Partial<ConstraintRuleView> = {}): ConstraintRuleView {
   return {
     meta: m,
     instances: [],
+    // A mandatory rule with no row, which is what nine of the twelve are in an
+    // unconfigured school. A test wanting an optional one overrides both.
+    status: "shippedDefault",
     effective: {
       key: m.key,
       level: m.defaultLevel,
@@ -222,6 +225,7 @@ function overview(overrides: Partial<ConstraintOverview> = {}): ConstraintOvervi
     rules: threeRules(),
     unsupported: [],
     refusal: null,
+    unenforced: [],
     ...overrides,
   };
 }
@@ -295,6 +299,7 @@ describe("the constraint listing", () => {
     rules[0] = {
       ...configuredRule,
       instances: [configured(instance({ weight: 9 }))],
+      status: "configured",
       effective: { key: "teacher-clash", level: "HARD", weight: 9, instanceId: "ci-1", termId: null },
     };
     constraintOverview.mockResolvedValue(overview({ rules }));
@@ -314,6 +319,9 @@ describe("the constraint listing", () => {
     rules[0] = {
       ...held,
       instances: [configured(instance({ termId: "term-2", weight: 20 }), "otherTerm")],
+      // The row applies elsewhere, so the registry default is what runs — which is what
+      // `status_of` answers in Rust and the screen no longer works out for itself.
+      status: "shippedDefault",
     };
     constraintOverview.mockResolvedValue(overview({ rules }));
 
@@ -321,7 +329,117 @@ describe("the constraint listing", () => {
     const row = (await screen.findByText("Teacher double-booking")).closest("li");
     const cell = within(row as HTMLElement);
     expect(cell.getByText("Another term")).toBeTruthy();
-    expect(cell.getByText("Configured, not in force")).toBeTruthy();
+    expect(cell.getByText("Evara default")).toBeTruthy();
+  });
+});
+
+describe("an optional rule, which ships off", () => {
+  /** A rule that is optional and running at nothing: M14's three, unconfigured. */
+  function optional(overrides: Partial<ConstraintRuleView> = {}): ConstraintRuleView {
+    return rule({
+      meta: meta({
+        key: "teacher-max-per-day",
+        name: "Teaching periods a day",
+        description: "A teacher is not given more teaching periods in a day than their limit.",
+        family: "teacher-workload-and-comfort",
+        familyLabel: "Teacher workload and comfort",
+        mandatory: false,
+        canDisable: true,
+        defaultLevel: "HARD",
+        permittedLevels: ["HARD", "MEDIUM", "SOFT"],
+        levelNote: null,
+        enabledNote: null,
+      }),
+      status: "inactiveDefault",
+      effective: null,
+      ...overrides,
+    });
+  }
+
+  it("is shown as not running rather than as a defect", async () => {
+    constraintOverview.mockResolvedValue(overview({ rules: [optional()] }));
+
+    render(<ConstraintArea schoolId="school-1" />);
+    const row = (await screen.findByText("Teaching periods a day")).closest("li");
+    const cell = within(row as HTMLElement);
+
+    expect(cell.getByText("Available, not switched on")).toBeTruthy();
+    expect(cell.getByText("Not running")).toBeTruthy();
+    expect(cell.getByText(/Evara ships this rule off/)).toBeTruthy();
+    // Never "Always evaluated", which is the badge nine of the twelve carry.
+    expect(cell.queryByText("Always evaluated")).toBeNull();
+  });
+
+  it("offers to switch it on rather than to configure it", async () => {
+    constraintOverview.mockResolvedValue(overview({ rules: [optional()] }));
+
+    render(<ConstraintArea schoolId="school-1" />);
+    const row = (await screen.findByText("Teaching periods a day")).closest("li");
+    const cell = within(row as HTMLElement);
+    expect(cell.getByRole("button", { name: /Configure Teaching periods a day/ }).textContent)
+      .toContain("Switch on");
+  });
+
+  it("separates a deliberate off from an unconfigured off", async () => {
+    constraintOverview.mockResolvedValue(
+      overview({
+        rules: [
+          optional({
+            instances: [configured(instance({ typeKey: "teacher-max-per-day", enabled: false }))],
+            status: "turnedOff",
+          }),
+        ],
+      }),
+    );
+
+    render(<ConstraintArea schoolId="school-1" />);
+    const row = (await screen.findByText("Teaching periods a day")).closest("li");
+    const cell = within(row as HTMLElement);
+    expect(cell.getByText("Switched off")).toBeTruthy();
+    expect(cell.getByText(/settings are kept/)).toBeTruthy();
+  });
+
+  it("discloses a stored limit no rule is applying", async () => {
+    // The state every existing project is in on the day M14 ships: the columns have held
+    // values since V10 and the rule that reads them is off.
+    constraintOverview.mockResolvedValue(
+      overview({
+        rules: [optional()],
+        unenforced: [
+          {
+            typeKey: "teacher-max-per-day",
+            count: 12,
+            records: "teachers",
+            holding: "a maximum number of teaching periods a day",
+          },
+        ],
+      }),
+    );
+
+    render(<ConstraintArea schoolId="school-1" />);
+    const row = (await screen.findByText("Teaching periods a day")).closest("li");
+    const cell = within(row as HTMLElement);
+    expect(cell.getByText(/12 teachers in this school have/)).toBeTruthy();
+    expect(cell.getByText(/nothing is applying them/)).toBeTruthy();
+    expect(cell.getByText(/Evara will\s+not do it for you/)).toBeTruthy();
+  });
+
+  it("says a removal stops the rule rather than restoring a default", async () => {
+    const held = configured(instance({ typeKey: "teacher-max-per-day" }));
+    constraintOverview.mockResolvedValue(
+      overview({ rules: [optional({ instances: [held], status: "configured", effective: null })] }),
+    );
+
+    const user = userEvent.setup();
+    render(<ConstraintArea schoolId="school-1" />);
+    await user.click(
+      await screen.findByRole("button", {
+        name: /Remove the configuration of Teaching periods a day/,
+      }),
+    );
+
+    expect(await screen.findByText(/This rule will stop running/)).toBeTruthy();
+    expect(screen.queryByText(/does not switch the rule off/)).toBeNull();
   });
 });
 

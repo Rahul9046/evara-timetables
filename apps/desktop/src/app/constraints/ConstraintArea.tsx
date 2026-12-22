@@ -6,13 +6,31 @@
  * The architecture has called constraints first-class data since ADR 0005 — a table, a
  * repository, a schema per type, a weight column — and until M13 nothing wrote any of it.
  * This is the surface that makes the claim true, and the thing it most has to get right is
- * the one ADR 0039 settled: **the nine rules are mandatory in the registry, not stored as
- * rows.** A rule with no row is not off. It is running at the level Evara ships, and the
- * listing says so rather than showing an empty table and leaving the user to guess.
+ * the one ADR 0039 settled: **the nine mandatory rules are mandatory in the registry, not
+ * stored as rows.** One of those with no row is not off. It is running at the level Evara
+ * ships, and the listing says so rather than showing an empty table and leaving the user to
+ * guess.
  *
- * So nothing here seeds a row, a delete is described as *returning a rule to its shipped
- * level*, and the level a mandatory rule may run at is read from the registry rather than
- * decided here.
+ * So nothing here seeds a row, and the level a mandatory rule may run at is read from the
+ * registry rather than decided here.
+ *
+ * ## Since M14 Stage 2, *"a rule with no row is not off"* is true of nine of twelve
+ *
+ * The three M14 added are **optional and ship off**, which makes two sentences this screen
+ * used to be able to say unsafe. *"Not in force"* meant *"the configuration does not
+ * compile"* and now also means *"nobody asked for this rule"*; *Remove* meant *"return it to
+ * the shipped level"* and now also means *"stop running it"*. Neither is worked out here:
+ * `ConstraintRuleView.status` is computed in Rust over five named states and the copy is
+ * chosen from it, for the same reason every other fact about a rule is projected rather than
+ * restated.
+ *
+ * ## A number entered and not enforced is disclosed
+ *
+ * `teacher.max_periods_per_day` has been storable since `V10` and read by nothing until M14.
+ * The rule that reads it ships off, so the ordinary state after upgrading is *a limit a
+ * school entered that is not being applied*. `ConstraintOverview.unenforced` counts those and
+ * the rule's row says so — a fact, next to the switch that changes it. Nothing here turns a
+ * rule on.
  *
  * ## One answer about which school, and which term
  *
@@ -34,10 +52,12 @@ import type {
   ConstraintConfiguredView,
   ConstraintInstance,
   ConstraintOverview,
+  ConstraintRuleStatus,
   ConstraintRuleView,
   ConstraintScopeEntry,
   School,
   Term,
+  UnenforcedInputView,
 } from "@evara/domain";
 
 import {
@@ -213,8 +233,10 @@ function Area(props: { school: School }) {
           <span className="eyebrow">CONSTRAINTS</span>
           <h2>What Evara checks when it builds a timetable</h2>
           <p className="muted">
-            Every rule below is evaluated whether or not it has been configured here.
-            Configuring one changes how much it matters, not whether it is checked.
+            Most of the rules below are evaluated whether or not they have been configured
+            here, and configuring one of those changes how much it matters rather than
+            whether it is checked. A few ship switched off and run only once a school asks
+            for them — each row says which it is.
           </p>
         </div>
         <TermPicker terms={terms} value={termId} onChange={setTermId} />
@@ -281,6 +303,14 @@ function Area(props: { school: School }) {
                   <RuleRow
                     key={rule.meta.key}
                     rule={rule}
+                    // The stored values this rule would read and is not. Matched by key
+                    // rather than by position: the backend emits an entry only when there
+                    // is something to disclose, so the two lists are different lengths.
+                    unenforced={
+                      overview.unenforced.find(
+                        (held) => held.typeKey === rule.meta.key,
+                      ) ?? null
+                    }
                     busy={busy}
                     onConfigure={() => setEditing({ rule, instance: null })}
                     onEdit={(instance) => setEditing({ rule, instance })}
@@ -350,6 +380,14 @@ function Area(props: { school: School }) {
             known={(overview?.rules ?? []).some(
               (rule) => rule.meta.key === pendingDelete.instance.typeKey,
             )}
+            // Whether there is a shipped rule underneath to fall back *to*. A mandatory
+            // rule always runs, so removing a row retunes it; an optional one ships off, so
+            // removing the row stops it. Read from the registry's own `mandatory`, never
+            // guessed from whether a row happens to exist.
+            mandatory={(overview?.rules ?? []).some(
+              (rule) =>
+                rule.meta.key === pendingDelete.instance.typeKey && rule.meta.mandatory,
+            )}
           />
         )}
       </ConfirmDialog>
@@ -360,23 +398,39 @@ function Area(props: { school: School }) {
 /**
  * What removing a configuration actually does.
  *
- * Said before it happens, because the obvious reading is the wrong one: removing a row looks
- * like switching a rule off and is the opposite — it returns the rule to the level Evara
- * ships. ADR 0039 is what makes that true, and a confirmation that did not say so would be
- * inviting somebody to "disable" a clash check.
+ * Said before it happens, because the obvious reading is wrong for two of the three cases
+ * and they are opposite to each other. For a **mandatory** rule, removing a row looks like
+ * switching the rule off and is the reverse — it returns the rule to the level Evara ships
+ * (ADR 0039), and a confirmation that did not say so would be inviting somebody to "disable"
+ * a clash check. For an **optional** rule, which ships off, removing the row really does stop
+ * the rule, and a confirmation reassuring the user that it does not would be the same
+ * mistake pointed the other way.
+ *
+ * `mandatory` comes from the registry's projection rather than from anything inferred here.
  */
-function DeleteExplanation(props: { held: ConstraintConfiguredView; known: boolean }) {
+function DeleteExplanation(props: {
+  held: ConstraintConfiguredView;
+  known: boolean;
+  mandatory: boolean;
+}) {
   const key = props.held.instance.typeKey;
   return (
     <>
       <p>
         The configuration for <strong>{key}</strong> will be removed from this campus file.
       </p>
-      {props.known ? (
+      {props.known && props.mandatory ? (
         <p>
           <strong>This does not switch the rule off.</strong> Evara evaluates it whatever this
           table holds; removing the configuration returns it to the severity and weight Evara
           ships with.
+        </p>
+      ) : props.known ? (
+        <p>
+          <strong>This rule will stop running.</strong> Evara ships it switched off, so there
+          is no default underneath for it to fall back to — removing the configuration is how
+          it is turned off. Any value the rule reads stays exactly where it is, and switching
+          the rule on again later is all it takes to apply it.
         </p>
       ) : (
         <p>
@@ -390,16 +444,57 @@ function DeleteExplanation(props: { held: ConstraintConfiguredView; known: boole
   );
 }
 
+/**
+ * What one rule's state is called, and what it means.
+ *
+ * One table for the five states `ConstraintRuleStatus` names, so the label and the sentence
+ * under it cannot drift apart. The distinction that matters most is the last two against the
+ * first three: *not running* is an ordinary state for an optional rule and a defect for a
+ * configuration that will not compile, and before M14 the screen had one blank for both.
+ */
+const STATUS: Record<
+  ConstraintRuleStatus,
+  { readonly label: string; readonly running: boolean; readonly note: string | null }
+> = {
+  shippedDefault: {
+    label: "Evara default",
+    running: true,
+    note: null,
+  },
+  configured: {
+    label: "Configured",
+    running: true,
+    note: null,
+  },
+  inactiveDefault: {
+    label: "Available, not switched on",
+    running: false,
+    note: "Evara ships this rule off. Nothing evaluates it until this school configures it, so no timetable is being shaped by it today.",
+  },
+  turnedOff: {
+    label: "Switched off",
+    running: false,
+    note: "A stored configuration for this rule says off. The settings are kept — switching it back on restores them.",
+  },
+  notCompiled: {
+    label: "Nothing is in force",
+    running: false,
+    note: "This school's configuration cannot be compiled, so no rule is running at all — not only this one. The banner above says which row.",
+  },
+};
+
 /** One rule, with what the registry says and what the school has made of it. */
 function RuleRow(props: {
   rule: ConstraintRuleView;
+  unenforced: UnenforcedInputView | null;
   busy: boolean;
   onConfigure: () => void;
   onEdit: (instance: ConstraintInstance) => void;
   onRemove: (held: ConstraintConfiguredView) => void;
 }) {
-  const { rule, busy, onConfigure, onEdit, onRemove } = props;
-  const { meta, effective, instances } = rule;
+  const { rule, unenforced, busy, onConfigure, onEdit, onRemove } = props;
+  const { meta, effective, instances, status } = rule;
+  const state = STATUS[status];
 
   return (
     <li className="constraintRow">
@@ -411,11 +506,16 @@ function RuleRow(props: {
               Always evaluated
             </span>
           )}
+          {!meta.mandatory && !state.running && (
+            <span className="constraintBadge constraintBadge--off">Not running</span>
+          )}
         </h4>
         <p className="muted">{meta.description}</p>
         <dl className="constraintFacts">
           <div>
             <dt>Severity</dt>
+            {/* Never the shipped level for a rule that is not running: a severity shown
+                beside an inactive rule reads as the severity it is being enforced at. */}
             <dd>{effective === null ? "Not in force" : effective.level}</dd>
           </div>
           <div>
@@ -424,15 +524,22 @@ function RuleRow(props: {
           </div>
           <div>
             <dt>Configuration</dt>
-            <dd>
-              {instances.length === 0
-                ? "Evara default"
-                : effective?.instanceId
-                  ? "Configured"
-                  : "Configured, not in force"}
-            </dd>
+            <dd>{state.label}</dd>
           </div>
         </dl>
+        {state.note !== null && <p className="constraintStatusNote">{state.note}</p>}
+        {unenforced !== null && (
+          <p className="constraintStatusNote constraintStatusNote--attention">
+            <strong>
+              {unenforced.count} {unenforced.records} in this school{" "}
+              {unenforced.count === 1 ? "has" : "have"} {unenforced.holding}
+            </strong>
+            , and nothing is applying {unenforced.count === 1 ? "it" : "them"} while this rule
+            is not running. Switching the rule on here is what makes{" "}
+            {unenforced.count === 1 ? "that value" : "those values"} take effect; Evara will
+            not do it for you.
+          </p>
+        )}
         {instances.length > 0 && (
           <ul className="constraintInstances">
             {instances.map((held) => (
@@ -475,7 +582,14 @@ function RuleRow(props: {
           onClick={onConfigure}
           aria-label={`Configure ${meta.name}`}
         >
-          {instances.length === 0 ? "Configure…" : "Add another…"}
+          {instances.length > 0
+            ? "Add another…"
+            : meta.mandatory
+              ? "Configure…"
+              : // An optional rule with no row is not being tuned by configuring it; it is
+                // being switched on. The verb has to say which, or the one button on the
+                // row understates what pressing it does.
+                "Switch on…"}
         </button>
       </div>
     </li>

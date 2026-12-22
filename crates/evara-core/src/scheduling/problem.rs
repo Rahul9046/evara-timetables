@@ -258,6 +258,26 @@ pub struct TeacherFact {
     /// Empty for the ordinary case. Non-empty is the exact condition of ADR 0032 rule 3's
     /// first bullet, and of its acceptance tests 6 and 7.
     pub also_at: Vec<OtherSchool>,
+    /// The most teaching periods they may be given on one cycle day, as stored.
+    ///
+    /// `teacher.max_periods_per_day` (`V10:69`), carried verbatim. **Three states, and they
+    /// are three answers:** `None` is no ceiling, `Some(0)` is *no teaching at all* — which
+    /// the column's `CHECK` permits and an administrator is the case for — and `Some(n)` is a
+    /// ceiling of `n`. Collapsing `None` into `Some(0)` would make every teacher in a school
+    /// that never filled the field unschedulable.
+    ///
+    /// Read by `teacher-max-per-day` and by nothing else, which is ADR 0037 §2's test for
+    /// whether a **scheduling** input may widen this record. It is **project-level**, like the
+    /// identity it sits on: a ceiling is a fact about a person's contract rather than about
+    /// one school's timetable, and a solve scoped to one school counts only that school's
+    /// placements against it (ADR 0032 rule 3).
+    pub max_periods_per_day: Option<i64>,
+    /// The most teaching periods they may be given across the whole cycle, as stored.
+    ///
+    /// `teacher.max_periods_per_cycle` (`V10:70`), read exactly as
+    /// [`TeacherFact::max_periods_per_day`] is. The **cycle**, never a calendar week: a cycle
+    /// carries no dates (ADR 0032 §5) and a six-day rotation is not a week.
+    pub max_periods_per_cycle: Option<i64>,
 }
 
 /// A student group of the school being solved.

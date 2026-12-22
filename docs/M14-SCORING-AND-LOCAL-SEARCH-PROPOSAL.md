@@ -18,6 +18,27 @@ against.
 | Decisions | **D39 resolved** · **D40 partially resolved, one half escalated as D50** · D51 and D52 raised |
 | New record | [adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md) |
 
+> ## Stage 2, as built — 2026-12-21
+>
+> **This document is Stage 1's and is not rewritten.** What follows records which of its
+> recommendations were taken, which were corrected by building them, and where the shipped
+> semantics now live; §16 at the end carries the detail. The completion report is
+> [prompt-runs/M14-STAGE2-COMPLETION-REPORT.md](prompt-runs/M14-STAGE2-COMPLETION-REPORT.md).
+>
+> | | |
+> | --- | --- |
+> | Base | `c898d80` — PR #63, Stage 1 |
+> | Branch | `feat/m14-stage2-dependency-aware-scoring` |
+> | Decisions | **D50 resolved** (§4.2 approved as recommended) · **R13 closed**, brought forward from Stage 6 · **D40's mechanism closed**, the decision itself still partly open · D51, D52 untouched |
+> | New record | [adr/0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md) |
+> | Registry | nine types → **twelve**: nine mandatory, three optional and all three **off** |
+>
+> **Where to read the shipped semantics**, which are these and are no longer only a plan:
+> [CONSTRAINTS.md](CONSTRAINTS.md) §3.1 (what a ceiling counts), §3.2 (what the course target
+> charges) and §5.5 (what the screen does with an optional rule);
+> [CONSTRAINT-ENGINE.md](CONSTRAINT-ENGINE.md) §2 (the twelve), §4 (`mandatory()` against
+> `defaults()`) and §4c (the cell mechanism); [SOLVER.md](SOLVER.md) §3 and §4.
+
 ---
 
 ## 1. The existing scoring architecture
@@ -1051,11 +1072,14 @@ that *can* gate are the counters above.
 | | Scope | Blocked on |
 | --- | --- | --- |
 | **1** ✅ | this document, the gate, D39, D40's analysis, the `app_info` correction | — |
-| **2** | `periods-per-cycle`; `teacher-max-per-day`, `teacher-max-per-cycle`; `TeacherFact`'s two fields; §11.2's optional-rule plumbing; two new `ConstraintFamily` variants | **D50** or §4.3's fallback |
+| **2** ✅ | `periods-per-cycle`; `teacher-max-per-day`, `teacher-max-per-cycle`; `TeacherFact`'s two fields; §11.2's optional-rule plumbing; two new `ConstraintFamily` variants; **and R13**, brought forward | — (**D50 resolved**) |
 | **3** | `preferred-time`; the availability fixture | **D52** |
-| **4** | `LocalSearch`, LAHC, the move set, `SolveLimits` and `SolveStatistics` counters, Phase C, the monotonicity test | Stage 2 or 3 |
-| **5** | `spread-across-days`, `max-per-day`, `teacher-max-consecutive`, `teacher-min-gaps`, `group-min-gaps`, `teacher-room-stability`, `subject-time-window`, `teacher-free-day`, `free-block`. One per commit, one fixture each | **D50**, **D51**; `SectionFact::subject` lands with the first of them |
-| **6** | `evara bench`, committed per-fixture baselines (closing **R2**), the score breakdown by family in the Generate screen and the findings panel, the probe-cost measurement §4.2 promises | Stages 2–5 |
+| **4** | `LocalSearch`, LAHC, the move set, `SolveLimits` and `SolveStatistics` counters, Phase C, the monotonicity test | — (next) |
+| **5** | `spread-across-days`, `max-per-day`, `teacher-max-consecutive`, `teacher-min-gaps`, `group-min-gaps`, `teacher-room-stability`, `subject-time-window`, `teacher-free-day`, `free-block`. One per commit, one fixture each | **D51** for `spread-across-days` alone; `SectionFact::subject` lands with the first of them |
+| **6** | `evara bench`, committed per-fixture baselines (closing **R2**), the score breakdown by family in the Generate screen and the findings panel | Stages 3–5 |
+
+The probe-cost measurement §4.2 promised is **done** and is in `stage2_budget.rs` rather than
+in `evara bench`, which is still Stage 6's. §16 carries the figures.
 
 **M14 is complete when Stages 2 to 6 are, and not before** — D39.
 
@@ -1117,3 +1141,150 @@ Carried from the gap analysis §8.2 unchanged, plus what Stage 1 adds:
 - the local search's returned best is **never worse** than the construction it started from;
 - the differential gate green, property 4's exemption list still empty, and — if D50 is approved
   — its two cell properties asserted beside the five.
+
+---
+
+## 16. Stage 2 as built — what was taken, what was corrected, what was measured
+
+Appended 2026-12-21. Stage 1's text above is left as written; this section is the record of
+building it.
+
+### 16.1 D50: §4.2's recommendation, taken as recommended
+
+[adr/0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md). `ConstraintEvaluator` gained
+`dependency`, `footprint` and `evaluate_cell`; `evara_core::scheduling::cell` carries
+`CellKind`, `CellKey` and `Dependency`. The delta is §4.2's, unchanged. The fallback in §4.3 —
+recomputing the reference score whenever a non-local rule is configured — was not needed and
+is not implemented.
+
+**Four things §4.2 did not say, found by building it:**
+
+1. **`CellKey` needs five parts, not three.** §4.2 sketched
+   `{ kind, entity, day: Option<CycleDayIx> }`. That collides two ways: two *rules* over one
+   shape — a ceiling and a future gap rule, both `TeacherDay` — would share cells, and two
+   *configured instances* of one rule carry different weights and so score the same cell
+   differently. `constraint_type` and `constraint_id: Option<Uuid>` are both in the key.
+2. **A third shape was needed, and `Local` was not it.** `periods-per-cycle` has cells and no
+   occurrence is in any of them. `Dependency::nothing()` — `Cells(vec![])` — says exactly
+   that, and it is **not** `Dependency::Local`: the first makes the delta derive to zero, the
+   second would route the rule through `evaluate_involving`. `nothing_is_not_local` asserts
+   they differ.
+3. **Property A must not deduplicate, where property 1 must.** A violation legitimately
+   appears under each occurrence it names, so property 1 deduplicates before comparing. A
+   violation belongs to exactly **one** cell, so property A compares multisets — deduplicating
+   there would hide a double count, which is half of what the property exists to find.
+   `property_a_counts_repeats_rather_than_merging_them` is the control for it.
+4. **A footprint cannot be inferred from what a cell produces.** A cell whose load is *under*
+   its limit produces no violation and is still a cell a move can change — from zero to
+   non-zero. Recorded in ADR 0071's alternatives as the fifth.
+
+### 16.2 §11.2's two defects, both fixed before the first optional type was registered
+
+`Registry::mandatory()` is now the nine that are always evaluated and `Registry::defaults()`
+is what an unconfigured project runs. A row with `enabled = 0` for an optional type is
+**omitted from the compiled set** — §11.2's preferred option, *"so a rule that is off is a
+rule the evaluation loop never reaches"* — rather than carried as a flag on
+`CompiledConstraint`, which therefore gained no field. §11.3's other items: two
+`ConstraintFamily` variants added, `reads_options` gained the two ceilings,
+`ConstraintOptions` took **one more field** (`max_periods`) rather than becoming an enum,
+because two parameterised types of twelve is not yet the unwieldy case its own doc describes.
+
+**One thing §11.3 asked for that was answered differently.** It suggested the overview needed
+*"a fourth state, Available and not configured, or the three need rewording"*. It needs
+**five**: *Switched off* — optional, configured, and the configuration says off — is a
+different state from *Available, not switched on*, because *Remove* discards a deliberate
+choice in one and discards nothing in the other.
+
+**And one thing it did not ask for.** A school can hold a teacher ceiling in `teacher` and no
+row to enforce it, which is the **ordinary** state after upgrading rather than an edge case:
+the columns have existed since `V10` and nothing read them. `ConstraintOverview.unenforced`
+counts the records holding such a value for each inactive optional rule and the screen
+discloses it with the figure. Nothing is enabled automatically.
+
+### 16.3 §8's semantics, shipped unchanged
+
+§8.2's twelve answers and §8.3's decomposition are implemented as written and are now
+documented as shipped semantics in [CONSTRAINTS.md](CONSTRAINTS.md) §3.1 and §3.2. §8.6's
+argument held: a HARD ceiling refuses the first placement that would breach it and
+`UnplacedCause::BlockedByPlacements` is the cause, with no new termination and no new cause —
+and never an *impossibility*, because capacity freed by moving another lesson is a property of
+the arrangement rather than of the problem.
+
+**The one behaviour §8 left for Stage 2 to find out and record:** a HARD `periods-per-cycle`.
+Its violation names no occurrence, so it never appears in a candidate's blocking list;
+construction places everything normally and the run then reports `SolveStatus::Infeasible`
+with the structural violation as the reason. No misleading rejection and no endless search.
+
+### 16.4 R13, brought forward from Stage 6
+
+A bound (`MAX_WEIGHT` = 10⁶, refused and never clamped), a proof that the aggregate fits
+(more than 42 000 occurrences to overflow a level), and checked arithmetic beneath both.
+Stage 1's objection to a saturating `Score::plus` — *"it would silently compress two very
+different timetables into the same figure"* — is right about saturation as **the mechanism**
+and does not apply to saturation **beneath a proven bound**, where it is unreachable for any
+accepted configuration and degrades towards *worse*. `OPEN-DECISIONS.md` R13 and
+[CONSTRAINT-ENGINE.md](CONSTRAINT-ENGINE.md) §6 carry it.
+
+### 16.5 Measured, against §12's baselines
+
+`cargo test -p evara-solver --release --lib stage2_budget -- --ignored --nocapture`, Windows 11,
+seed 42, release. `cells` is every cell the configuration declares; `widest` is the largest
+**union** footprint over one occurrence, which is what a probe recomputes on one side of a
+move; `ref µs` is one full reference sweep and `probe µs` is the mean over one probe per placed
+occurrence.
+
+| Fixture | Configuration | Placed | Score | Cand ev | Cells | Widest | Ref µs | Probe µs |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `tiny` | 1 nine mandatory only | 10/10 | `0,0,0` | 19 | 0 | 0 | 9 | 3.40 |
+| `tiny` | 2 defaults, optional inactive | 10/10 | `0,0,0` | 19 | 0 | 0 | 8 | 3.00 |
+| `tiny` | 3 + `teacher-max-per-day` | 10/10 | `0,0,0` | 19 | 20 | 1 | 9 | 3.10 |
+| `tiny` | 4 + `teacher-max-per-cycle` | 10/10 | `0,0,0` | 19 | 4 | 1 | 6 | 2.70 |
+| `tiny` | 5 + both ceilings | 10/10 | `0,0,0` | 19 | 24 | 2 | 7 | 3.60 |
+| `tiny` | 6 + all three | 10/10 | `0,0,0` | 19 | 28 | 2 | 7 | 2.90 |
+| `medium` | 1 nine mandatory only | 500/500 | `0,0,0` | 14 622 | 0 | 0 | 490 | 4.55 |
+| `medium` | 2 defaults, optional inactive | 500/500 | `0,0,0` | 14 622 | 0 | 0 | 481 | 4.65 |
+| `medium` | 3 + `teacher-max-per-day` | 500/500 | `0,0,0` | 14 622 | 400 | 1 | 493 | 4.87 |
+| `medium` | 4 + `teacher-max-per-cycle` | 500/500 | `0,0,0` | 14 622 | 80 | 1 | 491 | 4.89 |
+| `medium` | 5 + both ceilings | 500/500 | `0,0,0` | 14 622 | 480 | 2 | 494 | 5.38 |
+| `medium` | 6 + all three | 500/500 | `0,0,0` | 14 622 | 605 | 2 | 530 | 5.41 |
+| `two-campuses-different-bells` | 1 | 10/10 | `0,0,0` | 16 | 0 | 0 | 6 | 2.30 |
+| `two-campuses-different-bells` | 2 | 10/10 | `0,0,0` | 16 | 0 | 0 | 6 | 2.30 |
+| `two-campuses-different-bells` | 5 both ceilings | 10/10 | `0,0,0` | 16 | 18 | 2 | 6 | 2.70 |
+| `two-campuses-different-bells` | 6 all three | 10/10 | `0,0,0` | 16 | 22 | 2 | 6 | 2.80 |
+| `custom-rotating-cycle` | 1 | 6/6 | `0,0,0` | 6 | 0 | 0 | 4 | 2.50 |
+| `custom-rotating-cycle` | 2 | 6/6 | `0,0,0` | 6 | 0 | 0 | 4 | 2.33 |
+| `custom-rotating-cycle` | 5 both ceilings | 6/6 | `0,0,0` | 6 | 14 | 2 | 4 | 2.83 |
+| `custom-rotating-cycle` | 6 all three | 6/6 | `0,0,0` | 6 | 16 | 2 | 4 | 4.17 |
+
+**What the table says.**
+
+- **Configurations 1 and 2 produce identical outcomes on every fixture.** That is the
+  no-regression claim and it is **asserted**, not read off: the measurement compares the whole
+  `Measured` record and fails on any difference, and
+  `construction_is_unchanged_when_no_optional_rule_is_on` repeats it on every ordinary build
+  over two fixtures. Candidate evaluations, rejections, steps, placements and score are
+  identical, which is what *whole-outcome equality* means here.
+- **A probe stays two orders of magnitude cheaper than the oracle.** On `medium`, 4.65 µs
+  against a 481 µs reference sweep with no cell rule, and 5.38 µs against 494 µs with both
+  ceilings — a **16 % increase in probe cost** for two active cell rules, against a roughly
+  90× gap to the alternative. §4.2's estimate that the cell work is *"the same order as the
+  neighbourhood `probe` already walks"* is borne out.
+- **The cell counts are the arithmetic they should be**, which is worth saying because a wrong
+  one would be invisible: `medium` has 80 teachers and 5 cycle days, so 400 teacher-day cells,
+  80 teacher-cycle cells and 125 section cells — 605 with all three rules on.
+- **`widest` is 1 per active cell rule** in these fixtures because none of them co-teaches. A
+  co-taught occurrence would contribute to one cell per teacher, which is the figure §4.2
+  estimated at two to four and is the case the unit tests cover rather than the catalogue.
+- **The score column is zero everywhere and that is not a result.** No fixture breaches a
+  ceiling — they are measured for *cost*, not for *finding* — and `workload-and-targets` is
+  the fixture that does breach one. Nothing in this table says anything about timetable
+  quality, and the soft column remains zero because **no soft rule exists and nothing
+  optimises one**. That is Stages 3 and 4.
+- **Wall-clock construction figures are deliberately not tabulated per configuration.** They
+  ranged 90–102 ms for `medium` across the six, and the spread between repeated runs of the
+  *same* configuration was comparable to the spread between configurations — so quoting them
+  as a comparison would be reading noise. The counters are what compare.
+
+**These are measurements on one machine in one build, and no runtime figure here is or may
+become a correctness gate.** `CLAUDE.md` forbids a clock in a scheduling decision, and a
+timing threshold in CI would fail on a slower runner for no defect.

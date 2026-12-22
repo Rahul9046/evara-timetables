@@ -31,8 +31,8 @@
 //! and this rule says nothing about how many people fit.
 
 use evara_core::scheduling::{
-    ActivityIx, AffectedSet, CompiledConstraint, ConstraintType, EntityKind, EntityRef,
-    Explanation, Problem, RoomFact, RoomTypeIx, SectionFact, Violation, ViolationSink,
+    ActivityIx, AffectedSet, CellKey, CompiledConstraint, ConstraintType, Dependency, EntityKind,
+    EntityRef, Explanation, Problem, RoomFact, RoomTypeIx, SectionFact, Violation, ViolationSink,
 };
 
 use crate::occupancy::{Occupancy, Placed};
@@ -90,6 +90,46 @@ impl ConstraintEvaluator for RoomTypeRequired {
         // Entirely local: whether *this* occurrence's room suits *this* section depends on
         // nothing else in the timetable. Moving one lesson cannot make another's room wrong.
         AffectedSet::of(vec![changed])
+    }
+
+    /// One violation per placed occurrence, so at most one per occurrence.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::bounds::per_violation(problem.activities.len(), constraint)
+    }
+
+    /// A room requirement is determined by the one occurrence it names.
+    ///
+    /// ADR 0070's locality, stated rather than assumed: this rule is scored through the
+    /// occurrences its violations name, and ADR 0071's cell machinery never touches it.
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Local, so one occurrence's footprint is the occurrence itself.
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    /// Unreachable for a local rule: the scorer reads [`Self::dependency`] first.
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
     }
 
     fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {

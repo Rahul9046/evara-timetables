@@ -57,12 +57,15 @@ evaluators also name.
 
 ---
 
-## 2. The nine rules
+## 2. The twelve rules — nine mandatory, three optional
+
+### The nine mandatory
 
 Eight hard, one medium. This is
 [SCHEDULING-ARCHITECTURE-DECISIONS.md](SCHEDULING-ARCHITECTURE-DECISIONS.md) §6's first
 constraint set **in full**: the eight below arrived in M5, and `activity-fixed` arrived with
-M9A's locks — see §3.
+M9A's locks — see §3. Every one is evaluated whatever the database holds (§4), and
+`Registry::mandatory()` is the set.
 
 | `type_key` | Level | What it refuses |
 | --- | --- | --- |
@@ -74,6 +77,25 @@ M9A's locks — see §3.
 | `duration-contiguous` | HARD | A multi-period occurrence not occupying one unbroken run of teaching periods on one day |
 | `no-teaching-in-period` | HARD | A lesson in a slot whose period is not for teaching |
 | `activity-scheduled` | MEDIUM | Nothing. It reports each occurrence that is **not** placed |
+
+### The three optional — M14 Stage 2
+
+| `type_key` | Shipped level | What it refuses | Scored by |
+| --- | --- | --- | --- |
+| `teacher-max-per-day` | HARD | A teacher occupying more teaching periods on one cycle day than their ceiling | **cells** — (teacher, day) |
+| `teacher-max-per-cycle` | HARD | The same across the whole cycle | **cells** — (teacher, cycle) |
+| `periods-per-cycle` | MEDIUM | Nothing placeable. It charges the periods a course declares that **no lesson has been entered for** | **cells** — (section), footprint empty |
+
+**All three ship off**, which is the whole of what *optional* means here:
+`Registry::defaults()` — what an unconfigured project evaluates — is the nine above and not
+these. A build that started reshaping an existing school's timetable the day it was installed
+would be the same broken promise as a rule that cannot be switched off. A stored row with
+`enabled = 1` is what makes one run; a row with `enabled = 0` is **omitted from the compiled
+set entirely**, so a rule that is off is a rule the evaluation loop never reaches.
+
+Their semantics are in [CONSTRAINTS.md](CONSTRAINTS.md) §3.1 and §3.2 and are not restated
+here. What belongs here is **how** they are scored, which is §4c: a ceiling is not determined
+by the occurrences its violation names, so it declares the cells it partitions into instead.
 
 ### Clashes compare minutes, never timeslot identifiers
 
@@ -225,17 +247,51 @@ catalogue pins nothing, so `pinned_variant` builds the pinned states the propert
 This is [ADR 0039](adr/0039-a-mandatory-constraint-lives-in-the-registry.md) and the single
 most important thing to know about configuring the engine.
 
-- Evaluation runs every implemented type, whatever the database holds. `Registry::mandatory()`
-  is what an unconfigured project evaluates, and **no rows are seeded**.
-- A `constraint_instance` row *tunes* a type rather than adding one: `Registry::compile`
-  substitutes it over the built-in, so a type is evaluated exactly once.
+- Evaluation runs every **mandatory** type, whatever the database holds, and **no rows are
+  seeded**. `Registry::mandatory()` is those nine.
+- A `constraint_instance` row *tunes* a mandatory type rather than adding one:
+  `Registry::compile` substitutes it over the built-in, so a type is evaluated exactly once.
 - A row may change the weight, the term and the parameters freely, and may **raise** a level.
   It may not disable a mandatory rule or weaken it below the shipped level, and it may not
   narrow one. Both the repository and the compiler refuse — the first so a school hears about
   the mistake while making it, the second because a row can arrive from an import or a newer
   build and the engine must not trust the writer.
-- Removing a configuration returns the school to the shipped level and weight. It does not
-  switch a check off, because there was never a row making the check happen.
+- Removing a configuration for a mandatory rule returns the school to the shipped level and
+  weight. It does not switch a check off, because there was never a row making the check
+  happen.
+
+### Two sets, since M14 Stage 2: `mandatory()` and `defaults()`
+
+The first optional type made *"what is always evaluated"* and *"what an unconfigured project
+evaluates"* two different questions, and the registry now answers them separately:
+
+| | Holds | Meaning |
+| --- | --- | --- |
+| `Registry::mandatory()` | the nine | always evaluated, never disableable, never narrowable |
+| `Registry::defaults()` | the nine | what a project with no rows runs — `mandatory()` plus every optional type whose **shipped state is on**, and all three of M14's ship **off** |
+
+They are the same list today and they are not the same question, which is why they are two
+functions rather than one with a comment. A future optional type shipping *on* would change
+the second and not the first, and `an_unconfigured_project_evaluates_nine_rules_and_not_twelve`
+is what makes that a deliberate act rather than a silent one.
+
+**For an optional type a row is the rule, not a tuning of it**, and both directions follow:
+
+- a row with `enabled = 1` is what puts the rule in the compiled set;
+- a row with `enabled = 0` is **omitted from the compiled set entirely**, rather than compiled
+  to a `CompiledConstraint` carrying an `enabled` flag nothing reads. A rule that is off is a
+  rule the evaluation loop never reaches, so it cannot contribute to a score, reject a
+  candidate or appear in a finding. The stored row and its parameters are kept, so switching
+  the rule on again restores them;
+- removing the row stops the rule, because there is no shipped default underneath. The
+  confirmation on the Constraints screen says which of the two meanings *Remove* has, chosen
+  from `ConstraintType::is_mandatory`.
+
+Precedence is unchanged: several rows for one type, the first the registry reads wins, the
+rest are *shadowed*, and a row naming another term does not apply. A **disabled** row that
+wins is still the row that won — it switches the rule off rather than deferring to a later
+enabled one, because "prefer the enabled one" would be a new precedence semantics and M14
+invents none.
 
 ### Where a stored value is validated
 
@@ -323,7 +379,8 @@ placement is legal was never its job.
 score(after) − score(before) = involving(after, a) − involving(before, a)
 ```
 
-is exact for the nine, rather than an approximation.
+is exact for the **ten local rules**, rather than an approximation. The other two are scored
+by recomputing cells — §4c — and the two halves are summed, not alternated.
 
 > **What makes it exact is *not* the two-occurrence property.** This paragraph used to read
 > *"every violation names at most two occurrences, **so** a violation that does not name `a`
@@ -339,7 +396,9 @@ is exact for the nine, rather than an approximation.
 > shape of every counting rule, and `crates/evara-constraints/src/dependency.rs` runs one that
 > passes every existing assertion and produces a silently wrong score.
 >
-> The two-occurrence assertion is unchanged and still runs. It is necessary, not sufficient. `probe` applies a tentative placement, asks each rule
+> The two-occurrence assertion is unchanged and still runs. It is necessary, not sufficient.
+>
+> **M14 Stage 2 added the other half**, for the rules that cannot satisfy locality: §4c. `probe` applies a tentative placement, asks each rule
 what it now finds about that occurrence, and puts the previous state back — so a probe cannot
 disagree with the commit that follows it, and the per-rule arithmetic `SOLVER.md` §4 calls *"the
 single most bug-prone part of any solver"* does not exist.
@@ -358,6 +417,86 @@ which is what stops the editor and the generator from disagreeing about a drop t
 wrote no move validator**: `edit_candidates` and `edit_validate` call `probe`, which withdraws
 the occurrence before placing it at the candidate, so moving a lesson one period later is not
 reported as clashing with itself. [TIMETABLE-EDITING.md](TIMETABLE-EDITING.md) §2.
+
+## 4c. A cell rule declares what it depends on — M14 Stage 2
+
+[ADR 0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md) is the record and
+`evara_core::scheduling::cell` is the vocabulary. §4b's identity is exact only under locality
+of determination, and **no ceiling, gap, run or indicator can satisfy it in any phrasing** —
+over an aggregation cell its penalty is a set function whose multilinear expansion has degree
+above two, and the expansion is unique, so an arity-≤2 formulation does not exist rather than
+merely not having been found (ADR 0070 §4).
+
+### The third driver
+
+A rule that cannot satisfy locality answers three more questions:
+
+```rust
+fn dependency(&self, problem, occupancy, constraint) -> Dependency;   // all of my cells
+fn footprint(&self, …, activity: ActivityIx)        -> Dependency;   // the ones this occurrence is in
+fn evaluate_cell(&self, …, cell: CellKey, out: &mut ViolationSink);  // what arises in one cell
+```
+
+and the delta generalises:
+
+```text
+F = footprint(before, a) ∪ footprint(after, a)
+
+Δ = [involving(after, a) − involving(before, a)]                      the local rules
+  + Σ over c ∈ F  [contribution(after, c) − contribution(before, c)]  the cell rules
+```
+
+**The union is over both sides and that is load-bearing.** A cell the occurrence has *left*
+is absent from `footprint(after, a)`, and its contribution is exactly the one a move away from
+an overloaded day is supposed to reduce; recomputing only the new footprint would score such a
+move as free.
+
+`Dependency::Local` is a variant rather than a second mechanism — the local case is the one
+where a cell is a violation's own occurrence list. **Ten of the twelve return it and nothing
+about them changed**, which the measurement harness asserts as whole-outcome equality between
+`Registry::mandatory()` and `Registry::defaults()`.
+
+### What a cell rule owes, and what holds it there
+
+| Obligation | Asserted by |
+| --- | --- |
+| **Cell closure** — every violation belongs to exactly one cell, determined by the placements of the occurrences in it | differential **property A**: the union of `evaluate_cell` over `dependency()`'s whole list equals `evaluate`, **without deduplication**, so a contribution emitted twice fails as loudly as one emitted never |
+| **Footprint completeness** — `F` contains every cell whose contribution changed | differential **property B**, by brute force: recompute every cell on both sides of every tested move and check the changed set is contained |
+
+The brute force belongs in the gate and **never** in the candidate loop: a scorer that could
+work out a footprint for itself would not need the rule to declare one. Three negative controls
+— a rule that omits an affected cell, one that double-counts, one with a wrong per-cell penalty
+— are each asserted to be *caught*, so the gate is shown to be able to fail.
+
+### The key, and why each part of it has to be there
+
+```rust
+struct CellKey { constraint_type, constraint_id: Option<Uuid>, kind: CellKind, entity: u32, day: Option<CycleDayIx> }
+```
+
+`constraint_type` keeps two rules over one shape apart; `constraint_id` keeps two configured
+instances apart, because they carry different weights and score the same cell differently;
+`kind` keeps a teacher-day from a teacher-cycle, which would otherwise collide on `entity`.
+`Ord` is derived over those fields in order, which is what makes cell enumeration
+deterministic. `CellKey::is_well_formed` asserts that `day` is present exactly when the kind
+is per-day.
+
+### Three shapes, not two
+
+`Dependency::nothing()` — cells, but an **empty** list for this occurrence — is not
+`Dependency::Local`. It says *"I have cells, this occurrence is in none of them, and no move
+can change my contribution."* `periods-per-cycle` is that shape, so its delta under every
+probe is **derived** as zero rather than special-cased.
+
+### No cache
+
+The scorer recomputes a cell's contribution on demand and stores no per-cell total. A cache
+plus an invalidation rule *is* a hand-written delta wearing a different hat, with the same
+failure mode and a second state to keep in step. Measured cost on the `medium` fixture
+(500 occurrences, 80 teachers, release build): a probe is **4.65 µs** with both ceilings off
+and **5.38 µs** with both on, against **481 µs** for one reference sweep — so the incremental
+path stays about two orders of magnitude cheaper than the oracle, which is the property the
+whole design exists for.
 
 ## 5. Occupancy: resolved once, read by every rule
 
@@ -410,11 +549,80 @@ machines. There is no float anywhere in the path — see
 [ADR 0040](adr/0040-the-constraint-tables-are-entities-and-their-scope-is-cleared.md) §3 for
 why the database column is an `INTEGER` against an older sketch.
 
+**And the arithmetic cannot overflow, which M14 Stage 2 had to make true rather than assume**
+(R13). An **enforced aggregate bound**, in four parts — and the order matters, because the
+first version of this section had parts 1 and 3 and called the gap between them a proof:
+
+1. **A bound, refused and never clamped.** `CompiledConstraint::MAX_WEIGHT` is `1_000_000`,
+   checked by the repository and again by `Registry::compile_row` — so a larger weight that
+   got past an older build is refused on read rather than rewritten. A project holding one
+   gets `ConstraintError::WeightTooLarge` naming the bound, shown against the weight control.
+   Rewriting somebody's stored number to make a build start is the silent repair this
+   repository refuses everywhere else.
+2. **Every rule declares its own maximum contribution**, because the twelve are not alike
+   and assuming they were is what made the first attempt wrong.
+   `ConstraintEvaluator::max_contribution` is a trait member for the same reason `affected`
+   and `footprint` are — only the rule knows its shape:
+
+   | Shape | Rules | Bound |
+   | --- | --- | --- |
+   | pairwise | `student-clash`, `room-clash` | `n(n−1)/2 × weight` |
+   | pairwise, per shared teacher | `teacher-clash` | `n(n−1)/2 × widest team × weight` |
+   | per (occurrence, entity) | `entity-unavailable` | `n × (teachers + groups + 1) × weight` |
+   | per occurrence | six, including `activity-scheduled` and `activity-fixed` | `n × weight` |
+   | per counted teacher-period | the two teacher ceilings | `Σ occurrence duration × its team size × weight` |
+   | per section, scaled | `periods-per-cycle` | `sections × largest declared target × weight` |
+
+   Two of those rows were wrong when the gate first shipped, and both errors were in the
+   unsound direction. `teacher-clash` loops over **every** teacher, so a pair sharing three
+   teachers is three violations and not one. And the ceilings' excess is **not** bounded by
+   the size of the cycle: `load_in` sums each occurrence's span length without deduplicating
+   overlapping slots — deliberately, since a double-booked teacher really is being asked to
+   be in two places — so forty single-period lessons stacked in one slot count forty against
+   a two-period cycle.
+
+3. **The aggregate is summed per level and enforced**, with checked arithmetic at every step
+   including the summation. `check_arithmetic` refuses a problem whose total exceeds
+   `Score::SAFE_MAGNITUDE`, **before any candidate is evaluated** — `generate_with` returns
+   `Termination::InputRejected` without scoring, since producing a score is precisely what is
+   being prevented. The gate runs at **every** production entry point into scoring, not only
+   at `generate_with`: repair, the editing session, the timetable view, re-scoring a stored
+   timetable, both repair loaders and each CLI command that evaluates.
+
+   Two tests check the direction, and the second exists because the first was not enough.
+   `max_contribution_is_never_below_what_the_rule_actually_produces` compares every declared
+   ceiling against the penalty the rule really emits over every **catalogue** fixture — and
+   the catalogue has no co-taught section and no arrangement that stacks a teacher's load, so
+   it passed while two bounds were under-declared.
+   `every_declared_bound_holds_over_co_teaching_and_stacked_arrangements` adds those two
+   shapes and **names the three rules that must fire in it**, so a sweep that stopped
+   exercising them fails instead of passing vacuously.
+4. **Checked arithmetic underneath, in the safe direction.** `CompiledConstraint::penalty`
+   uses `checked_mul` and yields `i64::MIN` rather than wrapping; `Score::plus` and
+   `Score::minus` saturate. This is a **backstop behind an enforced gate**, and it is now
+   genuinely unreachable rather than merely improbable: three times the accepted bound is
+   under `i64::MAX` by over 300×, so no score, delta or intermediate approaches the floor.
+   That matters because saturation is **not** harmless — it destroys reversibility, and
+   `saturation_loses_reversibility_which_is_why_the_bound_is_enforced` demonstrates it.
+
+**Why the limit is 2^53 − 1 and not `i64::MAX / 4`.** A `Score` reaches the interface as
+`ScoreView`, three JSON numbers, and JavaScript's `number` is an IEEE-754 double: it holds
+every integer to 2^53 − 1 exactly and silently rounds above. A bound chosen only to keep `i64`
+addition safe would still have allowed a score that is exact in Rust and wrong on screen. The
+accepted range is the intersection of the two, which answers the precision question inside the
+existing contract — `ScoreView` stays three numbers and needs no string encoding.
+
+No migration and no persisted-format change: `weight` is still `INTEGER` and a stored score is
+still three `i64`s.
+
 ### Determinism
 
 Rules run in `ConstraintType::all()`'s order, chosen so a reader meets causes before
 consequences. Each evaluator visits entities in index order, the pair sweep sorts, and nothing
-iterates a hash map. Same problem, same assignment, same configuration, identical report —
+iterates a hash map. **Cell enumeration is ordered too**: `CellKey` derives `Ord` over its
+five fields and `Dependency::of` sorts and deduplicates, so a delta is summed in one order and
+a report built from the same walk comes out the same way — integer addition is associative and
+a report is not. Same problem, same assignment, same configuration, identical report —
 `SOLVER.md` §5 calls this non-negotiable, because a seed over a varying order is not a seed.
 
 ---

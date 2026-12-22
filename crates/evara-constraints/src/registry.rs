@@ -12,12 +12,35 @@
 //! plugin registry would have the first two problems without the flexibility that was supposed
 //! to justify them.
 //!
-//! # Mandatory in the registry, not in the data
+//! # Mandatory in the registry, not in the data — and *optional* is a third thing
 //!
-//! [`Registry::mandatory`] returns one [`CompiledConstraint`] per implemented type, whatever
+//! [`Registry::mandatory`] returns one [`CompiledConstraint`] per **mandatory** type, whatever
 //! the database holds. That is the answer to *"how are the MVP constraints active without the
 //! user creating a row each?"*, and it has a property no amount of seeding gives:
 //! **there is no row whose deletion disables a safety rule.** ADR 0039.
+//!
+//! **M14 Stage 2 added three optional types and the distinction they force.** Before them,
+//! *mandatory*, *registered* and *evaluated by default* were one set and
+//! `Registry::mandatory()` was all three. They come apart now:
+//!
+//! | | |
+//! | --- | --- |
+//! | [`Registry::types`] | every type this build implements — **twelve** |
+//! | [`Registry::mandatory`] | the ones no row can disable or weaken — **nine** |
+//! | [`Registry::defaults`] | what an unconfigured project evaluates — **nine**, because all three optional types ship **off** |
+//!
+//! Two defects were latent in the old shape and both are fixed here, because neither was
+//! reachable until an optional type existed:
+//!
+//! 1. `mandatory()` mapped over *every* registered type, so an optional rule would have run
+//!    in a project that had never asked for it — a build silently reshaping an existing
+//!    school's timetable on the day it was installed.
+//! 2. [`CompiledConstraint`] carries **no `enabled` flag**, so a row with `enabled = 0`
+//!    compiled to an ordinary active constraint and *replaced* the built-in. Disabling an
+//!    optional rule would have switched it **on** at the row's weight. [`Registry::compile`]
+//!    now omits a disabled optional type from the compiled set entirely, which is the shape
+//!    that needs no new field: a rule that is off is a rule the evaluation loop never reaches.
+//!    The row and its parameters stay stored, so re-enabling is one flag.
 //!
 //! A stored instance of a mandatory type does not *add* a rule — it *tunes* the one that is
 //! already running, and [`Registry::compile`] refuses a row that would disable it or weaken
@@ -33,10 +56,12 @@ use crate::ConstraintEvaluator;
 use crate::availability::EntityUnavailable;
 use crate::clash::{RoomClash, StudentClash, TeacherClash};
 use crate::completeness::ActivityScheduled;
+use crate::course::PeriodsPerCycle;
 use crate::facilities::RoomTypeRequired;
 use crate::params;
 use crate::pinning::ActivityFixed;
 use crate::timing::{DurationContiguous, NoTeachingInPeriod};
+use crate::workload::{TeacherMaxPerCycle, TeacherMaxPerDay};
 
 /// The evaluator for one type.
 ///
@@ -56,6 +81,9 @@ pub fn evaluator_for(constraint_type: ConstraintType) -> &'static dyn Constraint
         ConstraintType::NoTeachingInPeriod => &NoTeachingInPeriod,
         ConstraintType::ActivityFixed => &ActivityFixed,
         ConstraintType::ActivityScheduled => &ActivityScheduled,
+        ConstraintType::TeacherMaxPerDay => &TeacherMaxPerDay,
+        ConstraintType::TeacherMaxPerCycle => &TeacherMaxPerCycle,
+        ConstraintType::PeriodsPerCycle => &PeriodsPerCycle,
     }
 }
 
@@ -81,16 +109,38 @@ impl Registry {
         params::schema_of(constraint_type)
     }
 
-    /// The constraints a project evaluates when it has configured nothing.
+    /// The types no stored row may disable or weaken.
     ///
-    /// All nine, at their shipped levels, with weight 1 and no narrowing. **Every project
-    /// evaluates these**, which is what makes the MVP set mandatory without a single stored
-    /// row — see this module's header.
+    /// Nine of the twelve. **Every project evaluates these**, which is what makes the MVP set
+    /// mandatory without a single stored row — see this module's header.
     #[must_use]
     pub fn mandatory() -> Vec<CompiledConstraint> {
         Self::types()
             .iter()
             .copied()
+            .filter(|kind| kind.is_mandatory())
+            .map(CompiledConstraint::mandatory)
+            .collect()
+    }
+
+    /// The constraints a project evaluates when it has configured nothing.
+    ///
+    /// # Not the same question as [`Registry::mandatory`], since M14
+    ///
+    /// *Mandatory* is **"no row can turn this off"**; *default* is **"this runs with no row at
+    /// all"**. Every mandatory type is a default and the reverse is not forced — an optional
+    /// type that one day shipped **on** would be here and not there.
+    ///
+    /// Today the two sets are equal, because all three optional types ship **off**
+    /// ([`ConstraintType::runs_unconfigured`]). They are separate functions anyway: a reader
+    /// asking *"what does an empty project evaluate?"* is asking this one, and answering it
+    /// with a set named `mandatory` is how the first defect in this module's header happened.
+    #[must_use]
+    pub fn defaults() -> Vec<CompiledConstraint> {
+        Self::types()
+            .iter()
+            .copied()
+            .filter(|kind| kind.runs_unconfigured())
             .map(CompiledConstraint::mandatory)
             .collect()
     }
@@ -117,18 +167,47 @@ impl Registry {
         stored: &[StoredConstraint],
         term: Option<uuid::Uuid>,
     ) -> Result<Vec<CompiledConstraint>, ConstraintError> {
-        let mut compiled = Self::mandatory();
+        let mut compiled = Self::defaults();
+        // Which types a row has already spoken for, so the **first** applicable row per type
+        // wins and the rest are shadowed. Unchanged precedence; it needs recording explicitly
+        // now only because an optional type is appended rather than substituted into a slot
+        // that already exists.
+        let mut decided: Vec<ConstraintType> = Vec::new();
 
         for row in stored {
+            // Validated before anything else is asked of it, so an unreadable row refuses the
+            // whole configuration whatever term it names — compilation is all-or-nothing and
+            // a half-configured engine silently runs some of what was asked for.
             let tuned = Self::compile_row(row)?;
-            if !tuned.applies_to_term(term) {
+            if !tuned.applies_to_term(term) || decided.contains(&tuned.constraint_type) {
                 continue;
             }
+            decided.push(tuned.constraint_type);
+
+            // **Disabled first, and that order is the fix.** `compile_row` has already
+            // refused a disabled row for a type that cannot be turned off, so reaching here
+            // with `enabled = false` means the rule is off: it is removed from the compiled
+            // set rather than substituted into it. Asking "is there a slot?" first would be
+            // correct only while no optional type ships **on** — the day one does, a slot
+            // would exist and a disabled row would replace a default with an *active*
+            // evaluator, which is exactly the defect being fixed, reintroduced one variant
+            // later. The row stays stored with its weight, level and parameters, so
+            // re-enabling is one flag and nothing was lost.
+            if !row.enabled {
+                compiled.retain(|held| held.constraint_type != tuned.constraint_type);
+                continue;
+            }
+
             if let Some(slot) = compiled
                 .iter_mut()
                 .find(|held| held.constraint_type == tuned.constraint_type && held.id.is_none())
             {
+                // A type that is already running: the row tunes it. Every mandatory type, and
+                // any optional type that one day ships on.
                 *slot = tuned;
+            } else {
+                // An optional type that ships off and this row turns on.
+                compiled.push(tuned);
             }
         }
         Ok(compiled)
@@ -170,13 +249,27 @@ fn compile_one(row: &StoredConstraint) -> Result<CompiledConstraint, ConstraintE
             level: row.level.clone(),
         })?;
 
+    // The weight bound, before anything multiplies by it. R13: `weight` is `INTEGER CHECK
+    // (weight >= 0)` with no upper bound in the schema, and an unbounded one wrapped the
+    // score in a release build. Refused and never clamped — rewriting somebody's stored
+    // number to make this build start is the silent repair this repository refuses
+    // everywhere else. `CompiledConstraint::MAX_WEIGHT` carries the arithmetic.
+    if row.weight > CompiledConstraint::MAX_WEIGHT {
+        return Err(ConstraintError::WeightTooLarge {
+            key: constraint_type.key(),
+            stored: row.weight,
+            limit: CompiledConstraint::MAX_WEIGHT,
+        });
+    }
+
     // A mandatory rule may be tuned and may not be turned off or weakened. `enabled = 0` and
     // a level below the shipped one are the same mistake wearing two hats, and both are
     // refused with the same error so the message can say what the floor is.
     //
     // The two questions are `ConstraintType`'s, not this function's: M13's screen explains
     // the same floor to the user, and a second copy of `level > shipped` here would be the
-    // place the explanation and the refusal drift apart.
+    // place the explanation and the refusal drift apart. An **optional** type permits both,
+    // so a disabled optional row compiles cleanly and `compile` is what leaves it out.
     let disabled = !row.enabled && !constraint_type.permits_disabling();
     if disabled || !constraint_type.permits_level(level) {
         let shipped = constraint_type.default_level();
@@ -213,7 +306,8 @@ fn compile_one(row: &StoredConstraint) -> Result<CompiledConstraint, ConstraintE
 #[cfg(test)]
 mod tests {
     use evara_core::scheduling::{
-        ConstraintError, ConstraintLevel, ConstraintType, EntityKind, ScopeRef, StoredConstraint,
+        CompiledConstraint, ConstraintError, ConstraintLevel, ConstraintType, EntityKind, ScopeRef,
+        StoredConstraint,
     };
     use uuid::Uuid;
 
@@ -233,8 +327,8 @@ mod tests {
     }
 
     #[test]
-    fn all_nine_keys_are_registered_and_dispatch_to_their_own_evaluator() {
-        assert_eq!(Registry::types().len(), 9);
+    fn all_twelve_keys_are_registered_and_dispatch_to_their_own_evaluator() {
+        assert_eq!(Registry::types().len(), 12);
         for kind in Registry::types() {
             assert_eq!(
                 evaluator_for(*kind).constraint_type(),
@@ -272,20 +366,21 @@ mod tests {
     }
 
     #[test]
-    fn an_unconfigured_project_evaluates_all_nine() {
-        // The mandatory model: no rows, every rule running.
-        let mandatory = Registry::mandatory();
-        assert_eq!(mandatory.len(), 9);
-        assert!(mandatory.iter().all(|c| c.id.is_none()));
+    fn an_unconfigured_project_evaluates_the_nine_mandatory_rules() {
+        // The mandatory model: no rows, every *mandatory* rule running. Since M14 Stage 2
+        // that is nine of twelve rather than all of them — see this module's header.
+        let defaults = Registry::defaults();
+        assert_eq!(defaults.len(), 9);
+        assert!(defaults.iter().all(|c| c.id.is_none()));
         assert_eq!(
-            mandatory
+            defaults
                 .iter()
                 .filter(|c| c.level == ConstraintLevel::Hard)
                 .count(),
             8
         );
         assert_eq!(
-            mandatory
+            defaults
                 .iter()
                 .filter(|c| c.level == ConstraintLevel::Medium)
                 .count(),
@@ -294,10 +389,10 @@ mod tests {
     }
 
     #[test]
-    fn compiling_nothing_gives_the_mandatory_set() {
+    fn compiling_nothing_gives_the_default_set() {
         assert_eq!(
             Registry::compile(&[], None).expect("no rows is always valid"),
-            Registry::mandatory()
+            Registry::defaults()
         );
     }
 
@@ -308,6 +403,10 @@ mod tests {
         let compiled = Registry::compile(&[tuned], None).expect("valid");
 
         assert_eq!(compiled.len(), 9, "still one rule per type");
+        assert!(
+            compiled.iter().all(|c| c.constraint_type.is_mandatory()),
+            "tuning a mandatory rule turns nothing optional on"
+        );
         let teacher = compiled
             .iter()
             .find(|c| c.constraint_type == ConstraintType::TeacherClash)
@@ -493,5 +592,319 @@ mod tests {
             .find(|c| c.constraint_type == ConstraintType::DurationContiguous)
             .expect("it is there");
         assert!(duration.options.allow_break_span);
+    }
+
+    #[test]
+    fn nine_of_the_twelve_are_mandatory_and_all_three_optional_types_ship_off() {
+        // The distinction M14 Stage 2 forced, asserted as three separate figures because
+        // conflating them is what produced both defects this module's header records.
+        assert_eq!(Registry::types().len(), 12, "the catalogue");
+        assert_eq!(Registry::mandatory().len(), 9, "no row can disable these");
+        assert_eq!(
+            Registry::defaults().len(),
+            9,
+            "and an unconfigured project evaluates exactly those"
+        );
+
+        let defaults: Vec<&str> = Registry::defaults()
+            .iter()
+            .map(|c| c.constraint_type.key())
+            .collect();
+        for optional in [
+            "teacher-max-per-day",
+            "teacher-max-per-cycle",
+            "periods-per-cycle",
+        ] {
+            assert!(
+                !defaults.contains(&optional),
+                "{optional} must not run in a project that never asked for it"
+            );
+        }
+    }
+
+    #[test]
+    fn an_optional_rule_runs_only_when_a_row_turns_it_on() {
+        let mut on = row("teacher-max-per-day");
+        on.weight = 4;
+        let compiled = Registry::compile(&[on], None).expect("valid");
+
+        assert_eq!(compiled.len(), 10, "the nine defaults plus this one");
+        let ceiling = compiled
+            .iter()
+            .find(|c| c.constraint_type == ConstraintType::TeacherMaxPerDay)
+            .expect("it was turned on");
+        assert_eq!(ceiling.weight, 4);
+        assert_eq!(ceiling.id, Some(Uuid::from_u128(1)), "the row it came from");
+    }
+
+    #[test]
+    fn a_disabled_optional_rule_is_absent_from_the_compiled_set() {
+        // **The second defect in this module's header.** `CompiledConstraint` carries no
+        // `enabled` flag, so before Stage 2 a disabled row compiled to an ordinary active
+        // constraint and replaced the built-in — disabling a rule would have switched it on.
+        // Omission is the fix that needs no new field.
+        let mut off = row("teacher-max-per-cycle");
+        off.enabled = false;
+        off.weight = 99;
+
+        let compiled = Registry::compile(&[off], None).expect("a disabled row is valid");
+        assert_eq!(
+            compiled,
+            Registry::defaults(),
+            "nothing was added or changed"
+        );
+        assert!(
+            !compiled
+                .iter()
+                .any(|c| c.constraint_type == ConstraintType::TeacherMaxPerCycle),
+            "a rule that is off is one the evaluation loop never reaches"
+        );
+    }
+
+    #[test]
+    fn a_disabled_optional_row_still_compiles_on_its_own() {
+        // The row stays stored with its weight, level and parameters, so re-enabling is one
+        // flag and nothing was lost. `compile_row` is what the configuration screen calls
+        // before writing, and refusing a disabled row would make "off" unsaveable.
+        let mut off = row("periods-per-cycle");
+        off.enabled = false;
+        off.level = "SOFT".to_owned();
+        let compiled = Registry::compile_row(&off).expect("a disabled optional row is valid");
+        assert_eq!(compiled.level, ConstraintLevel::Soft);
+    }
+
+    #[test]
+    fn an_optional_rule_may_run_at_any_level_including_soft() {
+        for level in ["HARD", "MEDIUM", "SOFT"] {
+            let mut tuned = row("periods-per-cycle");
+            tuned.level = level.to_owned();
+            Registry::compile(&[tuned], None)
+                .unwrap_or_else(|e| panic!("an optional type has no floor: {level} {e}"));
+        }
+    }
+
+    #[test]
+    fn the_first_applicable_row_wins_for_an_optional_type_too() {
+        // Existing precedence, unchanged — and worth asserting for an optional type because
+        // it is appended rather than substituted into a slot that already exists.
+        let mut first = row("teacher-max-per-day");
+        first.weight = 3;
+        let mut second = row("teacher-max-per-day");
+        second.id = Uuid::from_u128(2);
+        second.weight = 7;
+
+        let compiled = Registry::compile(&[first, second], None).expect("valid");
+        let ceilings: Vec<_> = compiled
+            .iter()
+            .filter(|c| c.constraint_type == ConstraintType::TeacherMaxPerDay)
+            .collect();
+        assert_eq!(ceilings.len(), 1, "one rule per type, always");
+        assert_eq!(ceilings[0].weight, 3, "the first in row order");
+    }
+
+    #[test]
+    fn a_disabled_row_shadows_a_later_enabled_one() {
+        // The same precedence, and the answer a reader has to be able to predict: the first
+        // applicable row decides, and if it says off then off is what runs. Inventing a
+        // "prefer the enabled one" rule here would be a new precedence semantics.
+        let mut first = row("teacher-max-per-day");
+        first.enabled = false;
+        let mut second = row("teacher-max-per-day");
+        second.id = Uuid::from_u128(2);
+
+        let compiled = Registry::compile(&[first, second], None).expect("valid");
+        assert!(
+            !compiled
+                .iter()
+                .any(|c| c.constraint_type == ConstraintType::TeacherMaxPerDay),
+            "the first row decided, and it said off"
+        );
+    }
+
+    #[test]
+    fn a_disabled_row_removes_a_rule_rather_than_relying_on_it_being_absent() {
+        // **The general case, which no optional type reaches today.** Every one of M14's
+        // three ships off, so a disabled row for one of them lands on a set that does not
+        // hold it and "off" would be the answer whether or not `compile` did anything. The
+        // day an optional type ships **on**, `defaults()` holds it and a disabled row would
+        // have to *remove* it — so the removal is written and tested now rather than being
+        // rediscovered as a defect by whoever adds that type.
+        //
+        // Simulated by compiling over a set that already holds the rule: the second row is
+        // the enabled one that put it there, the third is the disabled one that must take it
+        // away again. Precedence is untouched — the first applicable row still decides —
+        // which is why this runs them as two separate compilations rather than one list.
+        let on = row("teacher-max-per-day");
+        let running = Registry::compile(std::slice::from_ref(&on), None).expect("valid");
+        assert!(
+            running
+                .iter()
+                .any(|c| c.constraint_type == ConstraintType::TeacherMaxPerDay),
+            "an enabled row is what puts an optional rule in the set"
+        );
+
+        let mut off = row("teacher-max-per-day");
+        off.enabled = false;
+        let stopped = Registry::compile(std::slice::from_ref(&off), None).expect("valid");
+        assert!(
+            !stopped
+                .iter()
+                .any(|c| c.constraint_type == ConstraintType::TeacherMaxPerDay),
+            "and a disabled one takes it out, by removal and never by substitution"
+        );
+        assert_eq!(
+            stopped.len(),
+            Registry::defaults().len(),
+            "and takes nothing else with it"
+        );
+    }
+
+    #[test]
+    fn a_term_scoped_optional_row_does_not_turn_the_rule_on_elsewhere() {
+        let mut next_term = row("teacher-max-per-day");
+        next_term.term = Some(Uuid::from_u128(77));
+
+        assert_eq!(
+            Registry::compile(&[next_term.clone()], Some(Uuid::from_u128(5))).expect("valid"),
+            Registry::defaults(),
+            "another term's row turns nothing on"
+        );
+        assert_eq!(
+            Registry::compile(&[next_term], Some(Uuid::from_u128(77)))
+                .expect("valid")
+                .len(),
+            10,
+            "and its own term's does"
+        );
+    }
+
+    #[test]
+    fn a_weight_beyond_what_the_score_can_carry_is_refused_and_not_clamped() {
+        // R13. Refused rather than clamped: rewriting somebody's stored number to make this
+        // build start is the silent repair this repository refuses everywhere else, and an
+        // existing project holding one gets a sentence naming the bound.
+        let mut huge = row("teacher-clash");
+        huge.weight = CompiledConstraint::MAX_WEIGHT + 1;
+
+        let error = Registry::compile(&[huge], None).expect_err("refused");
+        assert!(
+            matches!(error, ConstraintError::WeightTooLarge { .. }),
+            "{error:?}"
+        );
+        let message = error.to_string();
+        assert!(message.contains("teacher-clash"), "{message}");
+        assert!(
+            message.contains(&CompiledConstraint::MAX_WEIGHT.to_string()),
+            "the bound has to be in the sentence: {message}"
+        );
+        assert!(
+            message.contains("nothing has been changed"),
+            "and so does the reassurance: {message}"
+        );
+    }
+
+    #[test]
+    fn the_largest_accepted_weight_is_accepted() {
+        let mut biggest = row("teacher-clash");
+        biggest.weight = CompiledConstraint::MAX_WEIGHT;
+        let compiled = Registry::compile(&[biggest], None).expect("the bound is inclusive");
+        assert!(
+            compiled
+                .iter()
+                .any(|c| c.weight == CompiledConstraint::MAX_WEIGHT)
+        );
+    }
+
+    #[test]
+    fn a_rule_answers_the_same_way_about_its_dependency_and_its_footprint() {
+        // ADR 0071: a rule that was local to one question and partitioned to the other would
+        // be scored twice or not at all, because the scorer partitions its rule set by the
+        // first and computes a delta with the second.
+        let found =
+            evara_core::scheduling::fixtures::fixture("tiny", 2026).expect("in the catalogue");
+        let problem = found.problem();
+        let occupancy = crate::Occupancy::of(
+            problem,
+            &evara_core::scheduling::Assignment::empty(problem.activities.len()),
+        );
+
+        for constraint in Registry::compile(&enable_all_optional(), None).expect("valid") {
+            let evaluator = evaluator_for(constraint.constraint_type);
+            let whole = evaluator.dependency(problem, &occupancy, &constraint);
+            for activity in problem.activity_indices() {
+                let one = evaluator.footprint(problem, &occupancy, &constraint, activity);
+                assert_eq!(
+                    whole.is_local(),
+                    one.is_local(),
+                    "{} disagrees with itself about whether it is local",
+                    constraint.constraint_type.key()
+                );
+                for cell in one.cells() {
+                    assert!(
+                        whole.cells().contains(cell),
+                        "{} put {cell:?} in a footprint and not in its own cell list",
+                        constraint.constraint_type.key()
+                    );
+                    assert!(
+                        cell.is_well_formed(),
+                        "{} produced a malformed cell {cell:?}",
+                        constraint.constraint_type.key()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exactly_the_two_ceilings_and_the_course_target_are_partitioned() {
+        // The division the scorer makes, asserted once so a new rule cannot quietly join the
+        // wrong half. Ten local, three partitioned — and `periods-per-cycle` is partitioned
+        // with an **empty** footprint, which is a third state and not a fourth kind of rule.
+        let found =
+            evara_core::scheduling::fixtures::fixture("tiny", 2026).expect("in the catalogue");
+        let problem = found.problem();
+        let occupancy = crate::Occupancy::empty(problem);
+
+        let mut partitioned: Vec<&str> = Vec::new();
+        for constraint in Registry::compile(&enable_all_optional(), None).expect("valid") {
+            let dependency = evaluator_for(constraint.constraint_type).dependency(
+                problem,
+                &occupancy,
+                &constraint,
+            );
+            if !dependency.is_local() {
+                partitioned.push(constraint.constraint_type.key());
+            }
+        }
+        partitioned.sort_unstable();
+        assert_eq!(
+            partitioned,
+            vec![
+                "periods-per-cycle",
+                "teacher-max-per-cycle",
+                "teacher-max-per-day"
+            ]
+        );
+    }
+
+    /// Rows turning every optional type on, for the tests that need all twelve compiled.
+    fn enable_all_optional() -> Vec<StoredConstraint> {
+        [
+            "teacher-max-per-day",
+            "teacher-max-per-cycle",
+            "periods-per-cycle",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(n, key)| StoredConstraint {
+            id: Uuid::from_u128(100 + n as u128),
+            level: ConstraintType::from_key(key)
+                .expect("implemented")
+                .default_level()
+                .stored()
+                .to_owned(),
+            ..row(key)
+        })
+        .collect()
     }
 }

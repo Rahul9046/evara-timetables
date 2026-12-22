@@ -9,14 +9,24 @@
 //! that it parses as JSON, and that it accepts exactly the fields
 //! [`ConstraintOptions`](evara_core::scheduling::ConstraintOptions) can hold.
 //!
-//! # Eight schemas are the same schema
+//! # Nine schemas are the same schema
 //!
-//! Eight of the nine implemented types take no parameters, so they publish the schema that
+//! Nine of the twelve implemented types take no parameters, so they publish the schema that
 //! accepts an empty object and nothing else: `additionalProperties: false`. That is not a
 //! placeholder — it is the statement that these rules have nothing to configure, and it makes
 //! a row carrying parameters for one of them an error rather than a silently ignored field.
 //!
-//! `duration-contiguous` has the MVP's single parameter.
+//! `duration-contiguous` has the break permission, and M14's two workload ceilings share an
+//! optional `maxPeriods` override. `periods-per-cycle` takes nothing: its figures come from
+//! the course's declared target and the lessons entered against it, which are data rather
+//! than configuration.
+//!
+//! # A bound on `maxPeriods` is load-bearing
+//!
+//! `maximum` is not decoration here. Half of R13's proof that the score cannot overflow is
+//! that one violation contributes at most `MAX_WEIGHT × MAX_PERIODS`, and this schema plus
+//! [`parse`] is where the second factor is enforced. A schema that declared the field and
+//! omitted the bound would leave the arithmetic resting on nothing.
 
 use evara_core::scheduling::{ConstraintError, ConstraintOptions, ConstraintType};
 
@@ -45,11 +55,29 @@ const DURATION_CONTIGUOUS: &str = r#"{
   "additionalProperties": false
 }"#;
 
+/// The schema the two teacher ceilings share.
+const TEACHER_CEILING: &str = r#"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Teaching load ceiling",
+  "type": "object",
+  "properties": {
+    "maxPeriods": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000,
+      "title": "Override every teacher's own limit",
+      "description": "Leave this empty to use the limit on each teacher's record; a teacher with no limit is not restricted. Set it to cap everybody this rule applies to at the same number. Zero means no teaching at all."
+    }
+  },
+  "additionalProperties": false
+}"#;
+
 /// The JSON Schema for one constraint type's parameters.
 #[must_use]
 pub fn schema_of(constraint_type: ConstraintType) -> &'static str {
     match constraint_type {
         ConstraintType::DurationContiguous => DURATION_CONTIGUOUS,
+        ConstraintType::TeacherMaxPerDay | ConstraintType::TeacherMaxPerCycle => TEACHER_CEILING,
         ConstraintType::TeacherClash
         | ConstraintType::StudentClash
         | ConstraintType::RoomClash
@@ -57,7 +85,8 @@ pub fn schema_of(constraint_type: ConstraintType) -> &'static str {
         | ConstraintType::EntityUnavailable
         | ConstraintType::NoTeachingInPeriod
         | ConstraintType::ActivityFixed
-        | ConstraintType::ActivityScheduled => NO_PARAMETERS,
+        | ConstraintType::ActivityScheduled
+        | ConstraintType::PeriodsPerCycle => NO_PARAMETERS,
     }
 }
 
@@ -102,6 +131,33 @@ pub(crate) fn parse(
                 options.allow_break_span = held.as_bool().ok_or_else(|| {
                     invalid(String::from("`allowBreakSpan` must be true or false"))
                 })?;
+            }
+            (
+                ConstraintType::TeacherMaxPerDay | ConstraintType::TeacherMaxPerCycle,
+                "maxPeriods",
+            ) => {
+                // `null` is the explicit "no override", which is the field's absence written
+                // out. A form that clears the input sends it, and reading it as an error
+                // would make clearing the box impossible.
+                if held.is_null() {
+                    options.max_periods = None;
+                    continue;
+                }
+                let periods = held
+                    .as_i64()
+                    .ok_or_else(|| invalid(String::from("`maxPeriods` must be a whole number")))?;
+                if periods < 0 {
+                    return Err(invalid(String::from(
+                        "`maxPeriods` is a count of periods and cannot be negative",
+                    )));
+                }
+                if periods > ConstraintOptions::MAX_PERIODS {
+                    return Err(invalid(format!(
+                        "`maxPeriods` must be {} or less",
+                        ConstraintOptions::MAX_PERIODS
+                    )));
+                }
+                options.max_periods = Some(periods);
             }
             _ => {
                 return Err(invalid(format!(
@@ -152,9 +208,22 @@ mod tests {
                 .collect();
 
             for field in &declared {
-                // A boolean is the only parameter type the MVP has; when that changes this
-                // test needs a value per declared type, and the `match` below will say so.
-                let json = format!("{{\"{field}\": true}}");
+                // A value of the type the schema declares, read **from the schema** rather
+                // than from a list here — which is the whole point of the test: a new
+                // parameter whose type nobody taught this loop about fails loudly.
+                let declared_type = schema["properties"][field]["type"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{} declares `{field}` with no type", kind.key()));
+                let value = match declared_type {
+                    "boolean" => String::from("true"),
+                    "integer" | "number" => String::from("1"),
+                    "string" => String::from("\"x\""),
+                    other => panic!(
+                        "{} declares `{field}` as {other}, which this test does not know how                          to supply a value for",
+                        kind.key()
+                    ),
+                };
+                let json = format!("{{\"{field}\": {value}}}");
                 assert!(
                     parse(*kind, &json).is_ok(),
                     "{} declares `{field}` and the parser rejected it",

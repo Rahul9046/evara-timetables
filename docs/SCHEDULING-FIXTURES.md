@@ -202,7 +202,7 @@ grids.
 
 ## 4. The catalogue
 
-24 fixtures. `evara fixture --list` prints this with each one's purpose.
+25 fixtures. `evara fixture --list` prints this with each one's purpose.
 
 ### Tiny — `tiny`
 
@@ -328,6 +328,7 @@ room from every candidate set, independent of capacity.
 | `roster-without-group` | ADR 0035 §7 test 10; ADR 0034 test 6; ADR 0029 §4 test 11 |
 | `missing-availability-context` | `V11`'s documented default — no rules means available |
 | `custom-rotating-cycle` | ADR 0033 test 14, ADR 0035 test 16 — six-day rotation, no weekday read |
+| `workload-and-targets` | M14 Stage 2 — two stored teacher ceilings, a teacher with none, and courses declaring more, exactly and nothing |
 
 The edge cases are deliberately **not** piled into the medium fixture. Each focused fixture is
 small enough to read in full, which is what makes a failing assertion diagnosable.
@@ -467,7 +468,7 @@ introducing a property-testing dependency for them.
 
    The bell-schedule resolution **was** declared the same way, and M3 closed that half: the
    resolver now computes it and `Problem::integrity` reports any section whose recorded
-   resolution disagrees. A test asserts declared equals computed for all 24 fixtures at three
+   resolution disagrees. A test asserts declared equals computed for all 25 fixtures at three
    seeds — it passed on the first run, so M2's declarations were right. See
    [ADR 0036](adr/0036-one-bell-schedule-resolver-shared-by-validation-and-loading.md).
 

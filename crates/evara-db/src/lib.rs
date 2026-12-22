@@ -86,7 +86,7 @@ pub use crate::repo::availability::{
 };
 pub use crate::repo::constraints::{
     ConstraintInstance, ConstraintInstanceInput, ConstraintScopeEntry, ConstraintScopeEntryInput,
-    Constraints, ScopeEntity, ScopeRole,
+    Constraints, PopulatedInputs, ScopeEntity, ScopeRole,
 };
 pub use crate::repo::curriculum::{
     Curriculum, Department, DepartmentDependents, DepartmentInput, QualifiedSubject,
