@@ -57,7 +57,7 @@ evaluators also name.
 
 ---
 
-## 2. The twelve rules — nine mandatory, three optional
+## 2. The thirteen rules — nine mandatory, four optional
 
 ### The nine mandatory
 
@@ -78,15 +78,23 @@ M9A's locks — see §3. Every one is evaluated whatever the database holds (§4
 | `no-teaching-in-period` | HARD | A lesson in a slot whose period is not for teaching |
 | `activity-scheduled` | MEDIUM | Nothing. It reports each occurrence that is **not** placed |
 
-### The three optional — M14 Stage 2
+### The four optional — M14 Stages 2 and 3
 
 | `type_key` | Shipped level | What it refuses | Scored by |
 | --- | --- | --- | --- |
 | `teacher-max-per-day` | HARD | A teacher occupying more teaching periods on one cycle day than their ceiling | **cells** — (teacher, day) |
 | `teacher-max-per-cycle` | HARD | The same across the whole cycle | **cells** — (teacher, cycle) |
 | `periods-per-cycle` | MEDIUM | Nothing placeable. It charges the periods a course declares that **no lesson has been entered for** | **cells** — (section), footprint empty |
+| `preferred-time` | **SOFT** | Nothing, at its shipped level. It charges a placement at a time somebody marked `DISCOURAGED`, and — when `unpreferredWeight` is raised — a placement at a time somebody who marked a preference did not ask for | **local** |
 
-**All three ship off**, which is the whole of what *optional* means here:
+`preferred-time` is the **first `SOFT` type in the registry**. The third level has been
+described since `SOLVER.md` §3 and had no occupant until M14 Stage 3, which is what
+`POST-M12-FUNCTIONAL-GAP-ANALYSIS.md` meant by *"nine constraints of fifty-four, none of them
+soft"*. Being soft is why it refuses nothing by default: a preference that outranked a clash
+would not be a preference. A school may still run it `HARD` — an optional type's floor is
+nothing — and *"a discouraged period is simply not allowed here"* is a real policy.
+
+**All four ship off**, which is the whole of what *optional* means here:
 `Registry::defaults()` — what an unconfigured project evaluates — is the nine above and not
 these. A build that started reshaping an existing school's timetable the day it was installed
 would be the same broken promise as a rule that cannot be switched off. A stored row with
@@ -96,6 +104,34 @@ set entirely**, so a rule that is off is a rule the evaluation loop never reache
 Their semantics are in [CONSTRAINTS.md](CONSTRAINTS.md) §3.1 and §3.2 and are not restated
 here. What belongs here is **how** they are scored, which is §4c: a ceiling is not determined
 by the occurrences its violation names, so it declares the cells it partitions into instead.
+
+`preferred-time` is the exception among the four: it is `Dependency::Local` in the strong
+sense, because its contribution reads the arrangement only through this occurrence's own
+placement. It needed no cell, no new `CellKind` and no `Problem` field — the compiled
+availability index already carried `preferred` and `discouraged` masks that nothing read.
+
+#### What `preferred-time` charges, per *(entity, occupied period)*
+
+| Effective status | Entity has an **effective** preferred slot | Units |
+| --- | --- | --- |
+| `Preferred` | yes, necessarily | 0 |
+| `Discouraged` | no | `discouragedWeight` |
+| `Discouraged` | yes | `discouragedWeight + unpreferredWeight` |
+| `Unconstrained` | no | 0 |
+| `Unconstrained` | yes | `unpreferredWeight` |
+| `Unavailable` | either | **0** — `entity-unavailable`'s, never charged twice |
+
+The applicable entities are the section's **teachers**, its **audience groups**, the
+**assigned room** and the section's **campus**, deduplicated, so a section naming one teacher
+twice is charged once. They come from `occupied_entities`, which `entity-unavailable` also
+calls — one implementation of *"which entities does this placement involve?"*, with the campus
+behind a flag because the hard rule deliberately does not consult it.
+
+**Effective** is load-bearing: a `PREFERRED` row that an `UNAVAILABLE` row overrides resolves
+to `Unavailable`, so an entity whose every preferred slot is overridden has stated a
+preference nobody can honour. `has_effective_preference` asks `status` rather than reading the
+mask, and the guard stays closed. D52 and
+[OPEN-DECISIONS.md](OPEN-DECISIONS.md) carry the reasoning.
 
 ### Clashes compare minutes, never timeslot identifiers
 

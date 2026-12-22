@@ -81,13 +81,17 @@ fn the_serialised_name_matches_the_key() {
 
 #[test]
 fn an_unimplemented_key_is_unknown_rather_than_guessed_at() {
-    // `CONSTRAINTS.md` specifies about sixty types and nine are implemented. A stored row
-    // naming one of the other fifty-one must be reported, not approximated.
+    // `CONSTRAINTS.md` specifies about sixty types and thirteen are implemented. A stored
+    // row naming one of the other forty-odd must be reported, not approximated.
+    //
+    // `preferred-time` left this list in M14 Stage 3, which is the whole point of the list:
+    // the keys here are a statement about *this build*, and a type graduating off it is a
+    // visible line in a reviewed diff rather than a test that quietly kept passing.
     for key in [
         "room-capacity",
         "resource-clash",
         "spread-across-days",
-        "preferred-time",
+        "subject-time-window",
         "",
         "Teacher-Clash",
     ] {
@@ -119,6 +123,11 @@ fn ten_types_are_hard_and_two_are_medium() {
         .collect();
     assert_eq!(hard.len(), 10, "{hard:?}");
     assert_eq!(
+        ConstraintType::PreferredTime.default_level(),
+        ConstraintLevel::Soft,
+        "Stage 3's rule is the first occupant of the third level"
+    );
+    assert_eq!(
         ConstraintType::PeriodsPerCycle.default_level(),
         ConstraintLevel::Medium,
         "an unmet period count is MEDIUM's own example"
@@ -132,11 +141,19 @@ fn ten_types_are_hard_and_two_are_medium() {
         ConstraintLevel::Medium,
         "an unplaced activity must not make every partial timetable infeasible"
     );
-    assert!(
-        ConstraintType::all()
-            .iter()
-            .all(|k| k.default_level() != ConstraintLevel::Soft),
-        "nothing in the MVP is soft"
+    // **The MVP's "nothing is soft" is over, and deliberately so.** It held for nine
+    // milestones and `POST-M12-FUNCTIONAL-GAP-ANALYSIS.md` named it as the gap M14 exists to
+    // close; asserting exactly one soft type keeps the next one a decision rather than a
+    // drift.
+    let soft: Vec<&str> = ConstraintType::all()
+        .iter()
+        .filter(|k| k.default_level() == ConstraintLevel::Soft)
+        .map(|k| k.key())
+        .collect();
+    assert_eq!(
+        soft,
+        vec!["preferred-time"],
+        "exactly one soft type, and it is Stage 3's"
     );
 }
 
@@ -217,9 +234,10 @@ fn nine_types_are_mandatory_three_are_optional_and_none_is_narrowable() {
         vec![
             "teacher-max-per-day",
             "teacher-max-per-cycle",
-            "periods-per-cycle"
+            "periods-per-cycle",
+            "preferred-time"
         ],
-        "M14 Stage 2's three, and nothing else"
+        "M14 Stage 2's three and Stage 3's one, and nothing else"
     );
 
     for kind in ConstraintType::all() {
@@ -374,7 +392,7 @@ fn the_three_levels_are_listed_strongest_first() {
 }
 
 #[test]
-fn exactly_three_types_read_options() {
+fn exactly_four_types_read_options() {
     // Drives `takes_parameters` on the configuration screen, which is how a form says
     // "nothing to configure" rather than rendering an empty box.
     let readers: Vec<&str> = ConstraintType::all()
@@ -387,7 +405,8 @@ fn exactly_three_types_read_options() {
         vec![
             "duration-contiguous",
             "teacher-max-per-day",
-            "teacher-max-per-cycle"
+            "teacher-max-per-cycle",
+            "preferred-time"
         ]
     );
     assert!(

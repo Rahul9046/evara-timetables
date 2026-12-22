@@ -57,23 +57,30 @@ told precisely why an invalid move is invalid; save, close and reopen without lo
 whole project and import it into another installation; print and export timetable views.
 
 > **What "configure the scheduling rules" does and does not mean today.** Evara implements
-> **twelve** of the fifty-four types catalogued in
+> **thirteen** of the fifty-four types catalogued in
 > [docs/CONSTRAINTS.md](docs/CONSTRAINTS.md), and they divide two ways.
 >
 > **Nine are correctness rules** at `HARD` or `MEDIUM`, evaluated whether or not you configure
 > anything — configuring one changes how much it matters, never whether it is checked, and a
 > rule that keeps a timetable usable cannot be weakened below the level Evara ships.
 >
-> **Three are optional and ship switched off**: a teacher's maximum teaching periods a day,
-> their maximum a cycle, and whether a course has as many lessons entered as it says it needs.
-> Installing this version changes no existing timetable; those rules do nothing until a school
-> turns them on in the Constraints screen, and if you have already entered teacher limits or
-> course targets that screen tells you how many and that nothing is applying them yet.
+> **Four are optional and ship switched off**: a teacher's maximum teaching periods a day,
+> their maximum a cycle, whether a course has as many lessons entered as it says it needs,
+> and — new in this version — whether the preferred and discouraged times a school recorded
+> count towards the score. Installing this version changes no existing timetable; those rules
+> do nothing until a school turns them on in the Constraints screen, and if you have already
+> entered teacher limits, course targets or availability preferences that screen tells you how
+> many and that nothing is applying them yet.
 >
-> **Nothing optimises a preference yet.** A discouraged time is still recorded and not
-> scheduled around, and even for the three new rules Evara *finds, reports and scores* a
-> violation rather than moving a lesson to avoid one. The optimiser is later work in the same
-> milestone, and this file will say so until it lands.
+> **A preferred time is never a reward.** A timetable cannot score better than perfect, so
+> marking a time *preferred* costs nothing and earns nothing; what the new rule charges is a
+> *discouraged* time, and — only if you raise its second setting, and only for somebody who
+> actually marked a preference — a time they did not ask for.
+>
+> **Nothing optimises a preference yet.** Evara now *finds, reports and scores* a discouraged
+> placement rather than moving a lesson to avoid one: a timetable with fewer of them scores
+> better, and nothing yet goes looking for that timetable. The optimiser is later work in the
+> same milestone, and this file will say so until it lands.
 
 ## Platforms
 

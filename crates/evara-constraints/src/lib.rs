@@ -85,6 +85,7 @@ mod incremental;
 mod occupancy;
 mod params;
 mod pinning;
+mod preference;
 mod registry;
 mod timing;
 mod workload;
@@ -119,6 +120,9 @@ mod tests_arithmetic;
 /// What M14 Stage 2 three rules find, and what they do not.
 #[cfg(test)]
 mod tests_stage2;
+
+#[cfg(test)]
+mod tests_stage3;
 
 /// One scheduling rule, evaluated against a candidate timetable.
 ///

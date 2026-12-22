@@ -435,7 +435,7 @@ fn max_contribution_is_never_below_what_the_rule_actually_produces() {
         for problem in &found.problems {
             for seed in [3_u64, 29] {
                 let assignment = spread(problem, seed);
-                for constraint in all_twelve() {
+                for constraint in all_thirteen() {
                     let declared = evaluator_for(constraint.constraint_type)
                         .max_contribution(problem, &constraint)
                         .unwrap_or(i64::MAX);
@@ -561,8 +561,8 @@ fn spread(problem: &Problem, seed: u64) -> Assignment {
     assignment
 }
 
-/// All twelve at their shipped level and weight, optional ones included.
-fn all_twelve() -> Vec<CompiledConstraint> {
+/// All thirteen at their shipped level and weight, optional ones included.
+fn all_thirteen() -> Vec<CompiledConstraint> {
     ConstraintType::all()
         .iter()
         .copied()
@@ -626,6 +626,53 @@ fn co_taught_school(teachers: usize, occurrences: usize) -> (Problem, TimeslotIx
 
     let problem = school.finish();
     let first = problem.slots_of(problem.timeslots[0].bell_schedule, CycleDayIx::new(0))[0];
+    (problem, first)
+}
+
+/// The adversarial school, with availability preferences over every entity kind it has.
+///
+/// `co_taught_school` states no availability at all, so `preferred-time` charges nothing over
+/// it and every bound assertion about that rule would pass vacuously. This adds the rows: one
+/// preferred slot per teacher — which arms `unpreferredWeight` for all of them — and a
+/// discouraged slot shared by the group and the room, so the additive row of the truth table
+/// is reached as well as the simple ones.
+fn co_taught_school_with_preferences(teachers: usize, occurrences: usize) -> (Problem, TimeslotIx) {
+    use evara_core::scheduling::{
+        AvailabilityEntity, AvailabilityStatus, GroupIx, RoomIx, TeacherIx,
+    };
+
+    let (mut problem, first) = co_taught_school(teachers, occurrences);
+    let second = TimeslotIx::new(1);
+    for at in 0..teachers {
+        let teacher = TeacherIx::new(u32::try_from(at).unwrap_or(0));
+        // Preferred on the second slot, so the first is "not preferred" for everybody.
+        problem.unavailable.insert(
+            AvailabilityEntity::Teacher { teacher },
+            second,
+            AvailabilityStatus::Preferred,
+        );
+        // And discouraged on the first, which is where the stacked arrangement puts
+        // everything -- so discouraged and unpreferred are charged together.
+        problem.unavailable.insert(
+            AvailabilityEntity::Teacher { teacher },
+            first,
+            AvailabilityStatus::Discouraged,
+        );
+    }
+    problem.unavailable.insert(
+        AvailabilityEntity::Group {
+            group: GroupIx::new(0),
+        },
+        first,
+        AvailabilityStatus::Discouraged,
+    );
+    problem.unavailable.insert(
+        AvailabilityEntity::Room {
+            room: RoomIx::new(0),
+        },
+        first,
+        AvailabilityStatus::Discouraged,
+    );
     (problem, first)
 }
 
@@ -708,23 +755,33 @@ fn a_teachers_counted_load_can_exceed_the_slots_the_cycle_holds() {
 /// `CompiledConstraint::mandatory` leaves `max_periods` unset, and a catalogue teacher
 /// carries no stored ceiling — so the twelve-rule sweep exercised the ceilings against no
 /// limit at all and proved nothing about them.
-fn all_twelve_configured() -> Vec<CompiledConstraint> {
-    all_twelve()
+fn all_thirteen_configured() -> Vec<CompiledConstraint> {
+    all_thirteen()
         .into_iter()
         .map(|constraint| {
-            if matches!(
-                constraint.constraint_type,
-                ConstraintType::TeacherMaxPerDay | ConstraintType::TeacherMaxPerCycle
-            ) {
-                CompiledConstraint {
+            match constraint.constraint_type {
+                ConstraintType::TeacherMaxPerDay | ConstraintType::TeacherMaxPerCycle => {
+                    CompiledConstraint {
+                        options: evara_core::scheduling::ConstraintOptions {
+                            max_periods: Some(1),
+                            ..constraint.options
+                        },
+                        ..constraint
+                    }
+                }
+                // **Both weights non-zero.** `mandatory()` gives `unpreferredWeight = 0`, so
+                // the half of this rule's truth table that arms on a stated preference would
+                // otherwise be swept by nothing — the vacuous pass the Stage 2 audit found
+                // twice, in exactly this file.
+                ConstraintType::PreferredTime => CompiledConstraint {
                     options: evara_core::scheduling::ConstraintOptions {
-                        max_periods: Some(1),
+                        discouraged_weight: 3,
+                        unpreferred_weight: 2,
                         ..constraint.options
                     },
                     ..constraint
-                }
-            } else {
-                constraint
+                },
+                _ => constraint,
             }
         })
         .collect()
@@ -744,7 +801,7 @@ fn every_declared_bound_holds_over_co_teaching_and_stacked_arrangements() {
         for occurrences in [2_usize, 5, 40] {
             let (problem, slot) = co_taught_school(teachers, occurrences);
             for assignment in [stacked(&problem, slot), spread(&problem, 3)] {
-                for constraint in all_twelve_configured() {
+                for constraint in all_thirteen_configured() {
                     let declared = evaluator_for(constraint.constraint_type)
                         .max_contribution(&problem, &constraint)
                         .unwrap_or(i64::MAX);
@@ -804,5 +861,233 @@ fn the_widest_team_and_the_counted_load_are_the_figures_they_claim_to_be() {
             ..problem
         }),
         0
+    );
+}
+
+// =======================================================================================
+// 3c (the thirteenth rule). `preferred-time`'s bound, against penalties it really emits
+//
+// Stage 3's rule is the first that multiplies the instance weight by two *parameters*, so its
+// bound has a factor neither of the Stage 2 corrections had to think about. The Stage 2 audit
+// found two bounds that were below what their rule charged and a direction test that could
+// not have noticed, because the shapes were absent from the catalogue. These tests are
+// written the other way round: build the shape first, make the rule fire, then compare.
+// =======================================================================================
+
+/// The adversarial sweep's own non-vacuity check, as a figure rather than a feeling.
+fn preference_penalty(
+    problem: &Problem,
+    assignment: &Assignment,
+    constraint: &CompiledConstraint,
+) -> i64 {
+    charged(problem, assignment, constraint)
+}
+
+#[test]
+fn the_preference_bound_holds_where_the_rule_really_charges() {
+    // Co-teaching, multiple audience groups, a shared room, multi-period occurrences and a
+    // stacked arrangement, all at once, with both weights set. The point is the *second*
+    // assertion: a bound that holds over an arrangement charging nothing proves nothing.
+    for teachers in [1_usize, 2, 4] {
+        for occurrences in [2_usize, 7, 30] {
+            let (problem, slot) = co_taught_school_with_preferences(teachers, occurrences);
+            let assignment = stacked(&problem, slot);
+            let rule = CompiledConstraint {
+                weight: 5,
+                options: evara_core::scheduling::ConstraintOptions {
+                    discouraged_weight: 7,
+                    unpreferred_weight: 3,
+                    ..evara_core::scheduling::ConstraintOptions::default()
+                },
+                ..CompiledConstraint::mandatory(ConstraintType::PreferredTime)
+            };
+
+            let declared = evaluator_for(ConstraintType::PreferredTime)
+                .max_contribution(&problem, &rule)
+                .expect("a small problem bounds");
+            let actual = preference_penalty(&problem, &assignment, &rule);
+
+            assert!(
+                actual > 0,
+                "{teachers} teacher(s), {occurrences} occurrence(s): the rule charged nothing, \
+                 so this comparison proved nothing"
+            );
+            assert!(
+                actual <= declared,
+                "{teachers} teacher(s), {occurrences} occurrence(s): charged {actual} against \
+                 a declared ceiling of {declared}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_preference_bound_counts_occupied_periods_and_not_distinct_timeslots() {
+    // The Stage 2 audit's rule, applied to the new shape before it could become a defect: the
+    // number of slots in the cycle is **not** a substitute for the number of occupied
+    // occurrence-periods, because a stacked arrangement puts many occurrences in one slot and
+    // every one of them is charged.
+    let (problem, slot) = co_taught_school_with_preferences(1, 30);
+    let assignment = stacked(&problem, slot);
+    let rule = CompiledConstraint {
+        options: evara_core::scheduling::ConstraintOptions {
+            discouraged_weight: 1,
+            unpreferred_weight: 0,
+            ..evara_core::scheduling::ConstraintOptions::default()
+        },
+        ..CompiledConstraint::mandatory(ConstraintType::PreferredTime)
+    };
+    let actual = preference_penalty(&problem, &assignment, &rule);
+
+    assert!(
+        actual > i64::try_from(problem.timeslots.len()).unwrap_or(0),
+        "thirty occurrences in one slot charge more than the cycle has slots ({actual}), which \
+         is the arithmetic a timeslot-count bound would have got wrong"
+    );
+    let declared = evaluator_for(ConstraintType::PreferredTime)
+        .max_contribution(&problem, &rule)
+        .expect("bounds");
+    assert!(actual <= declared);
+}
+
+#[test]
+fn the_preference_bound_scales_with_both_parameters() {
+    // Both are multipliers on the instance weight, so both have to be in the bound. A bound
+    // that read only `discouragedWeight` would be under-declared for every school that raised
+    // the other one, which is the configuration D52 exists to make possible.
+    let (problem, _) = co_taught_school_with_preferences(2, 5);
+    let bound = |discouraged, unpreferred| {
+        evaluator_for(ConstraintType::PreferredTime)
+            .max_contribution(
+                &problem,
+                &CompiledConstraint {
+                    options: evara_core::scheduling::ConstraintOptions {
+                        discouraged_weight: discouraged,
+                        unpreferred_weight: unpreferred,
+                        ..evara_core::scheduling::ConstraintOptions::default()
+                    },
+                    ..CompiledConstraint::mandatory(ConstraintType::PreferredTime)
+                },
+            )
+            .expect("bounds")
+    };
+
+    let base = bound(1, 0);
+    assert_eq!(
+        bound(2, 0),
+        base * 2,
+        "doubling the first doubles the bound"
+    );
+    assert_eq!(bound(1, 1), base * 2, "and so does adding the second");
+    assert_eq!(
+        bound(0, 0),
+        0,
+        "a rule charging nothing is bounded by nothing"
+    );
+}
+
+#[test]
+fn the_preference_bound_cannot_itself_overflow() {
+    // Both parameters at their schema maximum over a problem large enough that the product
+    // leaves `i64` — reported as `None`, which the gate reads as a refusal rather than as a
+    // number.
+    let huge = CompiledConstraint {
+        weight: CompiledConstraint::MAX_WEIGHT,
+        options: evara_core::scheduling::ConstraintOptions {
+            discouraged_weight: evara_core::scheduling::ConstraintOptions::MAX_PREFERENCE_WEIGHT,
+            unpreferred_weight: evara_core::scheduling::ConstraintOptions::MAX_PREFERENCE_WEIGHT,
+            ..evara_core::scheduling::ConstraintOptions::default()
+        },
+        ..CompiledConstraint::mandatory(ConstraintType::PreferredTime)
+    };
+    // The helper every step of the derivation ends in, at the largest input there is. A
+    // problem whose *bound* leaves `i64` cannot be allocated in a test -- 20 million
+    // occurrences at these parameters is 3.2 x 10^18, inside `i64` and far outside
+    // `SAFE_MAGNITUDE` -- so the checked step is asserted where it lives and the refusal is
+    // asserted where it matters.
+    assert_eq!(
+        crate::bounds::per_period(i64::MAX, &huge),
+        None,
+        "beyond i64 is reported, never wrapped"
+    );
+
+    // And the realistic version of the same danger: a problem whose bound is computable and
+    // far beyond what a score can carry is refused rather than scored.
+    let enormous = synthetic_with_occurrences(20_000_000);
+    let declared = evaluator_for(ConstraintType::PreferredTime)
+        .max_contribution(&enormous, &huge)
+        .expect("computable, and nowhere near scoreable");
+    assert!(declared > Score::SAFE_MAGNITUDE);
+    check_arithmetic(&enormous, std::slice::from_ref(&huge))
+        .expect_err("a bound beyond the safe magnitude is a refusal");
+
+    // And a problem with nothing in it bounds to nought rather than to overflow — the
+    // degenerate case the first R13 correction got wrong for `pairs(0)`.
+    let mut empty = big();
+    empty.activities.clear();
+    assert_eq!(
+        evaluator_for(ConstraintType::PreferredTime).max_contribution(&empty, &huge),
+        Some(0),
+        "nothing to place is nothing to penalise"
+    );
+}
+
+#[test]
+fn the_arithmetic_gate_refuses_an_unbounded_preference_configuration() {
+    // The whole point of extending the gate rather than only the bound: a configuration that
+    // cannot be scored exactly must be refused before anything is scored, for the thirteenth
+    // rule exactly as for the twelve.
+    let rules = vec![CompiledConstraint {
+        weight: CompiledConstraint::MAX_WEIGHT,
+        options: evara_core::scheduling::ConstraintOptions {
+            discouraged_weight: evara_core::scheduling::ConstraintOptions::MAX_PREFERENCE_WEIGHT,
+            unpreferred_weight: evara_core::scheduling::ConstraintOptions::MAX_PREFERENCE_WEIGHT,
+            ..evara_core::scheduling::ConstraintOptions::default()
+        },
+        ..CompiledConstraint::mandatory(ConstraintType::PreferredTime)
+    }];
+
+    // `medium` at the shipped weights is comfortably inside.
+    check_arithmetic(&big(), &rule_at_shipped_preference()).expect("an ordinary school fits");
+
+    // The same rule at the maximum of every factor over a large school is not.
+    let refusal = check_arithmetic(&synthetic_with_occurrences(200_000), &rules)
+        .expect_err("the product of three maxima over 200 000 occurrences cannot be carried");
+    match refusal {
+        ConstraintError::ArithmeticRangeExceeded { rule, .. } => {
+            assert_eq!(rule, "preferred-time", "and it names the rule to lower");
+        }
+        other => panic!("wrong refusal: {other}"),
+    }
+}
+
+/// `preferred-time` as a project that simply switched it on would run it.
+fn rule_at_shipped_preference() -> Vec<CompiledConstraint> {
+    vec![CompiledConstraint::mandatory(ConstraintType::PreferredTime)]
+}
+
+#[test]
+fn a_disabled_preference_rule_contributes_nothing_to_the_bound() {
+    // §11's requirement that a rule which is not in force does not inflate the aggregate.
+    // `Registry::compile` omits a disabled optional row entirely, so this is a property of
+    // the compiled set rather than of the bound arithmetic — asserted here because the two
+    // together are what the requirement means.
+    let row = evara_core::scheduling::StoredConstraint {
+        id: uuid::Uuid::from_u128(5),
+        type_key: String::from("preferred-time"),
+        level: String::from("SOFT"),
+        weight: CompiledConstraint::MAX_WEIGHT,
+        enabled: false,
+        params: String::from(r#"{"discouragedWeight": 10000, "unpreferredWeight": 10000}"#),
+        term: None,
+        applies_to: Vec::new(),
+    };
+    let compiled = Registry::compile(&[row], None).expect("a disabled row is valid");
+    let with_it = check_arithmetic(&big(), &compiled).expect("fits");
+    let without = check_arithmetic(&big(), &Registry::defaults()).expect("fits");
+    assert_eq!(
+        with_it.worst(),
+        without.worst(),
+        "a rule that is off contributes to no level of the bound"
     );
 }

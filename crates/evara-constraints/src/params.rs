@@ -72,12 +72,44 @@ const TEACHER_CEILING: &str = r#"{
   "additionalProperties": false
 }"#;
 
+/// The schema for `preferred-time`.
+///
+/// The two descriptions are the whole user-facing explanation of D52, so they say what the
+/// defaults mean rather than what the fields are named: a timetabler reading this form has to
+/// learn that discouraged bites immediately, that preferred is never a reward, and that the
+/// second field is what makes a preference matter at all.
+const PREFERRED_TIME: &str = r#"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Preferred and discouraged times",
+  "type": "object",
+  "properties": {
+    "discouragedWeight": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000,
+      "default": 1,
+      "title": "Cost of a discouraged period",
+      "description": "Charged once for each person, group, room or campus that marked a period discouraged, for every period the lesson occupies. Switching this rule on charges it straight away. Set it to zero to record discouraged times without scoring them."
+    },
+    "unpreferredWeight": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000,
+      "default": 0,
+      "title": "Cost of a period that is not preferred",
+      "description": "Zero by default, so preferred times cost nothing and earn nothing — a timetable can never score better than perfect, so there are no rewards. Raise this to make preferred times matter: every period that is not one then costs this much. It applies only to someone who actually marked a preferred time, so anybody who marked none is unaffected whatever you set."
+    }
+  },
+  "additionalProperties": false
+}"#;
+
 /// The JSON Schema for one constraint type's parameters.
 #[must_use]
 pub fn schema_of(constraint_type: ConstraintType) -> &'static str {
     match constraint_type {
         ConstraintType::DurationContiguous => DURATION_CONTIGUOUS,
         ConstraintType::TeacherMaxPerDay | ConstraintType::TeacherMaxPerCycle => TEACHER_CEILING,
+        ConstraintType::PreferredTime => PREFERRED_TIME,
         ConstraintType::TeacherClash
         | ConstraintType::StudentClash
         | ConstraintType::RoomClash
@@ -159,6 +191,14 @@ pub(crate) fn parse(
                 }
                 options.max_periods = Some(periods);
             }
+            (ConstraintType::PreferredTime, "discouragedWeight") => {
+                options.discouraged_weight =
+                    preference_weight(held, "discouragedWeight", &invalid)?;
+            }
+            (ConstraintType::PreferredTime, "unpreferredWeight") => {
+                options.unpreferred_weight =
+                    preference_weight(held, "unpreferredWeight", &invalid)?;
+            }
             _ => {
                 return Err(invalid(format!(
                     "`{field}` is not a parameter of this rule"
@@ -167,6 +207,40 @@ pub(crate) fn parse(
         }
     }
     Ok(options)
+}
+
+/// One of `preferred-time`'s two weights, bounded and never clamped.
+///
+/// Both fields have identical validation, so they share it: a second copy would be the place
+/// the two bounds eventually differ. **Refused rather than clamped** — `CLAUDE.md`'s rule
+/// about a stored value that cannot be read applies to one that is out of range, and silently
+/// lowering a weight a school typed would make its timetable score differently from the
+/// configuration it can see.
+///
+/// `null` is **not** accepted, unlike `maxPeriods`. There, `null` is the explicit "no
+/// override" and is a third state; here zero already expresses "do not charge this", so a
+/// null would be a second spelling of a value that exists.
+fn preference_weight(
+    held: &serde_json::Value,
+    field: &str,
+    invalid: &impl Fn(String) -> ConstraintError,
+) -> Result<i64, ConstraintError> {
+    let weight = held
+        .as_i64()
+        .ok_or_else(|| invalid(format!("`{field}` must be a whole number")))?;
+    if weight < 0 {
+        return Err(invalid(format!(
+            "`{field}` is a penalty and cannot be negative: a timetable can never score \
+             better than perfect, so there is no reward to express"
+        )));
+    }
+    if weight > ConstraintOptions::MAX_PREFERENCE_WEIGHT {
+        return Err(invalid(format!(
+            "`{field}` must be {} or less",
+            ConstraintOptions::MAX_PREFERENCE_WEIGHT
+        )));
+    }
+    Ok(weight)
 }
 
 #[cfg(test)]

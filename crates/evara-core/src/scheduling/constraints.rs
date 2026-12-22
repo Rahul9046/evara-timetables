@@ -106,6 +106,8 @@ pub enum ConstraintType {
     TeacherMaxPerCycle,
     /// A declared periods-per-cycle target must have occurrences to place.
     PeriodsPerCycle,
+    /// A placement should respect the preferred and discouraged times a school entered.
+    PreferredTime,
 }
 
 impl ConstraintType {
@@ -125,6 +127,7 @@ impl ConstraintType {
             Self::TeacherMaxPerDay => "teacher-max-per-day",
             Self::TeacherMaxPerCycle => "teacher-max-per-cycle",
             Self::PeriodsPerCycle => "periods-per-cycle",
+            Self::PreferredTime => "preferred-time",
         }
     }
 
@@ -159,6 +162,7 @@ impl ConstraintType {
             Self::TeacherMaxPerDay,
             Self::TeacherMaxPerCycle,
             Self::PeriodsPerCycle,
+            Self::PreferredTime,
         ]
     }
 
@@ -176,6 +180,10 @@ impl ConstraintType {
     #[must_use]
     pub const fn default_level(self) -> ConstraintLevel {
         match self {
+            // **The first `SOFT` type in the registry.** A discouraged time is a preference,
+            // and a preference that outranked a clash would not be one -- `SOLVER.md` §3's
+            // third level exists for exactly this and has had no occupant until M14 Stage 3.
+            Self::PreferredTime => ConstraintLevel::Soft,
             Self::ActivityScheduled | Self::PeriodsPerCycle => ConstraintLevel::Medium,
             // The two M14 ceilings are HARD per the roadmap, and the M14 proposal's §8.6 is
             // why that is safe during construction: an empty arrangement is at zero load and
@@ -221,7 +229,13 @@ impl ConstraintType {
             // M14's three. A school that has not asked for a workload ceiling or a
             // periods-per-cycle check has not asked for its timetable to be reshaped, so these
             // are off until a row turns them on -- see [`ConstraintType::runs_unconfigured`].
-            Self::TeacherMaxPerDay | Self::TeacherMaxPerCycle | Self::PeriodsPerCycle => false,
+            Self::TeacherMaxPerDay
+            | Self::TeacherMaxPerCycle
+            | Self::PeriodsPerCycle
+            // Stage 3's, and the same reasoning: a school that entered availability
+            // preferences and never asked for them to be scored has not asked for its
+            // timetable to be reshaped around them.
+            | Self::PreferredTime => false,
         }
     }
 
@@ -249,7 +263,10 @@ impl ConstraintType {
     pub const fn reads_options(self) -> bool {
         matches!(
             self,
-            Self::DurationContiguous | Self::TeacherMaxPerDay | Self::TeacherMaxPerCycle
+            Self::DurationContiguous
+                | Self::TeacherMaxPerDay
+                | Self::TeacherMaxPerCycle
+                | Self::PreferredTime
         )
     }
 
@@ -266,9 +283,12 @@ impl ConstraintType {
             Self::TeacherClash | Self::StudentClash | Self::RoomClash | Self::RoomTypeRequired => {
                 ConstraintFamily::ClashesAndCapacity
             }
-            Self::EntityUnavailable | Self::NoTeachingInPeriod | Self::ActivityFixed => {
-                ConstraintFamily::AvailabilityAndTime
-            }
+            Self::EntityUnavailable
+            | Self::NoTeachingInPeriod
+            | Self::ActivityFixed
+            // The soft half of the same stored rows `entity-unavailable` reads the hard half
+            // of, so it belongs beside it rather than in a family of its own.
+            | Self::PreferredTime => ConstraintFamily::AvailabilityAndTime,
             Self::DurationContiguous | Self::ActivityScheduled | Self::PeriodsPerCycle => {
                 ConstraintFamily::FrequencyAndDistribution
             }
@@ -298,6 +318,7 @@ impl ConstraintType {
             Self::TeacherMaxPerDay => "Teaching periods a day",
             Self::TeacherMaxPerCycle => "Teaching periods a cycle",
             Self::PeriodsPerCycle => "Lessons entered against the course target",
+            Self::PreferredTime => "Preferred and discouraged times",
         }
     }
 
@@ -352,6 +373,11 @@ impl ConstraintType {
             Self::PeriodsPerCycle => {
                 "A course that says how many periods a cycle it needs has that many lessons \
                  entered against it. Whether they are placed is a separate check."
+            }
+            Self::PreferredTime => {
+                "A lesson placed at a discouraged time costs; one placed at a preferred time \
+                 costs nothing. Unavailable times are refused by a separate rule and are \
+                 never charged twice here."
             }
         }
     }
@@ -553,7 +579,17 @@ impl ConstraintLevel {
 /// Schema each type publishes lives beside its evaluator in `evara-constraints`, which is the
 /// only place that parses a stored `params` string, and it is what stops
 /// `duration-contiguous` being configured with a `max`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+///
+/// # `Default` is written out rather than derived, and that is load-bearing
+///
+/// `discouraged_weight` ships at **1**, so a derived `Default` would hand every caller a
+/// zero and `preferred-time` would silently score nothing — including
+/// [`CompiledConstraint::mandatory`], which is what the registry, the fixtures and most tests
+/// build a constraint with. A rule that produces no penalty passes every property in the
+/// differential gate vacuously, which is the failure M14 Stage 1 found twice and the Stage 2
+/// audit found twice more. So the shipped default lives here, once, and
+/// `the_shipped_defaults_are_the_documented_ones` asserts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConstraintOptions {
     /// Whether a multi-period occurrence may span a non-teaching period.
@@ -576,6 +612,41 @@ pub struct ConstraintOptions {
     /// Bounded by [`ConstraintOptions::MAX_PERIODS`] at the schema boundary, which is half of
     /// why the score arithmetic cannot overflow — see [`CompiledConstraint::MAX_WEIGHT`].
     pub max_periods: Option<i64>,
+    /// Penalty units per *(entity, occupied period)* the school marked `DISCOURAGED`.
+    ///
+    /// Read by `preferred-time` and by nothing else. **Ships at 1** — D52 — so enabling the
+    /// rule makes a discouraged placement cost something without any further configuration,
+    /// which is the only reading under which `DISCOURAGED` is not still inert.
+    ///
+    /// Zero is a real answer and not an unset value: it means *"record my discouraged times
+    /// but do not score them"*, which a school combining this with a positive
+    /// [`ConstraintOptions::unpreferred_weight`] is entitled to ask for.
+    pub discouraged_weight: i64,
+    /// Penalty units per *(entity, occupied period)* that is **not** preferred, and only for
+    /// an entity that has at least one **effective** preferred slot.
+    ///
+    /// Read by `preferred-time` and by nothing else. **Ships at 0** — D52 — because a default
+    /// of 1 would change the timetable every existing project generates on the day the rule
+    /// is switched on, and because scoring the absence of a preference for a school that
+    /// stated none would penalise every school that never used the feature.
+    ///
+    /// The guard is the whole of it: only an entity that has *said* it prefers something has
+    /// said anything about where it does not. "Effective" is the correction the Stage 3
+    /// review required — a preferred slot that an `UNAVAILABLE` row overrides is not a
+    /// preference anybody can honour, so it does not arm this penalty.
+    pub unpreferred_weight: i64,
+}
+
+impl Default for ConstraintOptions {
+    /// The shipped configuration of every option, which is **not** all zeroes.
+    fn default() -> Self {
+        Self {
+            allow_break_span: false,
+            max_periods: None,
+            discouraged_weight: 1,
+            unpreferred_weight: 0,
+        }
+    }
 }
 
 impl ConstraintOptions {
@@ -587,6 +658,25 @@ impl ConstraintOptions {
     /// hopefully safe (R13). Ten thousand periods is about thirty years of teaching in one
     /// cycle.
     pub const MAX_PERIODS: i64 = 10_000;
+
+    /// The largest `discouragedWeight` or `unpreferredWeight` any schema accepts.
+    ///
+    /// # Why 10 000, and what it does and does not guarantee
+    ///
+    /// These two are **multipliers on top of** the instance weight: one *(entity, period)*
+    /// pair costs `weight × (discouragedWeight + unpreferredWeight)`, so the pair of them can
+    /// raise the effective weight of this rule to `MAX_WEIGHT × 2 × MAX_PREFERENCE_WEIGHT`.
+    /// Bounding them keeps that product — and the bound arithmetic that computes it — inside
+    /// `i64` with room to spare, and refuses a figure that is meaningless anyway: ten
+    /// thousand penalty units for one period of one teacher's mild dislike is already four
+    /// orders of magnitude past any weighting a school would express.
+    ///
+    /// **What it does not do is guarantee the aggregate fits.** That was precisely R13's
+    /// first error — a per-item ceiling is not an aggregate bound — and the guarantee still
+    /// comes from `evara_constraints::check_arithmetic`, which sums each rule's own
+    /// `max_contribution` over the real problem and refuses the run. This constant exists so
+    /// that sum cannot overflow while being computed, not in place of it.
+    pub const MAX_PREFERENCE_WEIGHT: i64 = 10_000;
 }
 
 /// What a constraint instance was narrowed to.

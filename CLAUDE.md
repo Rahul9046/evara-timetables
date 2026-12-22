@@ -634,6 +634,28 @@ arithmetic safety from the size of the largest problem anyone has benchmarked; t
 limit on what a school may load.
 **R13 closed; no migration and no persisted-format change.**
 
+**A preference is a cost, never a reward, and a preference nobody can reach is not one.**
+M14 Stage 3's `preferred-time` is the **thirteenth** type and the **first `SOFT`** one — nine
+mandatory, four optional, every optional one off until a row turns it on. It charges per
+*(entity, occupied period)* over the section's teachers, its audience groups, the assigned
+room and **the section's campus** (`SectionFact::campus`, the field
+`RoomFact::is_candidate_for` already takes — never the room's campuses, of which a shared room
+has several, and never `TimeslotFact::campus`, which is display-only). `discouragedWeight`
+ships at 1 and `unpreferredWeight` at 0 (**D52**), the two are **additive** on a discouraged
+slot, and `UNAVAILABLE` charges **nothing** here because `entity-unavailable` already refuses
+it — one stored row is never counted twice. The `unpreferredWeight` guard reads
+`has_effective_preference`, which asks `status` rather than the preferred mask: a `PREFERRED`
+row an `UNAVAILABLE` row overrides is a preference no placement can honour, and arming the
+penalty from one would charge every legal slot for not being a forbidden one. Both parameters
+are bounded by `ConstraintOptions::MAX_PREFERENCE_WEIGHT` and **refused, never clamped**; the
+aggregate guarantee is still `check_arithmetic`'s, not the parameter bound's. The rule is
+`Dependency::Local` with **no cell, no new `CellKind` and no new `Problem` field** — the
+compiled availability index already carried the masks. `AvailabilityRule::weight` stays
+**dropped** (proposal §9.5): the instance weight and its two parameters are the whole of the
+configuration, and no per-slot weight is added. **Stage 3 scores preferences and optimises
+nothing** — a violation is found, reported and scored, and no lesson moves to avoid one.
+
+
 ## 5. Process
 
 - **Work the current phase only.** Phases exist so each one ships something

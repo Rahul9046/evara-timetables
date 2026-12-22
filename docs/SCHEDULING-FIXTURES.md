@@ -329,6 +329,7 @@ room from every candidate set, independent of capacity.
 | `missing-availability-context` | `V11`'s documented default — no rules means available |
 | `custom-rotating-cycle` | ADR 0033 test 14, ADR 0035 test 16 — six-day rotation, no weekday read |
 | `workload-and-targets` | M14 Stage 2 — two stored teacher ceilings, a teacher with none, and courses declaring more, exactly and nothing |
+| `discouraged-afternoons` | M14 Stage 3 — availability **preferences** over all four entity kinds: a teacher discouraged over the last two periods of each day, a teacher who marked a preference, a teacher whose only preferred slot an `UNAVAILABLE` row overrides, and a discouraged group, room and campus. A feasible alternative outside every discouraged period exists; finding it is Stage 4's job. `preferred-time` is off, so its findings are empty until a row turns the rule on |
 
 The edge cases are deliberately **not** piled into the medium fixture. Each focused fixture is
 small enough to read in full, which is what makes a failing assertion diagnosable.

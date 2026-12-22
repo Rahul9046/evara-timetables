@@ -761,6 +761,18 @@ impl SchoolBuilder {
         self.availability.push((entity, slot, status));
     }
 
+    /// Whether one materialised slot is a teaching period.
+    ///
+    /// Read from the grid this builder has already produced, so a fixture naming teaching
+    /// slots moves with its bell schedule instead of hard-coding indices that a change to the
+    /// period list would silently invalidate.
+    #[must_use]
+    pub fn is_teaching_slot(&self, slot: TimeslotIx) -> bool {
+        self.timeslots
+            .get(slot.get())
+            .is_some_and(|fact| fact.is_teaching)
+    }
+
     /// The schedules that have slots in the grid: `G`.
     #[must_use]
     pub fn materialised_schedules(&self) -> Vec<BellScheduleIx> {

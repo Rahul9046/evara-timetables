@@ -493,6 +493,33 @@ impl UnavailabilityIndex {
         self.unavailable.iter().map(|held| held.entity)
     }
 
+    /// Whether this entity has at least one slot that is **effectively** preferred.
+    ///
+    /// # The word "effectively" is the whole of it
+    ///
+    /// A `PREFERRED` row and an `UNAVAILABLE` row can name the same slot, and
+    /// [`UnavailabilityIndex::status`] resolves that to `Unavailable` — a slot both forbidden
+    /// and preferred is forbidden. So an entity whose *every* preferred slot is overridden
+    /// has a non-empty preferred mask and no preference anybody can honour.
+    ///
+    /// That distinction is load-bearing for `preferred-time`, whose `unpreferredWeight` is
+    /// armed only for an entity that has stated a preference: reading the raw mask would arm
+    /// it from a preference that cannot be satisfied, and then charge every legal slot for
+    /// not being one of the forbidden ones. The result would be a penalty a school could not
+    /// remove by moving the lesson anywhere.
+    ///
+    /// Computed by asking [`UnavailabilityIndex::status`] rather than by subtracting masks,
+    /// so the precedence this answer depends on is the one implementation of it and the two
+    /// cannot drift.
+    #[must_use]
+    pub fn has_effective_preference(&self, entity: AvailabilityEntity) -> bool {
+        let Some(mask) = Self::mask(&self.preferred, entity) else {
+            return false;
+        };
+        mask.iter()
+            .any(|slot| self.status(entity, slot) == SlotAvailability::Preferred)
+    }
+
     /// One entity's mask in one table.
     fn mask(table: &[EntitySlots], entity: AvailabilityEntity) -> Option<&SlotMask> {
         table

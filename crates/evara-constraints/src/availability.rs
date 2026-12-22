@@ -34,7 +34,8 @@
 
 use evara_core::scheduling::{
     ActivityIx, AffectedSet, AvailabilityEntity, CellKey, CompiledConstraint, ConstraintType,
-    Dependency, EntityKind, EntityRef, Explanation, Problem, TimeslotIx, Violation, ViolationSink,
+    Dependency, EntityKind, EntityRef, Explanation, Problem, SectionFact, TimeslotIx, Violation,
+    ViolationSink,
 };
 
 use crate::occupancy::{Occupancy, Placed, day_label};
@@ -185,6 +186,64 @@ fn check_one(
         return;
     };
 
+    for (entity, reference) in occupied_entities(problem, section, placed, false) {
+        let Some(slot) = first_forbidden(problem, &placed.span.slots, entity) else {
+            continue;
+        };
+        out.push(Violation {
+            constraint_type: ConstraintType::EntityUnavailable,
+            level: constraint.level,
+            constraint_id: constraint.id,
+            penalty: -constraint.weight,
+            activities: vec![placed.activity],
+            subject: reference,
+            related: vec![EntityRef::new(
+                EntityKind::ClassSection,
+                section.id,
+                section.name.clone(),
+            )],
+            cycle_day: Some(placed.span.cycle_day),
+            span: Some(placed.span.interval),
+            detail: slot_label(problem, slot, placed.span.cycle_day),
+        });
+    }
+}
+
+/// Which availability entities one placed occurrence involves, deterministically ordered and
+/// free of duplicates.
+///
+/// # One implementation, two rules
+///
+/// `entity-unavailable` reads the hard half of these stored rows and `preferred-time` the
+/// soft half, and `CLAUDE.md` §2's most important rule applies to the question *"which
+/// entities does this placement involve?"* exactly as it does to a clash predicate: two
+/// copies would eventually disagree about whether a co-teacher or a shared room counts, and
+/// then the hard refusal and the soft penalty would be about different placements.
+///
+/// # The campus, and why it is a parameter rather than a fourth loop
+///
+/// The proposal contradicts itself here — §5.2's reference strategy lists *"teachers,
+/// audience groups, room"* and §9.3 lists all four of `AvailabilityEntity`'s kinds — so
+/// Stage 3 resolved it against what the code already does. `entity-unavailable` consults
+/// **three** kinds and documents why: an occurrence does not occupy a campus, its room does.
+/// Changing that is changing a hard availability check, which Stage 3 is not permitted to do.
+///
+/// So `include_campus` is `false` for the hard rule, preserving it exactly, and `true` for
+/// the soft one. The campus is the **section's** — `SectionFact::campus`, the same field
+/// `RoomFact::is_candidate_for` already takes as `section_campus` — and not the room's and
+/// not the slot's. That matters: a room reachable from three campuses has three
+/// ([ADR 0014](../../../../docs/adr/0014-rooms-shared-across-campuses.md)), so charging
+/// through the room would multiply a shared hall's penalty by its sharing; and
+/// `TimeslotFact::campus` is documented as display-only and must never become a scheduling
+/// input. `SectionFact::campus` is the one singular, compiled, already-authoritative answer,
+/// and `None` means *not campus-constrained*, which is no applicable campus rather than a
+/// campus of zero.
+pub(crate) fn occupied_entities(
+    problem: &Problem,
+    section: &SectionFact,
+    placed: &Placed,
+    include_campus: bool,
+) -> Vec<(AvailabilityEntity, EntityRef)> {
     let mut involved: Vec<(AvailabilityEntity, EntityRef)> = Vec::new();
     for teacher in &section.teachers {
         if let Some(fact) = problem.teachers.get(teacher.get()) {
@@ -210,28 +269,24 @@ fn check_one(
             EntityRef::new(EntityKind::Room, fact.id, fact.name.clone()),
         ));
     }
-
-    for (entity, reference) in involved {
-        let Some(slot) = first_forbidden(problem, &placed.span.slots, entity) else {
-            continue;
-        };
-        out.push(Violation {
-            constraint_type: ConstraintType::EntityUnavailable,
-            level: constraint.level,
-            constraint_id: constraint.id,
-            penalty: -constraint.weight,
-            activities: vec![placed.activity],
-            subject: reference,
-            related: vec![EntityRef::new(
-                EntityKind::ClassSection,
-                section.id,
-                section.name.clone(),
-            )],
-            cycle_day: Some(placed.span.cycle_day),
-            span: Some(placed.span.interval),
-            detail: slot_label(problem, slot, placed.span.cycle_day),
-        });
+    if include_campus
+        && let Some(campus) = section.campus
+        && let Some(fact) = problem.context.campuses.get(campus.get())
+    {
+        involved.push((
+            AvailabilityEntity::Campus { campus },
+            EntityRef::new(EntityKind::Campus, fact.id, fact.name.clone()),
+        ));
     }
+
+    // **Deduplicated, and not merely sorted.** A section that names one teacher twice, or two
+    // audience entries resolving to one group, would otherwise be charged twice for one
+    // person's single opinion about one period. `AvailabilityEntity` is the identity that
+    // matters — the `EntityRef` beside it is wording — so the dedup is on the entity and the
+    // first reference survives.
+    involved.sort_by_key(|(entity, _)| *entity);
+    involved.dedup_by(|(a, _), (b, _)| a == b);
+    involved
 }
 
 /// The first slot of the span the entity may not be placed in.

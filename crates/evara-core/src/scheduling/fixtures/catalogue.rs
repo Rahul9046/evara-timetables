@@ -105,6 +105,8 @@ pub enum FixtureKind {
     CustomRotatingCycle,
     /// Stored teacher ceilings and declared course targets — M14 Stage 2's three inputs.
     WorkloadAndTargets,
+    /// Preferred and discouraged availability over every entity kind — Stage 3's inputs.
+    DiscouragedAfternoons,
 }
 
 impl FixtureKind {
@@ -137,6 +139,7 @@ impl FixtureKind {
             Self::MissingAvailabilityContext,
             Self::CustomRotatingCycle,
             Self::WorkloadAndTargets,
+            Self::DiscouragedAfternoons,
         ]
     }
 
@@ -169,6 +172,7 @@ impl FixtureKind {
             Self::MissingAvailabilityContext => "missing-availability-context",
             Self::CustomRotatingCycle => "custom-rotating-cycle",
             Self::WorkloadAndTargets => "workload-and-targets",
+            Self::DiscouragedAfternoons => "discouraged-afternoons",
         }
     }
 
@@ -215,6 +219,7 @@ impl FixtureKind {
             Self::MissingAvailabilityContext => missing_availability_context(seed),
             Self::CustomRotatingCycle => custom_rotating_cycle(seed),
             Self::WorkloadAndTargets => workload_and_targets(seed),
+            Self::DiscouragedAfternoons => discouraged_afternoons(seed),
         }
     }
 
@@ -356,6 +361,12 @@ const PURPOSES: &[(&str, &str)] = &[
         "custom-rotating-cycle",
         "A six-day rotation with two schedules: resolution \
                  and overlap read no weekday. ADR 0033 test 14, ADR 0035 test 16.",
+    ),
+    (
+        "discouraged-afternoons",
+        "Preferred and discouraged availability over all four entity kinds, with a \
+                 feasible alternative outside the discouraged periods. M14 Stage 3's \
+                 `preferred-time` fixture; the rule is off until a row turns it on.",
     ),
     (
         "workload-and-targets",
@@ -3300,6 +3311,224 @@ fn custom_rotating_cycle(seed: u64) -> SchedulingFixture {
 // =======================================================================================
 
 /// Wraps one finished problem into a fixture.
+/// A school that has said when it would rather teach, and when it would rather not.
+///
+/// # What it carries, and why each piece is here
+///
+/// Four teaching periods a day over two days, and the **last two of each day are discouraged
+/// for one teacher** — the "afternoons" of the name. Every other `AvailabilityEntity` kind is
+/// represented too, because `preferred-time` reads all four and a fixture covering one would
+/// let the other three pass vacuously:
+///
+/// | Entity | What it says |
+/// | --- | --- |
+/// | `A. Afternoons` (teacher) | `DISCOURAGED` over P3 and P4 of both days |
+/// | `B. Mornings` (teacher) | `PREFERRED` over P1 and P2 of Day 1 — so `unpreferredWeight` is armed for them and not for anybody else |
+/// | `C. Overridden` (teacher) | `PREFERRED` over P1 of Day 1 **and `UNAVAILABLE` over the same slot**, so their only stated preference is unreachable and the effective guard must read `false` |
+/// | `9A` (group) | `DISCOURAGED` over P4 of Day 1 |
+/// | `Room 2` (room) | `DISCOURAGED` over P4 of Day 1 |
+/// | `Main Campus` (campus) | `DISCOURAGED` over P4 of Day 2 |
+///
+/// **A feasible alternative exists**: eight teaching slots against five occurrences, with P1
+/// and P2 of both days free of every discouragement, so a school reading a finding here is not
+/// being told to move a lesson somewhere it cannot go. Stage 3 does not require the
+/// construction solver to *find* that alternative — that is Stage 4 — only that the penalty is
+/// real and the remedy exists.
+///
+/// The co-taught section and the two-group section are what make the summing assertions
+/// non-vacuous: one occurrence of `Mathematics 9A` involves two teachers and two groups, so a
+/// discouraged period charges once for each rather than once for the lesson.
+fn discouraged_afternoons(seed: u64) -> SchedulingFixture {
+    let mut builder = SchoolBuilder::new(
+        seed,
+        school_name(seed, 0),
+        "Two-day cycle",
+        CycleKind::Custom,
+    );
+    builder.term("Autumn");
+    let campus = builder.add_campus("Main Campus");
+    builder.add_cycle_days(&["Day 1", "Day 2"], 2);
+    let schedule = builder.add_bell_schedule("Standard Day", Some(campus), &two_run_day());
+    let slots = builder.materialise(schedule);
+
+    let general = builder.add_room_type("General Classroom");
+    let room_one = builder.add_room(
+        RoomFactSpec::new("Room 1", 30)
+            .on_campus(campus)
+            .of_type(general),
+    );
+    let room_two = builder.add_room(
+        RoomFactSpec::new("Room 2", 30)
+            .on_campus(campus)
+            .of_type(general),
+    );
+
+    let afternoons = builder.add_teacher(TeacherFactSpec::new("A. Afternoons"));
+    let mornings = builder.add_teacher(TeacherFactSpec::new("B. Mornings"));
+    let overridden = builder.add_teacher(TeacherFactSpec::new("C. Overridden"));
+
+    let nine_a = builder.add_group(GroupSpec::new("9A", GroupKind::Class).sized(26));
+    let nine_b = builder.add_group(GroupSpec::new("9B", GroupKind::Class).sized(24));
+    builder.declare_overlap(nine_a, nine_b, Overlap::Disjoint);
+
+    // Co-taught and taught to two groups: four applicable entities before the room and the
+    // campus, which is what makes "contributions are summed" testable.
+    let maths = builder.add_section(
+        SectionSpec::new("Mathematics 9A")
+            .at(campus)
+            .taught_by(afternoons)
+            .taught_by(mornings)
+            .taught_to(nine_a)
+            .taught_to(nine_b)
+            .declares_periods(3),
+    );
+    builder.add_activities(maths, &[2, 1]);
+
+    // One teacher, one group: the single-entity case, and a double period for the
+    // per-occupied-period arithmetic.
+    let english = builder.add_section(
+        SectionSpec::new("English 9A")
+            .at(campus)
+            .taught_by(afternoons)
+            .taught_to(nine_a)
+            .declares_periods(2),
+    );
+    builder.add_activities(english, &[2]);
+
+    // The teacher whose only preference is overridden, so an arrangement cannot satisfy it.
+    let science = builder.add_section(
+        SectionSpec::new("Science 9B")
+            .at(campus)
+            .taught_by(overridden)
+            .taught_to(nine_b)
+            .declares_periods(2),
+    );
+    builder.add_activities(science, &[1, 1]);
+
+    // Named through the builder's own grid rather than by arithmetic on raw indices, so a
+    // change to `two_run_day` moves these rows with it.
+    let teaching: Vec<_> = slots
+        .iter()
+        .copied()
+        .filter(|slot| builder.is_teaching_slot(*slot))
+        .collect();
+    discourage_the_afternoons(
+        &mut builder,
+        &teaching,
+        &Preferences {
+            discouraged: afternoons,
+            preferring: mornings,
+            overridden,
+            group: nine_a,
+            room: room_two,
+            campus,
+        },
+    );
+    let _ = room_one;
+
+    one_problem(
+        FixtureKind::DiscouragedAfternoons,
+        seed,
+        builder.finish(),
+        Expectations {
+            notes: vec![
+                "Carries M14 Stage 3's inputs: discouraged periods for a teacher, a group, a \
+                 room and a campus; preferred periods for one teacher; and a preferred period \
+                 another teacher is simultaneously unavailable for, which is a stated \
+                 preference no arrangement can honour. `preferred-time` is optional and off, \
+                 so this fixture's findings are empty until a configuration turns it on. A \
+                 feasible alternative outside every discouraged period exists; finding it is \
+                 Stage 4's job, not this fixture's."
+                    .to_owned(),
+            ],
+            ..Expectations::default()
+        },
+    )
+}
+
+/// Who says what, in [`discourage_the_afternoons`].
+struct Preferences {
+    discouraged: TeacherIx,
+    preferring: TeacherIx,
+    overridden: TeacherIx,
+    group: GroupIx,
+    room: RoomIx,
+    campus: CampusIx,
+}
+
+/// The availability rows of the `discouraged-afternoons` fixture.
+///
+/// Split from the builder above because the school and what it has *said about* the school
+/// are two separate things to read, and together they are past the length a single function
+/// should reach.
+///
+/// `teaching` is every teaching slot in cycle order, so the first four are day one and the
+/// next four are day two.
+fn discourage_the_afternoons(
+    builder: &mut SchoolBuilder,
+    teaching: &[TimeslotIx],
+    who: &Preferences,
+) {
+    let day_one: Vec<_> = teaching.iter().copied().take(4).collect();
+    let day_two: Vec<_> = teaching.iter().copied().skip(4).take(4).collect();
+
+    // The afternoons of the name: the last two teaching periods of each day.
+    for slot in day_one.iter().skip(2).chain(day_two.iter().skip(2)) {
+        builder.restrict(
+            AvailabilityEntity::Teacher {
+                teacher: who.discouraged,
+            },
+            *slot,
+            AvailabilityStatus::Discouraged,
+        );
+    }
+    // A stated preference, which arms `unpreferredWeight` for this teacher and nobody else.
+    for slot in day_one.iter().take(2) {
+        builder.restrict(
+            AvailabilityEntity::Teacher {
+                teacher: who.preferring,
+            },
+            *slot,
+            AvailabilityStatus::Preferred,
+        );
+    }
+    // Both rows on one slot. `status` resolves to `Unavailable`, so the preference is stated
+    // and unreachable — the case `has_effective_preference` exists to get right.
+    if let Some(first) = day_one.first() {
+        for status in [
+            AvailabilityStatus::Preferred,
+            AvailabilityStatus::Unavailable,
+        ] {
+            builder.restrict(
+                AvailabilityEntity::Teacher {
+                    teacher: who.overridden,
+                },
+                *first,
+                status,
+            );
+        }
+    }
+    if let Some(last) = day_one.last() {
+        builder.restrict(
+            AvailabilityEntity::Group { group: who.group },
+            *last,
+            AvailabilityStatus::Discouraged,
+        );
+        builder.restrict(
+            AvailabilityEntity::Room { room: who.room },
+            *last,
+            AvailabilityStatus::Discouraged,
+        );
+    }
+    if let Some(last) = day_two.last() {
+        builder.restrict(
+            AvailabilityEntity::Campus { campus: who.campus },
+            *last,
+            AvailabilityStatus::Discouraged,
+        );
+    }
+}
+
 fn one_problem(
     kind: FixtureKind,
     seed: u64,

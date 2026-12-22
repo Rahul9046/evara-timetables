@@ -2956,3 +2956,189 @@ fn a_cell_rule_that_forgets_the_day_it_left_is_caught() {
         "an incomplete footprint must be caught by the score identity"
     );
 }
+
+// =======================================================================================
+// The Stage 3 negative control: a preference contribution that goes missing
+// =======================================================================================
+
+/// `preferred-time` with the **room** dropped from its narrowed query.
+///
+/// The mutation is the one a real implementation would make by accident: the sweep resolves
+/// every entity the occurrence involves, and the narrowed path resolves one fewer. The
+/// arithmetic is right, the rule is genuinely local and its arity is one — only the entity
+/// list differs, and only on the involving side.
+///
+/// A room-only move then changes the reference score and not the running one, which is exactly
+/// what `differential.rs`'s property 1 and the identity exist to catch. Written as a control
+/// because a gate that cannot fail proves nothing about the rule that passes it.
+struct RoomBlindPreference;
+
+impl ConstraintEvaluator for RoomBlindPreference {
+    fn constraint_type(&self) -> ConstraintType {
+        ConstraintType::PreferredTime
+    }
+
+    fn param_schema(&self) -> &'static str {
+        "{}"
+    }
+
+    fn evaluate(
+        &self,
+        problem: &Problem,
+        occupancy: &Occupancy<'_>,
+        constraint: &CompiledConstraint,
+        out: &mut ViolationSink,
+    ) {
+        crate::preference::PreferredTime.evaluate(problem, occupancy, constraint, out);
+    }
+
+    fn evaluate_involving(
+        &self,
+        problem: &Problem,
+        occupancy: &Occupancy<'_>,
+        constraint: &CompiledConstraint,
+        activity: ActivityIx,
+        out: &mut ViolationSink,
+    ) {
+        // The same question, asked of an arrangement in which this occurrence has no room.
+        // Everything else about the answer is identical, so the only thing that can differ is
+        // the room's contribution.
+        let mut roomless = occupancy.assignment().clone();
+        if let Some(placement) = roomless.placement(activity) {
+            roomless.place(
+                activity,
+                Placement {
+                    timeslot: placement.timeslot,
+                    room: None,
+                },
+            );
+        }
+        let blind = Occupancy::of(problem, &roomless);
+        crate::preference::PreferredTime
+            .evaluate_involving(problem, &blind, constraint, activity, out);
+    }
+
+    fn affected(
+        &self,
+        _problem: &Problem,
+        _constraint: &CompiledConstraint,
+        changed: ActivityIx,
+    ) -> evara_core::scheduling::AffectedSet {
+        evara_core::scheduling::AffectedSet::of(vec![changed])
+    }
+
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        crate::preference::PreferredTime.max_contribution(problem, constraint)
+    }
+
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
+    }
+
+    fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
+        explanation(problem, violation, violation.detail.clone())
+    }
+}
+
+/// The `discouraged-afternoons` fixture with every room discouraged somewhere, so a room's
+/// contribution is never zero and the control has something to lose.
+fn preference_problem() -> Problem {
+    use evara_core::scheduling::{AvailabilityEntity, AvailabilityStatus, RoomIx};
+
+    let found = evara_core::scheduling::fixtures::fixture("discouraged-afternoons", 2026)
+        .expect("in the catalogue");
+    let mut problem = found.problem().clone();
+    for at in 0..problem.rooms.len() {
+        let room = RoomIx::new(u32::try_from(at).unwrap_or(0));
+        for slot in 0..problem.timeslots.len() {
+            if slot % 2 == 0 {
+                problem.unavailable.insert(
+                    AvailabilityEntity::Room { room },
+                    evara_core::scheduling::TimeslotIx::new(u32::try_from(slot).unwrap_or(0)),
+                    AvailabilityStatus::Discouraged,
+                );
+            }
+        }
+    }
+    problem
+}
+
+/// `preferred-time` at both weights, as a rule this module can drive.
+fn preference_rule(evaluator: &'static dyn ConstraintEvaluator) -> Rule {
+    Rule {
+        evaluator,
+        constraint: CompiledConstraint {
+            weight: 3,
+            options: evara_core::scheduling::ConstraintOptions {
+                discouraged_weight: 2,
+                unpreferred_weight: 1,
+                ..evara_core::scheduling::ConstraintOptions::default()
+            },
+            ..CompiledConstraint::mandatory(ConstraintType::PreferredTime)
+        },
+    }
+}
+
+#[test]
+fn the_real_preference_rule_keeps_the_identity() {
+    // The base of the control below: the unmutated rule must pass, or the control would be
+    // detecting the test rather than the mutation.
+    let problem = preference_problem();
+    for seed in [3_u64, 19, 41] {
+        identity_holds(
+            &problem,
+            &[preference_rule(&crate::preference::PreferredTime)],
+            seed,
+            24,
+        )
+        .expect("preferred-time is local and its narrowed query is complete");
+    }
+}
+
+#[test]
+fn a_preference_contribution_that_goes_missing_is_detected() {
+    // **The Stage 3 negative control.** Drop one entity's contribution from the narrowed
+    // query and the identity breaks on the first room-only move. If this ever passes, the
+    // gate has stopped being able to see a missing preference and every property it asserts
+    // about `preferred-time` is worthless.
+    let problem = preference_problem();
+    let broke = [3_u64, 19, 41].iter().any(|seed| {
+        identity_holds(
+            &problem,
+            &[preference_rule(&RoomBlindPreference)],
+            *seed,
+            24,
+        )
+        .is_err()
+    });
+    assert!(
+        broke,
+        "a narrowed query blind to the room scored the same as the reference, so this gate \
+         could not detect a missing preference contribution"
+    );
+}
