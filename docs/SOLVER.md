@@ -183,7 +183,10 @@ clamped**. Beyond that, **every rule declares the largest total it can contribut
 actual problem**, `evara_constraints::check_arithmetic` sums those per level with checked
 arithmetic, and a problem whose total exceeds `Score::SAFE_MAGNITUDE` (2^53 − 1, the
 JavaScript safe integer) is **refused before a single candidate is evaluated** —
-`generate_with` returns `Termination::InputRejected` without scoring.
+`generate_with` returns `Termination::InputRejected` without scoring, and so does
+`repair_with`, which has its own gate because a repair never passes through `generate_with`.
+In both, the arithmetic refusal precedes the **input-rejected** path, because that path
+evaluates the empty arrangement to report a baseline score and so scores as well.
 
 That is what makes `Score::plus`'s saturation unreachable rather than improbable, and the
 distinction is not academic: saturation **breaks reversibility**, so a scorer that reached it

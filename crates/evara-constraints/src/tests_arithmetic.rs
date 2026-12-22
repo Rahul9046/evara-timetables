@@ -29,7 +29,7 @@
 use evara_core::scheduling::fixtures::fixture;
 use evara_core::scheduling::{
     Assignment, CompiledConstraint, ConstraintError, ConstraintLevel, ConstraintType, Problem,
-    Score,
+    Score, TimeslotIx,
 };
 
 use crate::{IncrementalScorer, Registry, check_arithmetic, evaluate, evaluator_for};
@@ -94,12 +94,30 @@ fn a_configuration_beyond_the_supported_range_is_refused_with_an_actionable_mess
     match refusal {
         ConstraintError::ArithmeticRangeExceeded {
             rule,
+            rule_magnitude,
             occurrences,
             worst,
             limit,
-            ..
         } => {
             assert_eq!(occurrences, 200_000, "the message names the real scale");
+            // **The figures the record quotes, pinned.** The completion report's first
+            // version of this example dropped three digits from each — it printed the pair
+            // count times a thousand rather than times `MAX_WEIGHT` — and the total it
+            // quoted was therefore *below* the limit it claimed to exceed, which made the
+            // worked example argue the opposite of its point. Asserting them here is what
+            // stops prose and arithmetic drifting apart again.
+            assert_eq!(
+                rule_magnitude, 19_999_900_000_000_000,
+                "19 999 900 000 pairs at MAX_WEIGHT"
+            );
+            assert_eq!(
+                worst, 59_999_700_000_000_000,
+                "three pairwise rules at that magnitude, summed into one level"
+            );
+            assert!(
+                worst > limit,
+                "and 5.99997 x 10^16 really is beyond 2^53 - 1 -- the point the example exists to make"
+            );
             assert!(
                 ["teacher-clash", "student-clash", "room-clash"].contains(&rule),
                 "and names a pairwise rule as the worst contributor, not an arbitrary one: {rule}"
@@ -550,4 +568,241 @@ fn all_twelve() -> Vec<CompiledConstraint> {
         .copied()
         .map(CompiledConstraint::mandatory)
         .collect()
+}
+
+// =======================================================================================
+// 3b (multiplicity). A declared bound against the multiplicity the rule really has
+//
+// `max_contribution_is_never_below_what_the_rule_actually_produces` compares declared
+// against actual over the **catalogue** fixtures, and the catalogue has no section with two
+// teachers and no arrangement that stacks a teacher's whole load into one slot. So it proved
+// the direction only for the shapes the catalogue happens to hold -- the vacuous-property
+// failure R14 found in the differential gate, in a second place.
+//
+// These build the two shapes the catalogue lacks.
+// =======================================================================================
+
+/// A school whose one section is taught by `teachers` people, with `occurrences` singles.
+///
+/// Two teaching periods in a one-day cycle, so the cycle is deliberately smaller than the
+/// load a teacher can be given -- which is the state a stacked arrangement reaches and the
+/// catalogue never does.
+fn co_taught_school(teachers: usize, occurrences: usize) -> (Problem, TimeslotIx) {
+    use evara_core::scheduling::fixtures::builder::{
+        GroupSpec, PeriodSpec, RoomFactSpec, SchoolBuilder, SectionSpec, TeacherFactSpec,
+    };
+    use evara_core::scheduling::{CycleDayIx, CycleKind, GroupKind};
+
+    let mut school = SchoolBuilder::new(97, "Northgate", "One-day cycle", CycleKind::Custom);
+    let campus = school.add_campus("Main");
+    school.add_cycle_days(&["Day 1"], 1);
+    let schedule = school.add_bell_schedule(
+        "Standard Day",
+        Some(campus),
+        &[
+            PeriodSpec::teaching("1", "09:00", "10:00"),
+            PeriodSpec::teaching("2", "10:00", "11:00"),
+        ],
+    );
+    school.materialise(schedule);
+
+    let general = school.add_room_type("General Teaching");
+    school.add_room(
+        RoomFactSpec::new("Room 1", 30)
+            .on_campus(campus)
+            .of_type(general),
+    );
+
+    let group = school.add_group(GroupSpec::new("9A", GroupKind::Class).sized(28));
+    let mut section = SectionSpec::new("9A Mathematics")
+        .at(campus)
+        .taught_to(group)
+        .declares_periods(i64::try_from(occurrences).unwrap_or(0));
+    for at in 0..teachers {
+        section = section.taught_by(school.add_teacher(TeacherFactSpec::new(&format!("T{at}"))));
+    }
+    let section = school.add_section(section);
+    school.add_activities(section, &vec![1_u16; occurrences]);
+
+    let problem = school.finish();
+    let first = problem.slots_of(problem.timeslots[0].bell_schedule, CycleDayIx::new(0))[0];
+    (problem, first)
+}
+
+/// Everything in one slot: the densest arrangement, and a legal one to score.
+fn stacked(problem: &Problem, slot: TimeslotIx) -> Assignment {
+    let mut assignment = Assignment::empty(problem.activities.len());
+    for activity in problem.activity_indices() {
+        assignment.place(
+            activity,
+            evara_core::scheduling::Placement {
+                timeslot: slot,
+                room: None,
+            },
+        );
+    }
+    assignment
+}
+
+/// What one rule really charges over one arrangement.
+fn charged(problem: &Problem, assignment: &Assignment, constraint: &CompiledConstraint) -> i64 {
+    evaluate(problem, assignment, std::slice::from_ref(constraint))
+        .violations
+        .iter()
+        .map(|violation| violation.penalty.saturating_abs())
+        .sum()
+}
+
+#[test]
+fn teacher_clash_is_bounded_per_shared_teacher_and_not_per_pair() {
+    // `TeacherClash::evaluate` loops over **every teacher** and emits one violation per
+    // (pair, shared teacher) -- its own doc says so: "two occurrences sharing two teachers
+    // produce two violations, one per person". A bound of `pairs(n)` counts each pair once.
+    let (problem, slot) = co_taught_school(3, 4);
+    let assignment = stacked(&problem, slot);
+    let rule = at_weight(ConstraintType::TeacherClash, 1);
+
+    let declared = evaluator_for(ConstraintType::TeacherClash)
+        .max_contribution(&problem, &rule)
+        .expect("a small problem bounds");
+    let actual = charged(&problem, &assignment, &rule);
+
+    assert_eq!(actual, 18, "six pairs, each shared by three teachers");
+    assert!(
+        actual <= declared,
+        "teacher-clash charged {actual} against a declared ceiling of {declared}"
+    );
+}
+
+#[test]
+fn a_teachers_counted_load_can_exceed_the_slots_the_cycle_holds() {
+    // `load_in` sums each occurrence's span length and does **not** deduplicate overlapping
+    // slots -- deliberately, because a co-taught or double-booked teacher really is being
+    // asked to be in two places. So a cell's excess is not bounded by the timeslot count,
+    // and a bound of `teachers x days x timeslots` is below what the rule charges.
+    let (problem, slot) = co_taught_school(1, 40);
+    let assignment = stacked(&problem, slot);
+    let rule = CompiledConstraint {
+        weight: 1,
+        options: evara_core::scheduling::ConstraintOptions {
+            max_periods: Some(1),
+            ..evara_core::scheduling::ConstraintOptions::default()
+        },
+        ..CompiledConstraint::mandatory(ConstraintType::TeacherMaxPerDay)
+    };
+
+    let declared = evaluator_for(ConstraintType::TeacherMaxPerDay)
+        .max_contribution(&problem, &rule)
+        .expect("a small problem bounds");
+    let actual = charged(&problem, &assignment, &rule);
+
+    assert_eq!(actual, 39, "forty periods counted against a ceiling of one");
+    assert!(
+        actual <= declared,
+        "teacher-max-per-day charged {actual} against a declared ceiling of {declared}"
+    );
+}
+
+/// All twelve, with the two ceilings given an override so they actually fire.
+///
+/// `CompiledConstraint::mandatory` leaves `max_periods` unset, and a catalogue teacher
+/// carries no stored ceiling — so the twelve-rule sweep exercised the ceilings against no
+/// limit at all and proved nothing about them.
+fn all_twelve_configured() -> Vec<CompiledConstraint> {
+    all_twelve()
+        .into_iter()
+        .map(|constraint| {
+            if matches!(
+                constraint.constraint_type,
+                ConstraintType::TeacherMaxPerDay | ConstraintType::TeacherMaxPerCycle
+            ) {
+                CompiledConstraint {
+                    options: evara_core::scheduling::ConstraintOptions {
+                        max_periods: Some(1),
+                        ..constraint.options
+                    },
+                    ..constraint
+                }
+            } else {
+                constraint
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn every_declared_bound_holds_over_co_teaching_and_stacked_arrangements() {
+    // **The direction check, over the shapes the catalogue does not hold.**
+    // `max_contribution_is_never_below_what_the_rule_actually_produces` sweeps the catalogue,
+    // where no section has two teachers and no teacher's counted load exceeds the cycle. Both
+    // of those states are ordinary -- a co-taught section is, and a stacked arrangement is
+    // what a half-finished repair or a mid-drag editing session looks like -- and each one
+    // broke a declared bound. This is the sweep that would have caught them.
+    let mut fired: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
+
+    for teachers in [1_usize, 2, 3] {
+        for occurrences in [2_usize, 5, 40] {
+            let (problem, slot) = co_taught_school(teachers, occurrences);
+            for assignment in [stacked(&problem, slot), spread(&problem, 3)] {
+                for constraint in all_twelve_configured() {
+                    let declared = evaluator_for(constraint.constraint_type)
+                        .max_contribution(&problem, &constraint)
+                        .unwrap_or(i64::MAX);
+                    let actual = charged(&problem, &assignment, &constraint);
+                    assert!(
+                        actual <= declared,
+                        "{} with {teachers} teacher(s) and {occurrences} occurrence(s): \
+                         charged {actual} against a declared ceiling of {declared}",
+                        constraint.constraint_type.key()
+                    );
+                    if actual > 0 {
+                        fired.insert(constraint.constraint_type.key());
+                    }
+                }
+            }
+        }
+    }
+
+    // Non-vacuity, named rule by rule rather than as a count: the two shapes this sweep adds
+    // exist for these three, so a refactor that stopped exercising them must fail here.
+    for key in [
+        "teacher-clash",
+        "teacher-max-per-day",
+        "teacher-max-per-cycle",
+    ] {
+        assert!(
+            fired.contains(key),
+            "{key} produced no penalty anywhere in this sweep, so it proved nothing -- \
+             the comparison passed vacuously, which is the defect this test exists to find"
+        );
+    }
+}
+
+#[test]
+fn the_widest_team_and_the_counted_load_are_the_figures_they_claim_to_be() {
+    // The two helpers the corrected bounds rest on, read directly, so a wrong bound is a
+    // failure here rather than only in the sweep that consumes it.
+    let (problem, _) = co_taught_school(3, 4);
+    assert_eq!(
+        crate::bounds::widest_team(&problem),
+        3,
+        "one section, three teachers"
+    );
+    assert_eq!(
+        crate::bounds::teacher_periods(&problem),
+        Some(12),
+        "four single-period occurrences, each counted for three teachers"
+    );
+
+    // And the degenerate shapes, which must be nought rather than an overflow.
+    let mut empty = problem.clone();
+    empty.activities.clear();
+    assert_eq!(crate::bounds::teacher_periods(&empty), Some(0));
+    assert_eq!(
+        crate::bounds::widest_team(&Problem {
+            sections: Vec::new(),
+            ..problem
+        }),
+        0
+    );
 }

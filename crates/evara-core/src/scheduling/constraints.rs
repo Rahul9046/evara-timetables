@@ -1048,7 +1048,7 @@ impl AffectedSet {
 
 /// The largest penalty magnitude a problem and configuration can reach, level by level.
 ///
-/// Produced by `Registry::check_arithmetic` by asking **each rule** for its own maximum
+/// Produced by `evara_constraints::check_arithmetic` by asking **each rule** for its own maximum
 /// contribution over the actual problem and summing with checked arithmetic. Every field is a
 /// non-negative *magnitude*; penalties are negative-going, so the reachable score at a level
 /// lies in `-bound ..= 0`.

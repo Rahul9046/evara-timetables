@@ -136,12 +136,21 @@ impl ConstraintEvaluator for TeacherClash {
         )
     }
 
-    /// Pairwise: every pair of occurrences could share this teacher and overlap.
+    /// Pairwise, **once per shared teacher**: `n(n−1)/2 × widest team × weight`.
     ///
-    /// `n(n−1)/2 × weight`. The densest shape of the twelve, and the one that decides the
-    /// aggregate for any large problem.
+    /// The densest shape of the twelve, and the one that decides the aggregate for any large
+    /// problem. The team factor is not decoration: this rule's own `evaluate` loops over
+    /// every teacher, so two occurrences of one three-teacher section overlapping are
+    /// **three** violations — as the note on `evaluate` above says, and as
+    /// `teacher_clash_is_bounded_per_shared_teacher_and_not_per_pair` demonstrates. A bound
+    /// of `pairs(n)` alone counted each pair once and was therefore below what the rule can
+    /// charge; it survived review because no catalogue fixture co-teaches.
     fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
-        crate::bounds::per_violation(crate::bounds::pairs(problem.activities.len())?, constraint)
+        crate::bounds::per_violation(
+            crate::bounds::pairs(problem.activities.len())?
+                .checked_mul(crate::bounds::widest_team(problem))?,
+            constraint,
+        )
     }
 
     /// A clash is determined by the placements of the two occurrences it names.

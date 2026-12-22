@@ -339,6 +339,27 @@ impl ConstraintRefusalView {
     }
 }
 
+/// **R13's gate, for every command that is about to score a compiled problem.**
+///
+/// `evara_solver::generate_with` and `repair_with` have one of these each, so generation and
+/// repair are covered by the crate that owns them. Nothing else was: opening an editing
+/// session, compiling a timetable view, re-scoring a stored timetable and the repair
+/// pre-flight all pair a `Problem` with compiled rules in *this* layer and then call
+/// `evaluate` or build an `IncrementalScorer` directly.
+///
+/// One implementation, called at each of those points. The refusal is the engine's own
+/// sentence, routed through [`ConstraintRefusalView`] so it reaches the Constraints screen
+/// attached to the weight control — the one that resolves it — exactly as a refusal raised
+/// while saving a row does.
+pub(crate) fn gate_arithmetic(
+    problem: &evara_core::scheduling::Problem,
+    rules: &[CompiledConstraint],
+) -> SetupResult<()> {
+    evara_constraints::check_arithmetic(problem, rules)
+        .map(|_| ())
+        .map_err(|error| ConstraintRefusalView::of("", &error).into())
+}
+
 impl From<ConstraintRefusalView> for SetupError {
     fn from(refusal: ConstraintRefusalView) -> Self {
         Self::ConstraintRefused {

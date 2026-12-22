@@ -566,19 +566,37 @@ first version of this section had parts 1 and 3 and called the gap between them 
 
    | Shape | Rules | Bound |
    | --- | --- | --- |
-   | pairwise | the three clash rules | `n(n−1)/2 × weight` |
+   | pairwise | `student-clash`, `room-clash` | `n(n−1)/2 × weight` |
+   | pairwise, per shared teacher | `teacher-clash` | `n(n−1)/2 × widest team × weight` |
    | per (occurrence, entity) | `entity-unavailable` | `n × (teachers + groups + 1) × weight` |
    | per occurrence | six, including `activity-scheduled` and `activity-fixed` | `n × weight` |
-   | per cell, scaled | the two teacher ceilings | `cells × max excess × weight` |
+   | per counted teacher-period | the two teacher ceilings | `Σ occurrence duration × its team size × weight` |
    | per section, scaled | `periods-per-cycle` | `sections × largest declared target × weight` |
+
+   Two of those rows were wrong when the gate first shipped, and both errors were in the
+   unsound direction. `teacher-clash` loops over **every** teacher, so a pair sharing three
+   teachers is three violations and not one. And the ceilings' excess is **not** bounded by
+   the size of the cycle: `load_in` sums each occurrence's span length without deduplicating
+   overlapping slots — deliberately, since a double-booked teacher really is being asked to
+   be in two places — so forty single-period lessons stacked in one slot count forty against
+   a two-period cycle.
 
 3. **The aggregate is summed per level and enforced**, with checked arithmetic at every step
    including the summation. `check_arithmetic` refuses a problem whose total exceeds
    `Score::SAFE_MAGNITUDE`, **before any candidate is evaluated** — `generate_with` returns
    `Termination::InputRejected` without scoring, since producing a score is precisely what is
-   being prevented. `max_contribution_is_never_below_what_the_rule_actually_produces` compares
-   every declared ceiling against the penalty the rule really emits, over every fixture, so an
-   under-estimate fails rather than letting a problem through.
+   being prevented. The gate runs at **every** production entry point into scoring, not only
+   at `generate_with`: repair, the editing session, the timetable view, re-scoring a stored
+   timetable, both repair loaders and each CLI command that evaluates.
+
+   Two tests check the direction, and the second exists because the first was not enough.
+   `max_contribution_is_never_below_what_the_rule_actually_produces` compares every declared
+   ceiling against the penalty the rule really emits over every **catalogue** fixture — and
+   the catalogue has no co-taught section and no arrangement that stacks a teacher's load, so
+   it passed while two bounds were under-declared.
+   `every_declared_bound_holds_over_co_teaching_and_stacked_arrangements` adds those two
+   shapes and **names the three rules that must fire in it**, so a sweep that stopped
+   exercising them fails instead of passing vacuously.
 4. **Checked arithmetic underneath, in the safe direction.** `CompiledConstraint::penalty`
    uses `checked_mul` and yields `i64::MIN` rather than wrapping; `Score::plus` and
    `Score::minus` saturate. This is a **backstop behind an enforced gate**, and it is now

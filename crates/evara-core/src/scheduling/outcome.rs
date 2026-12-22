@@ -94,6 +94,20 @@ impl Score {
     /// real timetable scores in the thousands, and §3 of the Stage 2 correction records the
     /// dimensions a problem would need to approach it.
     ///
+    /// # Two different requirements, and only one of them is 2^53
+    ///
+    /// They are easy to conflate and they bind different things:
+    ///
+    /// | | Requirement | Limit |
+    /// | --- | --- | --- |
+    /// | An **exposed** score — what `ScoreView` carries to TypeScript | exactly representable as an IEEE-754 double | `SAFE_MAGNITUDE`, 2^53 − 1 |
+    /// | An **intermediate** — a delta, a running total, a partial sum inside the scorer | exact in `i64`, which it is for any value `i64` holds | `i64::MAX`, ≈ 9.2 × 10^18 |
+    ///
+    /// Intermediates are **not** held to 2^53: `i64` addition is exact at every magnitude it
+    /// can represent, so an intermediate twice or three times this constant is exact
+    /// arithmetic and not a rounding risk. What the gate does is bound the *exposed* figure,
+    /// and the intermediates then follow as a consequence rather than as a second rule.
+    ///
     /// # What it guarantees about intermediates
     ///
     /// Every reachable level magnitude is at most this, so:
@@ -101,9 +115,10 @@ impl Score {
     /// - a **delta** (`after − before`) is at most `2 × SAFE_MAGNITUDE` ≈ 1.8 × 10^16;
     /// - a running total plus a delta is at most `3 × SAFE_MAGNITUDE` ≈ 2.7 × 10^16;
     ///
-    /// against `i64::MAX` ≈ 9.2 × 10^18 — a margin of over 300×. That is what makes
-    /// [`Score::plus`] and [`Score::minus`]' saturation **unreachable** rather than merely
-    /// improbable, and the margin is checked by `the_safe_magnitude_leaves_room_for_every_intermediate`.
+    /// against `i64::MAX` ≈ 9.2 × 10^18 — a margin of over 300×. Each of those is exact, not
+    /// merely unwrapped. That is what makes [`Score::plus`] and [`Score::minus`]' saturation
+    /// **unreachable** rather than merely improbable, and the margin is checked by
+    /// `the_safe_magnitude_leaves_room_for_every_intermediate`.
     pub const SAFE_MAGNITUDE: i64 = (1 << 53) - 1;
 
     /// Builds a score.
@@ -147,7 +162,7 @@ impl Score {
     /// negative control that demonstrates exactly that.
     ///
     /// What makes saturation genuinely unreachable is [`Score::SAFE_MAGNITUDE`] being
-    /// **enforced before any scoring begins**: `Registry::check_arithmetic` sums each rule's
+    /// **enforced before any scoring begins**: `evara_constraints::check_arithmetic` sums each rule's
     /// own maximum contribution over the actual problem and refuses the run if the total does
     /// not fit. Saturation therefore remains only as a backstop against a caller that
     /// bypassed that gate, and in that case it degrades **downwards** — towards `i64::MIN`,

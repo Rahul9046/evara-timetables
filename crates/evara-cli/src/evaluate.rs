@@ -192,6 +192,11 @@ fn evaluate_project(
         ));
     }
 
+    // R13: this path scores, so it is gated before it does. `evara_solver::generate_with`
+    // has its own gate; nothing reaches that from here.
+    evara_constraints::check_arithmetic(&assembly.problem, &rules)
+        .map_err(|error| format!("{} — {error}", file_name(path)))?;
+
     let assignment = Assignment::empty(assembly.problem.activities.len());
     let report = evaluate(&assembly.problem, &assignment, &rules);
 
@@ -270,6 +275,11 @@ fn evaluate_stored(path: &Path, timetable_id: Uuid, json: bool) -> Result<Outcom
         .timetables()
         .arrangement(timetable_id, &assembly)
         .map_err(|error| describe(path, &error))?;
+    // R13: this path scores, so it is gated before it does. `evara_solver::generate_with`
+    // has its own gate; nothing reaches that from here.
+    evara_constraints::check_arithmetic(&assembly.problem, &rules)
+        .map_err(|error| format!("{} — {error}", file_name(path)))?;
+
     let report = evaluate(&assembly.problem, &arrangement.assignment, &rules);
 
     if json {

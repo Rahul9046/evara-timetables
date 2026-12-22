@@ -331,6 +331,9 @@ fn current_findings(
             file_name(path)
         )
     })?;
+    // R13: a report renders findings, which means scoring first.
+    evara_constraints::check_arithmetic(&assembly.problem, &rules)
+        .map_err(|error| format!("{} — {error}", file_name(path)))?;
     let report = evaluate(&assembly.problem, &arrangement.assignment, &rules);
     Ok(evara_report::explain_all(
         &assembly.problem,

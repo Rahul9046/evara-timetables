@@ -406,12 +406,16 @@ impl ConstraintEvaluator for TeacherMaxPerDay {
     /// is generous by design: a teacher cannot really be in every slot, but a bound that
     /// tried to be tight here would have to model room and clash feasibility, and
     /// over-estimating costs only headroom.
+    /// The total teacher-periods the problem can count, times the weight.
+    ///
+    /// **Not `teachers × days × timeslots`**, which was the first answer and is below what
+    /// this rule charges: `load_in` does not deduplicate overlapping slots, so a cell's
+    /// excess is not bounded by the size of the cycle — see
+    /// [`teacher_periods`](crate::bounds::teacher_periods) and
+    /// `a_teachers_counted_load_can_exceed_the_slots_the_cycle_holds`. Summing over cells
+    /// that partition by day needs no day factor: each occurrence is on one day.
     fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
-        let cells = problem
-            .teachers
-            .len()
-            .checked_mul(problem.context.cycle_days.len())?;
-        crate::bounds::per_violation_scaled(cells, crate::bounds::max_periods(problem), constraint)
+        crate::bounds::per_period(crate::bounds::teacher_periods(problem)?, constraint)
     }
 
     fn dependency(
@@ -496,12 +500,12 @@ impl ConstraintEvaluator for TeacherMaxPerCycle {
     /// So `teachers × max_excess × weight`: one cell per teacher rather than one per
     /// teacher-day, which is why this rule's bound is smaller than the daily one's by a
     /// factor of the cycle length.
+    /// The same total as the per-day rule, for the same reason.
+    ///
+    /// These cells do not partition by day, but each occurrence is still counted once per
+    /// teacher, so the figure that bounds the one bounds the other.
     fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
-        crate::bounds::per_violation_scaled(
-            problem.teachers.len(),
-            crate::bounds::max_periods(problem),
-            constraint,
-        )
+        crate::bounds::per_period(crate::bounds::teacher_periods(problem)?, constraint)
     }
 
     fn dependency(

@@ -164,8 +164,9 @@ considered only if a measurement asks for one.
   penalty it can contribute over a given problem, and it is on this trait for the same reason
   the other three are: *only the rule knows its own shape.* R13's first fix assumed every
   evaluator's worst case was `MAX_WEIGHT × MAX_PERIODS`, which is wrong for all twelve — the
-  clash rules are pairwise, `entity-unavailable` is per *(occurrence, entity)*, the ceilings
-  are per cell with a multiple. The aggregate of these answers is what
+  clash rules are pairwise — `teacher-clash` once per *shared teacher* of a pair, not once per
+  pair — `entity-unavailable` is per *(occurrence, entity)*, and the ceilings are bounded by
+  the total teacher-periods the problem can count rather than by the size of the cycle. The aggregate of these answers is what
   `evara_constraints::check_arithmetic` enforces before any candidate is evaluated, and it is
   what makes `Score::plus`'s saturation unreachable rather than merely improbable. The cell
   mechanism this record is about is unchanged by it.

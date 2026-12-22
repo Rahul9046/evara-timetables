@@ -132,6 +132,12 @@ fn save_new(
         }
     };
 
+    // R13. `generate` gates internally, but the reference evaluation below runs whatever
+    // it returns — including on the refusal path, where the arrangement is empty and
+    // `activity-scheduled` is at its densest. Gating here covers the whole command.
+    evara_constraints::check_arithmetic(&assembly.problem, &rules)
+        .map_err(|error| format!("{} — {error}", file_name(path)))?;
+
     let started = now_iso8601();
     let clock = Instant::now();
     let outcome = generate(&GenerateRequest {
@@ -241,6 +247,9 @@ fn revalidate(path: &Path, timetable_id: Uuid, json: bool) -> Result<Outcome, St
         .map_err(|error| describe(path, &error))?
         .arrangement(timetable_id, &assembly)
         .map_err(|error| describe(path, &error))?;
+    // R13, and this path **writes**: `record_revalidation` stores the score below.
+    evara_constraints::check_arithmetic(&assembly.problem, &rules)
+        .map_err(|error| format!("{} — {error}", file_name(path)))?;
     let report = evaluate(&assembly.problem, &arrangement.assignment, &rules);
 
     let evaluation = db

@@ -906,6 +906,10 @@ fn load_for_repair(
         Registry::compile(&stored, selection.term_id).map_err(|error| SetupError::Invalid {
             message: format!("this school's constraint configuration cannot be read: {error}"),
         })?;
+    // R13. `repair_with` gates too, but the pre-flight scores before it is ever called —
+    // `scope_options` evaluates the frozen-only arrangement — so the refusal has to be here
+    // as well as in the solver.
+    super::constraints::gate_arithmetic(&assembly.problem, &rules)?;
     let base = ws.timetables()?.repair_baseline(timetable_id, &assembly)?;
     Ok((
         assembly,
@@ -930,6 +934,8 @@ fn load_for_start(
         Registry::compile(&stored, selection.term_id).map_err(|error| SetupError::Invalid {
             message: format!("this school's constraint configuration cannot be read: {error}"),
         })?;
+    // R13, for the same reason as `load_for_repair`: a session scores its baseline.
+    super::constraints::gate_arithmetic(&assembly.problem, &rules)?;
     // ONE read for the baseline, the pins, the stamp, the flags and the source revision.
     let base = ws.timetables()?.repair_baseline(timetable_id, &assembly)?;
     Ok((

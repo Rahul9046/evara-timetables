@@ -1177,3 +1177,69 @@ fn a_rule_naming_another_term_still_runs_its_shipped_default() {
         ConstraintRuleStatus::Configured
     );
 }
+
+// =======================================================================================
+// R13 — the gate this layer's scoring commands share
+// =======================================================================================
+
+/// A problem with `n` occurrences, so the aggregate bound can be breached without a weight
+/// `MAX_WEIGHT` would refuse. Only the counts are read by `max_contribution`.
+fn grown(n: usize) -> evara_core::scheduling::Problem {
+    let mut problem = evara_core::scheduling::fixtures::fixture("tiny", 42)
+        .expect("the catalogue holds `tiny`")
+        .problems
+        .remove(0);
+    let one = problem
+        .activities
+        .first()
+        .cloned()
+        .expect("`tiny` holds activities");
+    problem.activities = std::iter::repeat_n(one, n).collect();
+    problem
+}
+
+#[test]
+fn the_arithmetic_gate_refuses_pointing_at_the_weight_that_fixes_it() {
+    // The helper every scoring command in this layer calls: opening an editing session,
+    // compiling a timetable view, re-scoring a stored timetable, and both repair loaders.
+    // `evara-solver` gates generation and repair inside its own crate; nothing gated these.
+    let rules = vec![CompiledConstraint {
+        weight: CompiledConstraint::MAX_WEIGHT,
+        ..CompiledConstraint::mandatory(ConstraintType::TeacherClash)
+    }];
+
+    let refusal = super::gate_arithmetic(&grown(200_000), &rules)
+        .expect_err("a problem this size at this weight cannot be scored exactly");
+
+    match refusal {
+        SetupError::ConstraintRefused {
+            type_key,
+            part,
+            message,
+        } => {
+            assert_eq!(type_key, "teacher-clash", "the worst single contributor");
+            assert_eq!(
+                part,
+                ConstraintRefusedPart::Weight,
+                "the control that resolves it -- not the severity and not the parameters"
+            );
+            assert!(
+                message.contains("too large to score exactly"),
+                "the engine's own sentence, not one restated here: {message}"
+            );
+        }
+        other => panic!("wrong refusal: {other:?}"),
+    }
+}
+
+#[test]
+fn the_arithmetic_gate_passes_an_ordinary_school() {
+    // The gate must refuse the unbounded case and nothing else -- a fixture at its shipped
+    // configuration goes through untouched.
+    let problem = evara_core::scheduling::fixtures::fixture("tiny", 42)
+        .expect("the catalogue holds `tiny`")
+        .problems
+        .remove(0);
+    super::gate_arithmetic(&problem, &Registry::defaults())
+        .expect("an ordinary school must not be refused");
+}

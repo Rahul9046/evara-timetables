@@ -1758,19 +1758,33 @@ Raised by M14 Stage 1, brought forward from Stage 6 and closed.
 >
 > 1. **Every rule declares its own maximum contribution** over the actual problem —
 >    `ConstraintEvaluator::max_contribution`, a trait member because the twelve are not alike.
->    The three clash rules are pairwise (`n(n−1)/2`); `entity-unavailable` fires once per
->    *(occurrence, entity)*; six fire once per occurrence; the two ceilings once per cell with
->    the excess as a multiple; `periods-per-cycle` once per section against the largest
->    declared target. All computed with checked arithmetic.
+>    `student-clash` and `room-clash` are pairwise (`n(n−1)/2`); **`teacher-clash` is pairwise
+>    per *shared teacher***, because it loops over every teacher and a co-taught pair is one
+>    violation each; `entity-unavailable` fires once per *(occurrence, entity)*; six fire once
+>    per occurrence; the two ceilings are bounded by the **total teacher-periods** the problem
+>    can count, because `load_in` does not deduplicate overlapping slots and so a cell's excess
+>    is not bounded by the size of the cycle; `periods-per-cycle` once per section against the
+>    largest declared target. All computed with checked arithmetic.
+>
+>    **Two of those six answers were wrong in the first correction and both erred downwards**
+>    — the unsound direction. The direction test passed anyway, because no catalogue fixture
+>    co-teaches and none stacks a teacher's whole load into one slot; a second sweep over both
+>    shapes, with named non-vacuity assertions, is what now holds them.
 > 2. **`check_arithmetic` sums them per level**, checked, into a `ScoreBound`, and refuses the
 >    run if any level exceeds `Score::SAFE_MAGNITUDE`.
 > 3. **The limit is 2^53 − 1**, not `i64::MAX / 4`. That is the JavaScript safe integer, and a
 >    `Score` crosses to the interface as three JSON numbers — so a bound chosen only for `i64`
 >    would still have permitted a score exact in Rust and silently rounded by the time a user
 >    read it. The accepted range is the intersection of both, which fixes the precision
->    question inside the existing contract rather than documenting it as a limitation.
-> 4. **The gate runs before any candidate is evaluated** — `generate_with` refuses without
->    scoring, because producing a score is the thing being prevented.
+>    question inside the existing contract rather than documenting it as a limitation. It
+>    bounds **what is exposed**: an intermediate is required to be exact in `i64`, which it is
+>    at any magnitude `i64` holds, and is not held to 2^53.
+> 4. **The gate runs before any candidate is evaluated, at every production entry point** —
+>    `generate_with` and `repair_with` refuse without scoring, and so do the editing session,
+>    the timetable view, the stored-timetable re-scoring, both repair loaders and each CLI
+>    command that evaluates. In the two solver paths the arithmetic refusal precedes the
+>    **input-rejected** refusal, which evaluates the empty arrangement to report a baseline
+>    score and so scores as well.
 > 5. **Saturation remains only as a backstop**, and is now genuinely unreachable for every
 >    accepted run: three times the accepted bound is still under `i64::MAX` by over 300×, so
 >    no score, delta or intermediate approaches the floor.

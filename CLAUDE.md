@@ -607,12 +607,26 @@ read is **disclosed with its count and never acted on** (`ConstraintOverview.une
 `CompiledConstraint::MAX_WEIGHT` is 10⁶ and a larger stored weight is **refused, never
 clamped**. On top of that, **every rule declares its own `max_contribution`** over the actual
 problem — the twelve are not alike, and assuming they were is what made the first attempt at
-R13 unsound: three are pairwise at `n(n−1)/2`, one fires per *(occurrence, entity)*, six per
-occurrence, two per cell with a multiple, one per section. `check_arithmetic` sums them per
-level with checked arithmetic and **refuses before any candidate is evaluated** if a level
-exceeds `Score::SAFE_MAGNITUDE`. That limit is **2^53 − 1**, the JavaScript safe integer, not
-an `i64` fraction: a `Score` crosses as three JSON numbers, so a bound chosen only for `i64`
-would still permit a figure exact in Rust and rounded on screen.
+R13 unsound: `student-clash` and `room-clash` are pairwise at `n(n−1)/2`, **`teacher-clash` is
+pairwise *per shared teacher*** because it loops over every teacher and a co-taught pair is one
+violation each, one fires per *(occurrence, entity)*, six per occurrence, the two ceilings are
+bounded by the **total teacher-periods** the problem can count — *not* by `cells × cycle size`,
+because `load_in` does not deduplicate overlapping slots and a stacked teacher's counted load
+exceeds the cycle — and one per section. `check_arithmetic` sums them per level with checked
+arithmetic and **refuses before any candidate is evaluated** if a level exceeds
+`Score::SAFE_MAGNITUDE`. A bound is **never argued from the shapes the catalogue happens to
+hold**: the first two of those answers were wrong and the direction test passed anyway, because
+no fixture co-teaches and none stacks a teacher's whole load into one slot.
+That limit is **2^53 − 1**, the JavaScript safe integer, and it bounds **what is exposed**, not
+what Rust can compute: every intermediate is exact in `i64` far above it — three times the
+bound is 300× inside `i64::MAX` — but a `Score` crosses to the interface as three JSON numbers
+and a double rounds silently above 2^53, so the accepted range is the **intersection** of the
+two and the tighter of them is the one that binds.
+**The gate runs at every production entry point into scoring, not only at `generate_with`**:
+generation (before the input-rejected path, which scores too), repair, opening an editing
+session, compiling a timetable view, re-scoring a stored timetable, both repair loaders and
+each CLI command that evaluates. A path that scores without passing `check_arithmetic` is the
+defect, not an accepted shortcut.
 `Score::plus`/`minus` saturation stays only as a backstop and is now genuinely unreachable
 (three times the bound is 300× inside `i64::MAX`) — which matters because saturation
 **destroys reversibility** and would make the scorer disagree with its own undo. Never argue

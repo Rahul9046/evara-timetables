@@ -80,13 +80,63 @@ pub(crate) fn pairs(n: usize) -> Option<usize> {
     n.checked_mul(below)?.checked_div(2)
 }
 
-/// The largest number of periods one occurrence can occupy.
+/// `periods × weight`, checked.
 ///
-/// The timeslot count is the honest ceiling: an occurrence cannot occupy more slots than the
-/// cycle holds, whatever its declared duration says.
+/// For a rule whose charge is a count of **periods** rather than a count of violations: the
+/// two ceilings charge an excess measured in periods, and the aggregate they can reach is a
+/// total load rather than a violation count.
 #[must_use]
-pub(crate) fn max_periods(problem: &Problem) -> i64 {
-    i64::try_from(problem.timeslots.len()).unwrap_or(i64::MAX)
+pub(crate) fn per_period(periods: i64, constraint: &CompiledConstraint) -> Option<i64> {
+    periods.checked_mul(constraint.weight)
+}
+
+/// The largest number of teachers any one section names.
+///
+/// **One, for a school that does not co-teach; more than one is ordinary.** It is the factor
+/// `teacher-clash` is bounded by, because that rule loops over every teacher and emits one
+/// violation per *(pair, shared teacher)* — two occurrences of one three-teacher section
+/// overlapping are three violations, not one.
+#[must_use]
+pub(crate) fn widest_team(problem: &Problem) -> usize {
+    problem
+        .sections
+        .iter()
+        .map(|section| section.teachers.len())
+        .max()
+        .unwrap_or(0)
+}
+
+/// Every occurrence's duration, counted once per teacher of its section.
+///
+/// # Why not `teachers × days × timeslots`
+///
+/// That was the first answer and it is **below** what the ceilings can charge.
+/// `workload::load_in` sums each occurrence's span length over the occurrences a teacher
+/// holds and **does not deduplicate overlapping slots** — deliberately, because a teacher
+/// double-booked really is being asked to be in two places, and that is the state a ceiling
+/// rule exists to report. So one teacher's counted load is not bounded by the number of slots
+/// the cycle holds: forty single-period lessons stacked in one slot count forty.
+///
+/// What *does* bound it is the total that can ever be counted. Each occurrence contributes
+/// its own duration once to each of its teachers, so the sum over every cell of every
+/// ceiling rule is at most this figure — for the per-day rule, whose cells partition by day,
+/// and for the per-cycle rule, whose cells do not partition at all, equally.
+///
+/// An excess is `periods − limit` and the limit is non-negative — `V10:69–70`'s `CHECK` and
+/// `maxPeriods`' schema both refuse a negative one — so an excess never exceeds the periods
+/// it is measured against.
+#[must_use]
+pub(crate) fn teacher_periods(problem: &Problem) -> Option<i64> {
+    let mut total = 0_i64;
+    for activity in &problem.activities {
+        let team = problem
+            .sections
+            .get(activity.section.get())
+            .map_or(0, |section| section.teachers.len());
+        let periods = i64::try_from(activity.duration.as_usize()).ok()?;
+        total = total.checked_add(periods.checked_mul(i64::try_from(team).ok()?)?)?;
+    }
+    Some(total)
 }
 
 /// The aggregate bound over one problem and one compiled rule set.

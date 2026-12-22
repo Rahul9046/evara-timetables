@@ -250,18 +250,25 @@ pub fn generate_with(
 ) -> SolveOutcome {
     let unverified = disclose(request);
 
-    if !request.may_solve {
-        return refused(request, unverified);
-    }
-
-    // **R13's gate, and it runs before anything is scored.** A problem and configuration
-    // whose aggregate penalty cannot be carried exactly is refused here rather than scored
-    // into a saturated figure — which would not merely lose magnitude but break the
-    // incremental scorer's exact-restoration contract, since a clamped subtraction does not
-    // invert. `evara_constraints::check_arithmetic` carries the reasoning and the actionable
+    // **R13's gate, and it runs before anything is scored — including before the
+    // input-rejected path.** A problem and configuration whose aggregate penalty cannot be
+    // carried exactly is refused here rather than scored into a saturated figure — which
+    // would not merely lose magnitude but break the incremental scorer's exact-restoration
+    // contract, since a clamped subtraction does not invert.
+    // `evara_constraints::check_arithmetic` carries the reasoning and the actionable
     // message; this call site only has to not proceed.
+    //
+    // **The order of these two refusals is load-bearing.** `refused` evaluates the empty
+    // arrangement to report the baseline score, and on an unbounded configuration that
+    // evaluation is itself the thing being prevented — `activity-scheduled` fires once per
+    // unplaced occurrence, so the empty arrangement is the *densest* case for it. Gating
+    // second meant a problem that was both input-rejected and unbounded scored anyway.
     if evara_constraints::check_arithmetic(request.problem, request.constraints).is_err() {
         return refused_for_arithmetic(request, unverified);
+    }
+
+    if !request.may_solve {
+        return refused(request, unverified);
     }
 
     let solution = engine.solve(

@@ -182,6 +182,16 @@ pub fn repair_with(
         config: request.config,
     });
 
+    // **R13's gate, before the baseline is scored.** `generate_with` has one of these and a
+    // repair does not go through it — `repair_with` calls `construct::construct` directly —
+    // so without this the whole repair path scored an unbounded configuration, starting with
+    // the `evaluate` on the next line. The same ordering rule applies as there: this precedes
+    // the input-rejected path, because that path reports the baseline's score and so scores
+    // too.
+    if evara_constraints::check_arithmetic(request.problem, request.constraints).is_err() {
+        return refused_for_arithmetic(request, unverified);
+    }
+
     let baseline_report = evaluate(request.problem, request.baseline, request.constraints);
 
     if !request.may_solve {
@@ -416,6 +426,56 @@ fn frozen_hard_keys(report: &EvaluationReport, movable: &MovableSet) -> Vec<Viol
 }
 
 /// The outcome for a repair that never ran.
+/// The arithmetic refusal, which reports **no score at all**.
+///
+/// Deliberately unlike [`refused`], which carries the baseline's figures: producing a score
+/// is the thing the gate is preventing, so this path must not call [`evaluate`]. The
+/// arrangement it reports is still the untouched baseline — a refused repair changes nothing
+/// — but its score and violations are empty rather than computed, and `applyable` is false.
+fn refused_for_arithmetic(
+    request: &RepairRequest<'_>,
+    unverified: evara_core::scheduling::UnverifiedCounts,
+) -> RepairOutcome {
+    let assignment = request.baseline.clone();
+    let unplaced: Vec<(ActivityIx, UnplacedCause)> = request
+        .movable
+        .indices()
+        .iter()
+        .filter(|at| assignment.placement(**at).is_none())
+        .map(|at| (*at, UnplacedCause::InputRejected))
+        .collect();
+
+    RepairOutcome {
+        outcome: SolveOutcome {
+            problem: request.identity.clone(),
+            seed: request.config.seed,
+            status: SolveStatus::Failed,
+            termination: Termination::InputRejected,
+            unscheduled: explain::unplaced_report(request.problem, &unplaced, &request.preflight),
+            score: evara_core::scheduling::Score::PERFECT,
+            hard_violations: Vec::new(),
+            unverified,
+            preflight: request.preflight.clone(),
+            statistics: SolveStatistics::default(),
+            assignment,
+        },
+        hard_partition: ViolationPartition::default(),
+        violations: Vec::new(),
+        baseline_score: evara_core::scheduling::Score::PERFECT,
+        baseline_violations: Vec::new(),
+        frozen_count: request.movable.frozen_count(),
+        movable_count: request.movable.len(),
+        movable_placed: 0,
+        frozen_placed: request
+            .movable
+            .frozen()
+            .filter(|at| request.baseline.placement(*at).is_some())
+            .count(),
+        applyable: false,
+        defect: None,
+    }
+}
+
 fn refused(
     request: &RepairRequest<'_>,
     unverified: evara_core::scheduling::UnverifiedCounts,
