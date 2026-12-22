@@ -134,6 +134,13 @@ pub struct GenerateStatus {
     pub total: usize,
     /// Attempts made, retries included.
     pub steps: u64,
+    /// The optimisation phase's figures, once it has started. `null` while constructing.
+    ///
+    /// Carried here as well as on the event for the reason `generate_status` exists at all: a
+    /// poll between two coalesced events must see the current figures. Without it a client that
+    /// polls would watch a finished placement bar sit still for the whole of the optimisation
+    /// phase, which is exactly what the event path reports its way out of.
+    pub optimisation: Option<OptimisationEvent>,
     /// Whether a cancel has been requested.
     pub cancel_requested: bool,
     /// Why the result cannot be saved, or `null` if it can.
@@ -557,6 +564,12 @@ pub fn timetable_generate_status(
         phase: session.phase(),
         placed: progress.placed,
         total: progress.total,
+        optimisation: progress.search.map(|search| OptimisationEvent {
+            moves: search.moves,
+            best_hard: search.best.hard,
+            best_medium: search.best.medium,
+            best_soft: search.best.soft,
+        }),
         steps: progress.steps,
         cancel_requested: session.cancel_requested(),
         not_saveable: session.saveable().map(str::to_owned),
