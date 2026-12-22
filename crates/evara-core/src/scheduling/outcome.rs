@@ -814,12 +814,21 @@ pub struct SolveStatistics {
 impl SolveStatistics {
     /// Adds another run's counters to these, saturating.
     ///
-    /// Used where two phases of one pipeline report separately and the caller reports one
-    /// total — the construction's figures and the search's. Saturating rather than checked
-    /// because these are counts of work done, bounded by limits that are themselves `u64`, so
-    /// a saturated counter is unreachable from any accepted configuration; it is here so the
-    /// one arithmetic operation performed on statistics has a single implementation rather
-    /// than a `+` at each call site.
+    /// # How a pipeline's counters are actually accumulated
+    ///
+    /// **In place, through one shared record.** `evara_solver`'s construction, Phase B and Phase
+    /// C all advance the *same* `SolveStatistics`, so `candidate_evaluations` is a running total
+    /// over the whole generation — which is what lets one budget bound both phases and is why a
+    /// compound move cannot evade it. No addition of two records happens on that path.
+    ///
+    /// This exists for the caller that measures the phases **separately** and reports one total:
+    /// the measurement harness, and any caller that runs a construction engine and a search over
+    /// the same problem. Saturating rather than checked because these are counts of work done,
+    /// bounded by limits that are themselves `u64`, so a saturated counter is unreachable from
+    /// any accepted configuration — and it saturates rather than wraps so the pathological case
+    /// reads as *an enormous number* rather than as *none*. It is a method rather than a `+` at
+    /// each call site so the one arithmetic operation performed on statistics has one
+    /// implementation.
     #[must_use]
     pub const fn plus(self, other: Self) -> Self {
         Self {
