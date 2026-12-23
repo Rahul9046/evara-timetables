@@ -32,8 +32,8 @@
 use evara_constraints::{IncrementalScorer, Registry, evaluate};
 use evara_core::scheduling::fixtures::{fixture, fixture_names};
 use evara_core::scheduling::{
-    ActivityIx, Assignment, CompiledConstraint, ConstraintLevel, Placement, Problem, Rng, Score,
-    SolveStatistics, StoredConstraint, Violation, ViolationKey,
+    ActivityIx, Assignment, CompiledConstraint, ConstraintLevel, ConstraintType, Placement,
+    Problem, Rng, Score, SolveStatistics, StoredConstraint, Violation, ViolationKey,
 };
 use uuid::Uuid;
 
@@ -45,12 +45,60 @@ use crate::{ConstructionSolver, NeverCancel, SolveLimits};
 // Harness
 // =======================================================================================
 
-/// Every rule, with the four optional ones on and the ceilings tight enough to fire.
+/// M14 Stage 5's nine rows, with figures chosen so each one fires.
 ///
-/// All thirteen on purpose: the whole point of running the gate over production moves is that
+/// `subject-time-window` names **every subject the problem holds**, because each fixture mints
+/// its own identifiers and a static row could not name one — which is also how a real row is
+/// written, against a school whose subjects exist.
+///
+/// `free-block` asks for **two** runs of three periods, which is the case that matters most to
+/// this module: at a count above one, placing a lesson can *split* a long free run into two
+/// qualifying ones and so **improve** the cell. That is the counterexample Stage 4's early exit
+/// had to be narrowed for, and putting it in the gate's own rule set is what keeps the narrowing
+/// honest.
+fn stage_five_rows(problem: &Problem) -> Vec<(String, String)> {
+    let subjects: Vec<String> = problem
+        .subjects
+        .iter()
+        .map(|fact| format!("\"{}\"", fact.id))
+        .collect();
+    vec![
+        (
+            String::from("subject-time-window"),
+            format!(
+                r#"{{"subjects": [{}], "periodOrdinals": [1], "sense": "AVOID"}}"#,
+                subjects.join(", ")
+            ),
+        ),
+        (String::from("spread-across-days"), String::from("{}")),
+        (String::from("max-per-day"), String::from(r#"{"max": 1}"#)),
+        (
+            String::from("teacher-max-consecutive"),
+            String::from(r#"{"max": 1}"#),
+        ),
+        (String::from("teacher-min-gaps"), String::from("{}")),
+        (
+            String::from("group-min-gaps"),
+            String::from(r#"{"maxGapsPerDay": 0}"#),
+        ),
+        (String::from("teacher-room-stability"), String::from("{}")),
+        (
+            String::from("teacher-free-day"),
+            String::from(r#"{"days": 1}"#),
+        ),
+        (
+            String::from("free-block"),
+            String::from(r#"{"periods": 3, "count": 2, "scope": "DAY"}"#),
+        ),
+    ]
+}
+
+/// Every rule, with all thirteen optional ones on and the ceilings tight enough to fire.
+///
+/// All twenty-two on purpose: the whole point of running the gate over production moves is that
 /// local rules and cell rules have to be right **together**, and a ceiling that never fires
 /// would make every cell assertion pass vacuously.
-fn all_rules() -> Vec<CompiledConstraint> {
+fn all_rules(problem: &Problem) -> Vec<CompiledConstraint> {
     let rows: Vec<StoredConstraint> = [
         ("teacher-max-per-day", r#"{"maxPeriods": 1}"#),
         ("teacher-max-per-cycle", r#"{"maxPeriods": 2}"#),
@@ -61,18 +109,22 @@ fn all_rules() -> Vec<CompiledConstraint> {
         ),
     ]
     .iter()
+    .map(|(key, params)| ((*key).to_owned(), (*params).to_owned()))
+    .chain(stage_five_rows(problem))
     .enumerate()
     .map(|(n, (key, params))| StoredConstraint {
         id: Uuid::from_u128(8_100 + n as u128),
-        type_key: (*key).to_owned(),
-        level: if *key == "preferred-time" {
+        type_key: key.clone(),
+        level: if ConstraintType::from_key(&key)
+            .is_some_and(|kind| kind.default_level() == ConstraintLevel::Soft)
+        {
             ConstraintLevel::Soft.stored().to_owned()
         } else {
             ConstraintLevel::Medium.stored().to_owned()
         },
         weight: 2 + i64::try_from(n).unwrap_or(0),
         enabled: true,
-        params: (*params).to_owned(),
+        params,
         term: None,
         applies_to: Vec::new(),
     })
@@ -228,7 +280,7 @@ fn a_production_move_predicts_exactly_what_the_reference_scorer_finds() {
     // commit"* to a move that has no single probe to make.
     for (name, problem) in problems() {
         for family in MoveFamily::all() {
-            let rules = all_rules();
+            let rules = all_rules(&problem);
             let start = constructed(&problem, &rules, 42);
             let Some(mut harness) = Harness::over(&problem, rules, &start, 31) else {
                 continue;
@@ -284,7 +336,7 @@ fn a_production_move_predicts_exactly_what_the_reference_scorer_finds() {
 fn undoing_a_production_move_restores_the_arrangement_score_and_violation_identities() {
     for (name, problem) in problems() {
         for family in MoveFamily::all() {
-            let rules = all_rules();
+            let rules = all_rules(&problem);
             let start = constructed(&problem, &rules, 42);
             let Some(mut harness) = Harness::over(&problem, rules, &start, 77) else {
                 continue;
@@ -348,7 +400,7 @@ fn a_long_sequence_of_production_moves_does_not_drift() {
             continue;
         };
         let problem = built.problem();
-        let rules = all_rules();
+        let rules = all_rules(problem);
         let start = constructed(problem, &rules, 42);
         let Some(mut harness) = Harness::over(problem, rules, &start, 909) else {
             continue;
@@ -397,11 +449,11 @@ fn a_generator_that_gives_up_mid_build_leaves_the_scorer_untouched() {
         return;
     };
     let problem = built.problem();
-    let rules = all_rules();
+    let rules = all_rules(problem);
     let start = constructed(problem, &rules, 42);
 
     for family in [MoveFamily::Chain, MoveFamily::RuinAndRecreate] {
-        let Some(mut harness) = Harness::over(problem, all_rules(), &start, 55) else {
+        let Some(mut harness) = Harness::over(problem, all_rules(problem), &start, 55) else {
             continue;
         };
         let before_assignment = harness.scorer.assignment();
@@ -475,7 +527,7 @@ fn the_hard_gate_agrees_with_placement_verdict_on_a_feasible_arrangement() {
     // holds — which is `measure`'s reading of *"does this occurrence carry a hard violation
     // here?"* against the real state — and must be allowed.
     for (name, problem) in problems() {
-        let rules = all_rules();
+        let rules = all_rules(&problem);
         let start = constructed(&problem, &rules, 42);
         let Some(mut harness) = Harness::over(&problem, rules, &start, 404) else {
             continue;
@@ -512,69 +564,124 @@ fn the_hard_gate_agrees_with_placement_verdict_on_a_feasible_arrangement() {
     }
 }
 
+/// Every candidate of one unplaced occurrence: the best delta available, and the deltas the
+/// certificate claimed were unbeatable.
+///
+/// `narrowed` chooses which predicate is applied — the production one, which consults the rule
+/// set, or Stage 4's un-narrowed one, which does not. The second is what the negative control
+/// needs: it has to *demonstrate* that the old predicate is wrong over the new rules rather
+/// than assert that somebody narrowed it.
+fn candidate_walk(
+    problem: &Problem,
+    scorer: &mut IncrementalScorer<'_>,
+    activity: ActivityIx,
+    narrowed: bool,
+) -> (Option<Score>, Vec<Score>) {
+    use evara_core::scheduling::runs_on;
+
+    let Some(fact) = problem.activities.get(activity.get()) else {
+        return (None, Vec::new());
+    };
+    let Some(section) = problem.sections.get(fact.section.get()) else {
+        return (None, Vec::new());
+    };
+    let Some(schedule) = section.bell_schedule.schedule() else {
+        return (None, Vec::new());
+    };
+
+    let mut best: Option<Score> = None;
+    let mut claimed: Vec<Score> = Vec::new();
+    for day in 0..problem.context.cycle_days.len() {
+        let day = evara_core::scheduling::CycleDayIx::new(u32::try_from(day).unwrap_or(0));
+        for slots in runs_on(problem, schedule, day, fact.duration.as_usize()) {
+            let Some(timeslot) = slots.first().copied() else {
+                continue;
+            };
+            let mut rooms: Vec<Option<_>> =
+                section.room_candidates.iter().copied().map(Some).collect();
+            if section.required_room_type.is_none() {
+                rooms.push(None);
+            }
+            for room in rooms {
+                let verdict = scorer.probe(activity, Placement { timeslot, room });
+                if !verdict.allowed {
+                    continue;
+                }
+                if best.is_none_or(|held| verdict.delta > held) {
+                    best = Some(verdict.delta);
+                }
+                // Stage 4's predicate verbatim, without the rule-set consultation.
+                let introduced_nothing = verdict.blocking.is_empty() && verdict.warnings.is_empty();
+                let accepted = if narrowed {
+                    moves::unbeatable(scorer, &verdict)
+                } else {
+                    introduced_nothing
+                };
+                if accepted {
+                    claimed.push(verdict.delta);
+                }
+            }
+        }
+    }
+    (best, claimed)
+}
+
+/// Every rule **except** the three whose relief depends on where an occurrence is placed.
+///
+/// The set the certificate is still valid over, which is what makes the property above
+/// non-vacuous: with all twenty-two in force `unbeatable` declines by design, so asserting it
+/// over the full set alone would assert nothing.
+fn rules_the_certificate_holds_over(problem: &Problem) -> Vec<CompiledConstraint> {
+    all_rules(problem)
+        .into_iter()
+        .filter(|constraint| !constraint.constraint_type.relief_depends_on_placement())
+        .collect()
+}
+
 #[test]
 fn an_unbeatable_candidate_really_is_unbeatable() {
     // `moves::unbeatable`'s argument, asserted rather than trusted — and it is the argument
     // `construct::place_one`'s early exit rests on, so a defect here would make the
     // construction silently stop short of the best candidate.
     //
-    // For every **unplaced** occurrence of every fixture, with all thirteen rules on: walk
-    // every candidate, record the best delta, and check that no candidate `unbeatable` accepted
-    // is beaten by any other.
-    use evara_core::scheduling::runs_on;
-
+    // **Over the nineteen rules the certificate is valid for**, which since Stage 5 is the only
+    // set it can be asserted over: with `teacher-min-gaps`, `group-min-gaps` or `free-block` in
+    // force the predicate declines by design, so a walk with all twenty-two on claims nothing
+    // and would prove nothing. The companion test below is what says it really does decline,
+    // and the negative control after that is what says declining was *necessary*.
+    //
+    // For every **unplaced** occurrence of every fixture: walk every candidate, record the best
+    // delta, and check that no candidate the certificate accepted is beaten by any other.
+    //
+    // Walked from **two** arrangements, because they exercise different halves of it: the empty
+    // one, which is where a construction starts, and a constructed one with a single occurrence
+    // withdrawn, which is the state every placement after the first is actually made in and the
+    // only one in which a day already has a shape to relieve.
     let mut seen_unbeatable = 0_usize;
     for (name, problem) in problems() {
-        let rules = all_rules();
-        let mut scorer = IncrementalScorer::empty(&problem, &rules);
+        let rules = rules_the_certificate_holds_over(&problem);
+        assert!(
+            IncrementalScorer::empty(&problem, &rules).relief_is_candidate_independent(),
+            "{name}: this rule set is the one the certificate holds over"
+        );
 
-        for activity in problem.activity_indices() {
-            let Some(fact) = problem.activities.get(activity.get()) else {
-                continue;
-            };
-            let Some(section) = problem.sections.get(fact.section.get()) else {
-                continue;
-            };
-            let Some(schedule) = section.bell_schedule.schedule() else {
-                continue;
-            };
-
-            let mut best: Option<Score> = None;
-            let mut claimed: Vec<Score> = Vec::new();
-            for day in 0..problem.context.cycle_days.len() {
-                let day = evara_core::scheduling::CycleDayIx::new(u32::try_from(day).unwrap_or(0));
-                for slots in runs_on(&problem, schedule, day, fact.duration.as_usize()) {
-                    let Some(timeslot) = slots.first().copied() else {
-                        continue;
-                    };
-                    let mut rooms: Vec<Option<_>> =
-                        section.room_candidates.iter().copied().map(Some).collect();
-                    if section.required_room_type.is_none() {
-                        rooms.push(None);
-                    }
-                    for room in rooms {
-                        let verdict = scorer.probe(activity, Placement { timeslot, room });
-                        if !verdict.allowed {
-                            continue;
-                        }
-                        if best.is_none_or(|held| verdict.delta > held) {
-                            best = Some(verdict.delta);
-                        }
-                        if moves::unbeatable(&verdict) {
-                            claimed.push(verdict.delta);
-                        }
-                    }
+        for (shape, start) in arrangements_to_walk(&problem, &rules) {
+            for activity in problem.activity_indices() {
+                let Some(mut scorer) = IncrementalScorer::of(&problem, &start, &rules) else {
+                    continue;
+                };
+                scorer.withdraw(activity);
+                let (best, claimed) = candidate_walk(&problem, &mut scorer, activity, true);
+                let Some(best) = best else { continue };
+                for delta in claimed {
+                    seen_unbeatable += 1;
+                    assert_eq!(
+                        delta, best,
+                        "{name} ({shape}): a candidate `unbeatable` accepted scored {delta:?}, \
+                         below the best available {best:?} — the early exit would have stopped \
+                         the walk short"
+                    );
                 }
-            }
-
-            let Some(best) = best else { continue };
-            for delta in claimed {
-                seen_unbeatable += 1;
-                assert_eq!(
-                    delta, best,
-                    "{name}: a candidate `unbeatable` accepted scored {delta:?}, below the best \
-                     available {best:?} — the early exit would have stopped the walk short"
-                );
             }
         }
     }
@@ -582,6 +689,139 @@ fn an_unbeatable_candidate_really_is_unbeatable() {
         seen_unbeatable > 0,
         "no candidate was ever judged unbeatable, so this property passed vacuously"
     );
+}
+
+/// The two arrangements a certificate walk is made from.
+///
+/// The empty one and the construction's own result. A walk made only from the empty arrangement
+/// never meets a day that already has a shape, which is exactly the state the three relieved
+/// rules differ in — so a negative control run from it alone finds nothing and proves nothing.
+fn arrangements_to_walk(
+    problem: &Problem,
+    rules: &[CompiledConstraint],
+) -> Vec<(&'static str, Assignment)> {
+    vec![
+        ("empty", Assignment::empty(problem.activities.len())),
+        ("constructed", constructed(problem, rules, 42)),
+    ]
+}
+
+#[test]
+fn the_certificate_declines_when_a_rule_can_be_relieved_by_where_a_lesson_goes() {
+    // The other half, and it is what makes the narrowing visible rather than implied: with the
+    // three Stage 5 rules in force the predicate must accept **nothing**, whatever a verdict
+    // looks like. A future change that reinstated the unconditional predicate would pass the
+    // property above — which asserts over a rule set that excludes those three — and fail here.
+    for (name, problem) in problems() {
+        let rules = all_rules(&problem);
+        let mut scorer = IncrementalScorer::empty(&problem, &rules);
+        assert!(
+            !scorer.relief_is_candidate_independent(),
+            "{name}: the full rule set holds all three of the relieved rules"
+        );
+
+        for activity in problem.activity_indices() {
+            let (_, claimed) = candidate_walk(&problem, &mut scorer, activity, true);
+            assert!(
+                claimed.is_empty(),
+                "{name}: the certificate accepted a candidate while a rule whose relief depends \
+                 on placement was in force"
+            );
+        }
+    }
+}
+
+#[test]
+fn negative_control_the_un_narrowed_certificate_really_was_wrong() {
+    // **The evidence Stage 5's re-proof owed, rather than the argument.** Stage 4's predicate
+    // was `allowed && blocking.is_empty() && warnings.is_empty()`, and the claim it rested on
+    // was that an unplaced occurrence's relief is the same wherever it goes. This searches the
+    // catalogue for a candidate that predicate would have accepted and that is **beaten** by
+    // another candidate of the same occurrence.
+    //
+    // Finding one is the whole point: it proves the narrowing fixed a real defect rather than
+    // guarding against a hypothetical. If this test ever stops finding one, the narrowing has
+    // become unnecessary and *that* is the thing to investigate — never this assertion.
+    // **One relieved rule at a time, on top of the nine defaults**, and that isolation is the
+    // whole technique. With all twenty-two aggressive rows in force almost every candidate
+    // introduces *something*, so `warnings` is non-empty and even the un-narrowed predicate
+    // accepts nothing — the defect would be masked by the noise rather than demonstrated. One
+    // rule at a time is the configuration a school would actually have, and the one in which the
+    // premise visibly fails.
+    //
+    // The walk is made from the construction's own result with a single occurrence withdrawn,
+    // which is the state every placement after the first is made in. From the **empty**
+    // arrangement the defect is unreachable, because no entity's day has a shape yet: there is
+    // no gap to fill and no free run whose split depends on the day. That is worth knowing in
+    // itself and is why the property above walks both.
+    let mut counterexamples = 0_usize;
+    let mut found_for: Vec<&str> = Vec::new();
+    for (key, params) in [
+        ("teacher-min-gaps", "{}"),
+        ("group-min-gaps", "{}"),
+        (
+            "free-block",
+            r#"{"periods": 3, "count": 2, "scope": "DAY"}"#,
+        ),
+    ] {
+        let mut found_here = 0_usize;
+        for (name, problem) in problems() {
+            let rules = defaults_plus(key, params);
+            let start = constructed(&problem, &rules, 42);
+            for activity in problem.activity_indices() {
+                let Some(mut scorer) = IncrementalScorer::of(&problem, &start, &rules) else {
+                    continue;
+                };
+                scorer.withdraw(activity);
+                let (best, claimed) = candidate_walk(&problem, &mut scorer, activity, false);
+                let Some(best) = best else { continue };
+                for delta in claimed {
+                    if delta != best {
+                        counterexamples += 1;
+                        found_here += 1;
+                        if found_here == 1 {
+                            println!(
+                                "{key} on {name}: Stage 4's predicate accepted {delta:?}, beaten \
+                                 by {best:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if found_here > 0 {
+            found_for.push(key);
+        }
+    }
+    println!("counterexamples: {counterexamples} across {found_for:?}");
+    assert!(
+        counterexamples > 0,
+        "the un-narrowed certificate accepted no beaten candidate anywhere in the catalogue, so \
+         nothing here demonstrates that narrowing it was necessary"
+    );
+}
+
+/// The nine shipped defaults plus one optional rule, configured.
+///
+/// What a school that switched on exactly one comfort rule is running, and the set the negative
+/// control needs: a rule's effect on the certificate is only visible when nothing else is
+/// drowning it out.
+fn defaults_plus(key: &str, params: &str) -> Vec<CompiledConstraint> {
+    let kind = ConstraintType::from_key(key).expect("an implemented key");
+    Registry::compile(
+        &[StoredConstraint {
+            id: Uuid::from_u128(8_200),
+            type_key: key.to_owned(),
+            level: kind.default_level().stored().to_owned(),
+            weight: 1,
+            enabled: true,
+            params: params.to_owned(),
+            term: None,
+            applies_to: Vec::new(),
+        }],
+        None,
+    )
+    .expect("this module's own rows are valid")
 }
 
 // =======================================================================================
@@ -600,10 +840,10 @@ fn negative_control_an_incomplete_compound_rollback_is_detected() {
         return;
     };
     let problem = built.problem();
-    let rules = all_rules();
+    let rules = all_rules(problem);
     let start = constructed(problem, &rules, 42);
 
-    let mut harness = Harness::over(problem, all_rules(), &start, 61).expect("readable");
+    let mut harness = Harness::over(problem, all_rules(problem), &start, 61).expect("readable");
     let mut found = None;
     for _ in 0..400 {
         if let Some(mv) = harness.draw(MoveFamily::SwapTimeslots)
@@ -651,7 +891,7 @@ fn negative_control_an_incomplete_compound_rollback_is_detected() {
     );
 
     // --- the unmutated control ---
-    let mut clean = Harness::over(problem, all_rules(), &start, 61).expect("readable");
+    let mut clean = Harness::over(problem, all_rules(problem), &start, 61).expect("readable");
     let mut statistics = SolveStatistics::default();
     let applied = moves::apply(&mut clean.scorer, &mv, &mut statistics);
     moves::undo(&mut clean.scorer, &applied, &mut statistics);
@@ -674,7 +914,7 @@ fn negative_control_returning_current_instead_of_best_is_detected() {
         return;
     };
     let problem = built.problem();
-    let rules = all_rules();
+    let rules = all_rules(problem);
     let start = crate::tests_search::deliberately_bad_for_tests(problem, &rules);
 
     let config = crate::SolveConfig::seeded(5).with_limits(SolveLimits {
@@ -724,7 +964,7 @@ fn negative_control_a_move_that_touches_a_locked_occurrence_is_detected() {
         return;
     };
     let base = built.problem();
-    let rules = all_rules();
+    let rules = all_rules(base);
     let start = constructed(base, &rules, 42);
 
     let locked = base
@@ -769,7 +1009,7 @@ fn negative_control_a_move_that_touches_a_locked_occurrence_is_detected() {
     );
 
     // --- the unmutated control ---
-    let mut harness = Harness::over(&problem, all_rules(), &start, 13).expect("readable");
+    let mut harness = Harness::over(&problem, all_rules(&problem), &start, 13).expect("readable");
     let mut drawn = 0_usize;
     for family in MoveFamily::all() {
         for _ in 0..300 {

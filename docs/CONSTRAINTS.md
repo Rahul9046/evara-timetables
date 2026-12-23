@@ -83,29 +83,45 @@ No `appliesTo` rows means project-wide. `term_id` on the instance scopes it in t
 
 Status: `M1` = Milestone 1, `M2+` = later, `R` = schema reserved only.
 
-> **The `Status` column is a plan, not a record of what works.** As of `V17`, **twelve of
+> **The `Status` column is a plan, not a record of what works.** As of `V17`, **twenty-two of
 > the types below are implemented** and the rest are not: the engine, the two tables and the
-> twelve evaluators exist, and `evara evaluate` runs them headlessly.
+> twenty-two evaluators exist, and `evara evaluate` runs them headlessly.
 >
-> **Nine are mandatory and three are optional, and the difference is new.** The nine are
-> always evaluated and can be tuned but never switched off (ADR 0039). M14 Stage 2's three —
-> `teacher-max-per-day`, `teacher-max-per-cycle` and `periods-per-cycle`, each marked
-> **✅ M14** — are **off unless a school turns them on**, which is what *optional* has to mean
-> if it is to mean anything: a build that started reshaping an existing project's timetable the
-> day it was installed would be the same broken promise as a rule that cannot be switched off.
-> `Registry::defaults()` is what an unconfigured project evaluates and it holds nine of the
-> twelve; `Registry::mandatory()` is the nine that cannot be removed from it. §5.5 is what the
-> screen does with the distinction.
+> **Nine are mandatory and thirteen are optional.** The nine are always evaluated and can be
+> tuned but never switched off (ADR 0039). M14's thirteen — Stage 2's two workload ceilings and
+> `periods-per-cycle`, Stage 3's `preferred-time`, and Stage 5's nine distribution and comfort
+> rules, each marked **✅ M14** — are **off unless a school turns them on**, which is what
+> *optional* has to mean if it is to mean anything: a build that started reshaping an existing
+> project's timetable the day it was installed would be the same broken promise as a rule that
+> cannot be switched off. `Registry::defaults()` is what an unconfigured project evaluates and
+> it holds exactly the nine; `Registry::mandatory()` is the nine that cannot be removed from it.
+> §5.5 is what the screen does with the distinction.
 >
-> **Two of the twelve are scored differently from the other ten**, and that is the deeper
-> change. A ceiling is not determined by the occurrences its violation names, so the
-> incremental identity does not hold for it in any phrasing
-> ([adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md)). The two
-> workload rules therefore declare the **(teacher, day)** and **(teacher, cycle)** cells their
-> contribution partitions into, and the scorer recomputes the cells a move touches
-> ([adr/0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md)).
-> `periods-per-cycle` is a third shape: it has cells and an **empty footprint**, because no
-> placement can change a structural shortfall. [CONSTRAINT-ENGINE.md](CONSTRAINT-ENGINE.md) §4c.
+> **Nine of the twenty-two are scored differently from the other thirteen**, and that is the
+> deeper change. A ceiling, a run, a gap, a distinct count and an indicator are none of them
+> determined by the occurrences their violation names, so the incremental identity does not hold
+> for them in any phrasing
+> ([adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md)). Each such rule
+> therefore declares the **cells** its contribution partitions into, and the scorer recomputes the
+> cells a move touches ([adr/0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md)):
+>
+> | Cell | Rules |
+> | --- | --- |
+> | (teacher, day) | `teacher-max-per-day`, `teacher-max-consecutive`, `teacher-min-gaps`, `teacher-room-stability`, `free-block` at `DAY` |
+> | (teacher, cycle) | `teacher-max-per-cycle`, `teacher-free-day`, `free-block` at `CYCLE` |
+> | (group, day) | `group-min-gaps`, `free-block` at `DAY` |
+> | (group, cycle) | `free-block` at `CYCLE` |
+> | (group, subject, day) | `max-per-day` |
+> | (section) | `periods-per-cycle`, which is a third shape: it has cells and an **empty footprint**, because no placement can change a structural shortfall |
+>
+> [CONSTRAINT-ENGINE.md](CONSTRAINT-ENGINE.md) §4c.
+>
+> **Three of the twenty-two can be *relieved* by where a lesson goes**, which is a property no
+> rule had before Stage 5 and which narrows a solver optimisation:
+> `teacher-min-gaps`, `group-min-gaps` and `free-block` can each have their penalty **lowered**
+> by a placement — a gap filled, a long free run split into two qualifying ones.
+> [adr/0073](adr/0073-a-comfort-rule-measures-the-shape-of-a-day.md) §4 and
+> [SOLVER.md](SOLVER.md) §5.
 >
 > Eight arrived in M5 —
 > `teacher-clash`, `student-clash`, `room-clash`, `room-type-required`, `entity-unavailable`,
@@ -204,7 +220,7 @@ Status: `M1` = Milestone 1, `M2+` = later, `R` = schema reserved only.
 | --- | --- | --- | --- |
 | `entity-unavailable` | HARD | Honours `availability.status = UNAVAILABLE` for teachers, rooms and groups — the three an occurrence occupies. A `DISCOURAGED` slot is legal and merely worse; a missing rule is not a restriction. A `RESOURCE`, `CAMPUS` or `SUBJECT` rule is reported as not enforced rather than silently dropped. `CORE-004` | ✅ M5 |
 | `preferred-time` | SOFT | Charges a placement at a `DISCOURAGED` time, and — only where `unpreferredWeight` is raised and the entity stated an **effective** preference — a placement at a time it did not ask for. **There is no reward**: a preferred time costs nothing and earns nothing, because `Score::PERFECT` is the top of the order. Per *(entity, occupied period)*, summed over teachers, audience groups, the assigned room and the section's campus; `UNAVAILABLE` is `entity-unavailable`'s and is never charged twice. Optional and **off** until a row turns it on. D52. `CORE-012` | ✅ M14 Stage 3 |
-| `subject-time-window` | SOFT | A subject prefers (or must take) certain periods — e.g. PE not in period 1, Maths in the morning. | M1 |
+| `subject-time-window` | SOFT | **Optional, ships off.** Charges each **occupied period** on the wrong side of a window: `sense = PREFER` charges every period outside it, `AVOID` every period inside it. `params: { subjects: [uuid], periodOrdinals: [int], sense }`, all three **required** — a window with no subjects applies to nothing and the two senses are opposites. A period is named by its **ordinal within the bell schedule the lesson runs under** (ADR 0033), so at a two-schedule school "period 1" is each schedule's own first period. A named subject the school no longer holds narrows the rule and is **disclosed in the finding**, never read as "every subject". Reads `SectionFact::subject`. §3.3 | **✅ M14 Stage 5** |
 | `activity-fixed` | HARD | A **pinned** occurrence keeps the exact placement it is pinned to — slot **and** room, because a repair that kept a locked lesson's period and took its room away has moved it. The pin is `Problem::pinned`, populated by the caller from `timetable_entry.is_locked`; the loader compiles none ([adr/0045](adr/0045-a-lock-is-a-property-of-a-placement.md) §4). An **unplaced** pinned occurrence is *not* a violation of this rule — that is `activity-scheduled`'s question, at MEDIUM. No parameters. One violation per occurrence, so the differential identity holds trivially. `CORE-007` | ✅ M9A |
 | `no-teaching-in-period` | HARD | A period kind (`BREAK`, `REGISTRATION`) holds no lessons. Reads the stored `timeslot.is_teaching` rather than inferring from a label. | ✅ M5 |
 
@@ -215,8 +231,8 @@ Status: `M1` = Milestone 1, `M2+` = later, `R` = schema reserved only.
 | `activity-scheduled` | MEDIUM | Every activity in scope must be placed somewhere. One violation per unplaced occurrence, because each is a separate thing to place. Since M6 this is also what makes a **partial** timetable returnable: the constructor leaves an occurrence unplaced rather than placing it illegally, and a school that raised the level to HARD gets its partial work *and* is told the result does not meet its requirement. | ✅ M5 |
 | `periods-per-cycle` | MEDIUM | **Optional, ships off.** Charges the **structural** shortfall only — `max(0, declared − demand)`, the periods no lesson has been entered for. The unplaced half is `activity-scheduled`'s and is not charged twice. `CORE-008`. §3.2 | **✅ M14** |
 | `duration-contiguous` | HARD | A multi-period activity occupies consecutive periods on one day, not spanning a break unless permitted (`params: { allowBreakSpan }`). The measure is ADR 0033 §5's `runs_on`, so a wall-clock gap between consecutive bells does not break a run and a non-teaching period does. | ✅ M5 |
-| `spread-across-days` | SOFT | Repeated lessons of one course for one group should fall on different days. `CORE-009` | M1 |
-| `max-per-day` | SOFT | At most N periods of a subject for a group per day (`params: { max }`). | M1 |
+| `spread-across-days` | SOFT | **Optional, ships off.** One violation per **unordered pair** of a section's occurrences sharing a cycle day, so `k` on one day costs `k(k−1)/2` — 0, 0, 1, 3, 6, 10. **D51**, and `Dependency::Local` because a pair is determined by its two occurrences. Occurrences are counted, not periods; a multi-period lesson is one occurrence; cycle-day identity, never a weekday. No parameters. `CORE-009`. §3.4 | **✅ M14 Stage 5** |
+| `max-per-day` | SOFT | **Optional, ships off.** At most `max` **occupied teaching periods** of one subject for one audience group on one cycle day — a double period counts **two**, every section of that subject the group attends counts towards the same total, each audience group is counted separately, and two lessons in the same period still count as two so a clash cannot hide excess demand. `params: { max }`, required. Cell: *(group, subject, day)*; keyed on the **subject** so two sections of mathematics for one group land in one cell. §3.5 | **✅ M14 Stage 5** |
 | `different-day` | HARD/SOFT | Named activities must not share a day. | M2+ |
 | `same-day` | SOFT | Named activities should share a day. | M2+ |
 | `min-days-between` | SOFT | At least N cycle days between two activities. | M2+ |
@@ -237,10 +253,11 @@ Status: `M1` = Milestone 1, `M2+` = later, `R` = schema reserved only.
 | --- | --- | --- | --- |
 | `teacher-max-per-day` | HARD | **Optional, ships off.** `params: { max }`, or the teacher's own `max_periods_per_day`. Counts the **occupied** periods of every placement in the school being solved, on one cycle day. §3.1 | **✅ M14** |
 | `teacher-max-per-cycle` | HARD | **Optional, ships off.** The same measure over the whole cycle, against `max_periods_per_cycle`. §3.1 | **✅ M14** |
-| `teacher-max-consecutive` | SOFT | No more than N teaching periods in a row. | M1 |
-| `teacher-min-gaps` | SOFT | Minimise idle periods between a teacher's first and last lesson of a day. `CORE-010` | M1 |
-| `teacher-free-day` | SOFT | A teacher should have a whole cycle day free. | M2+ |
-| `teacher-room-stability` | SOFT | Minimise a teacher's room changes. `CORE-011` | M1 |
+| `teacher-max-consecutive` | SOFT | **Optional, ships off.** `Σ over runs max(0, len − max)` over one *(teacher, day)*. A run is ordinal-consecutive **occupied** periods **within one bell schedule**; a break, a free period and a lesson at another campus each end one. `params: { max }`, required. §3.6 | **✅ M14 Stage 5** |
+| `teacher-min-gaps` | SOFT | **Optional, ships off.** `max(0, gaps − allowance)` over one *(teacher, day)*, where gaps is `span − occupied` between the first and last occupied period — periods before the first and after the last are **not** counted. `params: { maxGapsPerDay: int? }`; empty counts **every** gap. Occupied periods are a **set**, so two overlapping lessons occupy one period. `CORE-010`. §3.6 | **✅ M14 Stage 5** |
+| `teacher-free-day` | SOFT | **Optional, ships off.** `max(0, days − applicable cycle days with no teaching)` over one *(teacher, cycle)*. Only days one of the teacher's **own** bell schedules runs on are applicable, so a teacher who cannot work a day is not credited with having it off. `params: { days: int = 1 }`. §3.6 | **✅ M14 Stage 5** |
+| `teacher-room-stability` | SOFT | **Optional, ships off.** `max(0, distinct occupied rooms − 1)` over one *(teacher, day)* — **distinct rooms, not chronological transitions**, so A → B → A is one. A lesson with no room assigned contributes nothing. No parameters. `CORE-011`. §3.6 | **✅ M14 Stage 5** |
+| `free-block` | SOFT | **Optional, ships off.** `max(0, count − qualifying free runs)` over one *(entity, day)* or *(entity, cycle)*. A qualifying run is a **maximal** stretch of at least `periods` consecutive free periods in one schedule's lane — one free stretch of eight is **one** run, never several overlapping ones, and a run never crosses a day boundary. A scheduled break counts towards a run (A-13). Charges **teachers and audience groups** alike. `params: { periods: int, count: int = 1, scope: DAY \| CYCLE }`; `periods` required. A-12's free afternoon and A-13's break, which are one shape. §3.6 | **✅ M14 Stage 5** |
 | `teacher-qualified` | MEDIUM | The assigned teacher is qualified for the subject. Relevant once teacher is a planning variable. | M2+ |
 | `teacher-balanced-load` | SOFT | Even distribution of load across a department. | M2+ |
 
@@ -248,7 +265,7 @@ Status: `M1` = Milestone 1, `M2+` = later, `R` = schema reserved only.
 
 | Key | Default | Semantics | Status |
 | --- | --- | --- | --- |
-| `group-min-gaps` | SOFT | Minimise idle periods in a group's day. | M1 |
+| `group-min-gaps` | SOFT | **Optional, ships off.** `teacher-min-gaps` measured over an audience group instead of a teacher, by the same body and the same semantics. Cell: *(group, day)*. An occurrence with several audience groups is counted in each, deduplicated. §3.6 | **✅ M14 Stage 5** |
 | `group-day-bounds` | SOFT | A group's lessons start/end within a window. | M2+ |
 | `request-satisfied` | MEDIUM | A student's `course_request` is met by an enrolment. | M2+ |
 | `request-weighted` | SOFT | Higher-priority / higher-weight requests count for more. | M2+ |
@@ -345,6 +362,217 @@ Three consequences worth stating rather than discovering:
   reason. No misleading rejection, no endless search, and a school that asked for a guarantee
   it cannot structurally meet is told exactly that — the remedy being *add an occurrence*, not
   a scheduling instruction.
+
+---
+
+### 3.3 What `subject-time-window` charges — M14 Stage 5
+
+`{ subjects: [uuid], periodOrdinals: [int], sense: PREFER | AVOID }`, and **all three are
+required**. There is no default window and no default sense, because a window with no subjects
+applies to nothing and the two senses mean the opposite of each other: guessing would make half
+of every configuration do the reverse of what was asked.
+
+```text
+units  =  | { occupied period p of occurrence a :
+              subject(section(a)) ∈ subjects  and  sense offends( ordinal(p) ∈ periodOrdinals ) } |
+
+PREFER offends when the period is OUTSIDE the window
+AVOID  offends when the period is INSIDE  it
+```
+
+Four things worth stating because each has a plausible wrong answer:
+
+- **Per occupied period, read from the resolved span.** A double period inside an avoided window
+  costs two. The periods come from `Occupancy`'s resolved span and never from
+  `duration_periods` or a wall-clock interval, so a run that was shortened or broken is charged
+  for the periods it actually holds.
+- **An ordinal is per bell schedule.** `PeriodFact::ordinal` orders periods *within one
+  schedule* (ADR 0033), so *"period 1"* means **each schedule's own first period**. At a
+  two-campus school with different timings, one window covers both campuses' first periods —
+  which is the only reading available without a wall clock, and is the reading a school asking
+  for *"no PE first thing"* means.
+- **One violation per occurrence**, not one per offending period. A badly placed triple would
+  otherwise produce three findings saying the same thing and bury the lesson in its own
+  symptoms — the same choice `preferred-time` made for the same reason.
+- **A subject the school no longer holds narrows the rule and is disclosed.** The finding says
+  how many of the named subjects were not found. It is **never** read as "every subject", which
+  is what an empty list would be mistaken for and is why the schema refuses one.
+
+Existence of a named subject is **not** checked when the parameters are parsed, and that is
+structural rather than an omission: `params::parse` runs in `evara-constraints`, which cannot
+read a database, and the registry compiles a row before any problem exists. It is checked at the
+two boundaries that can see a school — the configuration screen, which keeps a stale entry and
+labels it, and the evaluator, which narrows and says so.
+
+### 3.4 What `spread-across-days` charges — D51, M14 Stage 5
+
+**Pair semantics.** For `k` placed occurrences of one class section on one cycle day:
+
+| `k` | 0 | 1 | 2 | 3 | 4 | 5 |
+| --- | --- | --- | --- | --- | --- | --- |
+| units | 0 | 0 | 1 | 3 | 6 | 10 |
+
+One violation per **unordered pair**, each naming both of its occurrences, in activity-index
+order so a pair cannot be emitted twice under two names. Unplaced occurrences participate in no
+pair: they are on no day, so they share a day with nothing.
+
+Two reasons, and they point the same way —
+[ADR 0073](adr/0073-a-comfort-rule-measures-the-shape-of-a-day.md) §1 is the record:
+
+- **It is what a timetabler means.** The quadratic growth is what makes a search prefer `2 + 2`
+  over `3 + 1`, which is the arrangement a person would choose by hand. The rejected reading,
+  `max(0, k − 1)`, treats the third lesson of a day as no worse than the second.
+- **It is local.** A pair's existence and penalty are a function of the placements of the two
+  occurrences it names, so ADR 0070's identity is exact and no cell machinery is involved. The
+  excess reading is a set function over a *(section, day)* cell of degree above two — exactly the
+  shape ADR 0070 §4 proves cannot be made local.
+
+**Occurrences are counted, not periods**: a double period is one occurrence, because A-05 is
+about repeated *meetings* falling on one day and a long lesson is one meeting. This rule is
+therefore **not** aligned with §3.5's `max-per-day`, which counts periods — the two ask different
+questions of the same day and the units follow the question, not each other. Two sections' pairs
+are counted separately — a pair of occurrences of *different* sections is never charged — which
+is also why the aggregate bound sums `pairs` per section rather than over the problem.
+
+### 3.5 What `max-per-day` counts — M14 Stage 5, corrected before merge
+
+`{ max: int }`, required. Cell: *(audience group, subject, cycle day)*, penalty
+`w · max(0, k − max)`.
+
+**`k` is a count of occupied teaching periods, not of lessons.** A double period counts **two**
+and a triple three. A-06 is written as *"a maximum number of **periods** of a subject per day"*,
+and a school setting a daily subject ceiling is bounding how much of the day a subject eats —
+which a lesson count cannot express.
+
+> **This was corrected after Stage 5 first shipped it as a count of lessons.** Under that
+> reading, *"at most 2"* meant *"at most two lessons"*, so a group could be given two double
+> periods — four periods — of mathematics on one day and the rule stayed silent. The figure the
+> school entered and the figure the engine enforced were in different units.
+
+The count is read from the **resolved occupancy span** (`Placed::span.slots`), never from
+`duration_periods`: a lesson whose run was cut short occupies what it actually occupies, and
+`duration-contiguous` is the rule that reports the short run.
+
+**It still does not duplicate the teacher ceilings**, and the reason is the aggregation dimension
+rather than the unit. §3.1's `teacher-max-per-day` aggregates over a *(teacher, day)* and measures
+the load **one person** bears across **every** subject they teach; this aggregates over a
+*(group, subject, day)* and measures how much of **one class's** day **one subject** takes. A
+timetable can breach either while satisfying the other, in both directions. Both are now measured
+in periods, which is not the same as measuring the same quantity.
+
+**The cell is keyed on the subject, not the section.** Two sections of mathematics taught to one
+group — a set-one and a set-two, or a split class — both count towards that group's mathematics
+for the day. A rule keyed on the section would be silently per-section and would never fire at
+the school A-06 was written for. `SectionFact::subject` is the input, added by Stage 5
+(ADR 0073 §7).
+
+**Every applicable audience group is counted independently**, and the audience is deduplicated
+first, so a section that names one group twice is one group's lesson. A section taught to 9A and
+9B puts its periods into both cells and neither group's ceiling subsidises the other.
+
+**Overlapping placements are summed, never deduplicated.** Two lessons of one subject in the
+**same** period count **two** periods. This follows ADR 0073 §2's split: a day's *shape* is a set
+of periods, because a day has one shape, while a *demand* is a sum, because the demand is what the
+timetable is asking for. Deduplicating would let overlap **hide** excess subject demand — four
+single periods stacked two-and-two into two slots would read as two against a limit of two and
+produce no finding — and a ceiling a clash can silence is not a ceiling. The clash rules report
+the overlap; this rule reports the demand.
+
+**Aggregate bound.** `Σ over occurrences (duration × |distinct audience|) × weight`
+(`bounds::occurrence_group_periods`). Both factors are load-bearing: the duration factor is what
+the superseded occurrence-count bound lacked, and a catalogue of single periods hides the
+difference — which is why that version's direction test passed. `cells × cycle size` is **not** a
+substitute, for the teacher ceilings' reason: overlapping periods are summed, so a cell's counted
+periods are not bounded by the periods the day holds.
+
+### 3.6 What a comfort rule measures — M14 Stage 5
+
+Five rules — `teacher-max-consecutive`, both gap rules, `teacher-room-stability` and
+`free-block` — read one shared resolution of *"what does this teacher, or this group, occupy on
+this cycle day?"* Three facts govern all of them and each has a plausible wrong answer.
+
+**A day's shape is a set; a teacher's load is a sum.** Two overlapping lessons occupy **one**
+period of a day and bear **two** periods of load. Both are right for their rule: a ceiling is
+about what a person is being asked to do, and a day has one shape. ADR 0073 §2.
+
+**A lane is one bell schedule, and lanes are never joined.** A period ordinal orders periods
+within one schedule, so a teacher who occupies the Main Campus's period 3 and the Riverside
+Campus's period 4 has **not** taught two consecutive periods, and nothing says they have. Every
+measure is computed per lane and summed.
+
+**These measures are lane-based, and nothing here claims they measure an entity's globally
+continuous free or idle time.** Stage 5 originally recorded the error as being *"in the permissive
+direction, which is the only direction a soft rule may be wrong in"*; **that claim is withdrawn.**
+It holds for the run and free-run measures and is false for the two gap rules, which charge an
+idle period the entity spends **teaching in the other lane** — so a teacher with five back-to-back
+lessons across two campuses is charged **three** gaps while one with three lessons in a single lane
+is charged none, and teaching more raises the penalty. `free-block` errs both ways too: a free
+stretch is credited once per lane, and a run longer than any single lane is unreachable. ADR 0073
+§3 carries the table, the counterexamples and the proposed handling; a school raising a gap rule to
+`HARD` at a multi-campus site is constraining a lane-based measure.
+
+**A break ends a run of teaching and *joins* a run of free time.** The rule bounding unbroken
+teaching is bounding the rest a break provides, so a break ends a run unconditionally and needs
+no parameter to say so — unlike `duration-contiguous`, where a lesson is one lesson either side
+of a break. For `free-block` the break is free time like any other period no lesson may be placed
+in, which is A-13 read as written: *"a person gets an unbroken break, not merely no lesson in a
+break period."*
+
+| Rule | Cell | Penalty over the cell |
+| --- | --- | --- |
+| `teacher-max-consecutive` | (teacher, day) | `Σ over runs max(0, len − max)` |
+| `teacher-min-gaps` | (teacher, day) | `max(0, (span − occupied) − allowance)` |
+| `group-min-gaps` | (group, day) | the same, over a group |
+| `teacher-room-stability` | (teacher, day) | `max(0, distinct rooms − 1)` |
+| `teacher-free-day` | (teacher, cycle) | `max(0, days − applicable days with no teaching)` |
+| `free-block` | (entity, day) or (entity, cycle) | `max(0, count − qualifying free runs)` |
+
+**`maxGapsPerDay` is an allowance, and empty means nought.** With no allowance stated every gap
+costs, which is the proposal's `span − occupied` exactly; with one stated only the gaps beyond it
+cost. `null` and `0` therefore produce the **same penalty**, and that is deliberate: there is no
+per-teacher gap column for `null` to fall back to — unlike `maxPeriods`, where there is — so the
+two are different *statements* a form round-trips apart rather than different answers. The two
+rejected readings are worse: *charge nothing without a cap* makes the rule inert by default, and
+*cap the charge rather than the gaps* makes it weaker the worse the timetable gets, which is
+unusable as an objective.
+
+**Periods before a first lesson and after a last are not gaps.** A teacher who starts at period 3
+has a late start, not two idle periods. `group-day-bounds` is the M2+ rule that would have an
+opinion about the start, and it is not one of these.
+
+**`free-block` charges teachers and audience groups, and a run is maximal.** One free stretch of
+eight periods is **one** run, never six overlapping runs of three; a hole in the materialised grid
+ends a run; and a run never crosses a day boundary. `DAY` requires the count on every applicable
+day and is one cell per day; `CYCLE` requires it once across the cycle and is one cell — different
+requirements, therefore different cells.
+
+**An entity that teaches nothing has no cell.** A teacher or group that names no section has no
+bell schedule, therefore no applicable day, and would otherwise be credited with nought free days
+and charged the full requirement — the rule would report that a teacher with no lessons is
+overworked. A timetable that asks nothing of somebody owes them nothing.
+
+### 3.7 Running a Stage 5 rule at HARD — what it does during construction
+
+All nine permit `HARD`, like every optional type (ADR 0039 §3), and the proposal's §8.6 argument
+that a HARD ceiling is safe during a partial construction **does not generalise to all of them**.
+Six are monotonic — a window, a pair, a ceiling, a run, a distinct-room set and a free-day count
+can each only be *added to* as occurrences are placed, so every prefix of a construction stays
+feasible and the first placement that would breach is refused.
+
+**Three are not.** `teacher-min-gaps`, `group-min-gaps` and `free-block` can each be **improved**
+by a placement — a gap filled, a long free run split into two qualifying ones. Run at `HARD`, one
+of those can make the constructor refuse a placement that a later placement would have made
+legal, and some occurrences are then left unplaced.
+
+That is a **completeness** limit and not a correctness one. The arrangement is still re-checked
+by the reference evaluator; a school gets a partial timetable and is told truthfully what could
+not be placed; and the cause reported is `BlockedByPlacements` — a property of *this
+arrangement* — never one of the three causes `UnplacedCause::is_impossible` answers `true` for.
+`CLAUDE.md`'s rule that only a property of the **problem** may be called impossible is preserved
+exactly. ADR 0073 §5 is the full analysis and the three alternatives it refused.
+
+The same asymmetry narrows the construction's candidate early exit, which is a performance
+consequence rather than a correctness one: see [SOLVER.md](SOLVER.md) §5.
 
 ---
 
@@ -483,7 +711,7 @@ shipped semantics; proposal §8.3 is the argument.
 Three things, all of them consequences of the first optional type rather than new policy.
 
 **The intro copy.** *"Every rule below is evaluated whether or not it has been configured
-here"* was true of nine rules and is false of twelve. It now says most are, that a few ship
+here"* was true of nine rules and is false of twenty-two. It now says most are, that a few ship
 switched off, and that each row says which.
 
 **Five states instead of three**, §5.1's table. The state is `ConstraintRuleStatus`, computed
@@ -503,6 +731,37 @@ the records holding such a value for each inactive optional rule, and the rule's
 with the figure. It is a disclosure and not a warning: nothing is wrong, nothing is enabled
 automatically, and switching the rule on makes it go away. The same applies to a course's
 declared `periods_per_cycle`.
+
+### 5.6 What Stage 5 added to this screen
+
+Two things, and the first is the only extension the schema-driven form has needed since M13.
+
+**Arrays.** `subject-time-window` is the first rule whose parameters are **lists** — the subjects
+it applies to and the period ordinals that make up its window — so the generated form learned one
+construct and no more. An `array` is drawn when, and only when, its `items` is a single scalar
+schema and it names where its choices come from with the vendor keyword `x-evara-choices`. The
+second half is the part that matters: a schema cannot know a school's subjects, and a free-text
+box somebody pastes a UUID into is not a subject picker. So the schema says *which list* and the
+Constraints area supplies it, reading the school's own subjects and the deduplicated period
+ordinals of its bell schedules. An array in any other shape — items that are an object, a tuple,
+or choices with no stated source — stays **unsupported**, which is the same named refusal the
+form has always made and not a new hole.
+
+Neither of the two alternatives was taken. A **generic JSON editor** saves whatever was typed with
+no validation, which is the data loss the schema-driven form exists to prevent; a **schema-form
+redesign** is a rewrite the catalogue has not earned.
+
+**A stale entry is kept and labelled.** A school that removes a subject leaves a window pointing
+at an identifier the picker cannot offer. Dropping it would silently rewrite somebody's
+configuration on the next save, and refusing to open the form would make a removed subject
+unfixable; so the stored entry is shown as a choice of its own, labelled *"no longer in this
+school"*, and the row saves unchanged. The engine takes the same view — it narrows the rule and
+discloses the count in its finding — so the form and the engine agree about what a stale
+reference is.
+
+Everything else is unchanged. The five states, the raise-only floor, the *Switch on…* verb and
+the unenforced-input disclosure all come from the registry exactly as Stage 2 left them; nine more
+optional rules is nine more rows and no new policy.
 
 ---
 

@@ -378,3 +378,260 @@ describe("constructs this version cannot draw", () => {
     ).toContain("inner");
   });
 });
+
+describe("M14 Stage 5's list parameters", () => {
+  const schemas = publishedSchemas();
+
+  const SOURCES = {
+    subjects: [
+      { value: "00000000-0000-7000-8000-0000000000a1", label: "Science" },
+      { value: "00000000-0000-7000-8000-0000000000b2", label: "Mathematics" },
+    ],
+    periodOrdinals: [
+      { value: "1", label: "Period 1" },
+      { value: "2", label: "Period 2" },
+      { value: "3", label: "Period 3" },
+    ],
+  };
+
+  /** `subject-time-window`'s published schema, read from `params.rs` rather than restated. */
+  const published = (): string => {
+    const text = schemas.get("SUBJECT_TIME_WINDOW");
+    if (!text) throw new Error("SUBJECT_TIME_WINDOW is not in params.rs");
+    return text;
+  };
+
+  const read = (sources = SOURCES) => {
+    const reading = readSchema(published(), sources);
+    if (reading.kind !== "supported") throw new Error(`unsupported: ${reading.reason}`);
+    return reading;
+  };
+
+  it("is published, so this suite is not asserting over a schema that went away", () => {
+    expect(schemas.has("SUBJECT_TIME_WINDOW")).toBe(true);
+    expect(schemas.has("MAX_PER_DAY")).toBe(true);
+    expect(schemas.has("MIN_GAPS")).toBe(true);
+    expect(schemas.has("FREE_BLOCK")).toBe(true);
+    expect(schemas.has("TEACHER_FREE_DAY")).toBe(true);
+    expect(schemas.has("TEACHER_MAX_CONSECUTIVE")).toBe(true);
+  });
+
+  it("draws the subject list as a searchable multi-select of this school's subjects", () => {
+    const { properties, fields } = read();
+    const subjects = properties.find((p) => p.key === "subjects");
+    expect(subjects?.type).toBe("array");
+    expect(subjects?.itemType).toBe("string");
+    expect(subjects?.choiceSource).toBe("subjects");
+    expect(subjects?.minItems).toBe(1);
+
+    const control = fields.find((field) => field.key === fieldKey("subjects"));
+    expect(control?.kind).toBe("multicombobox");
+    // The choices are the caller's, never invented here: a schema cannot know a school's
+    // subjects and a form must not ask anybody to type an identifier.
+    expect(control?.kind === "multicombobox" && control.choices).toEqual(SOURCES.subjects);
+  });
+
+  it("draws the period window as a multi-select of whole numbers", () => {
+    const { properties, fields } = read();
+    const periods = properties.find((p) => p.key === "periodOrdinals");
+    expect(periods?.type).toBe("array");
+    expect(periods?.itemType).toBe("integer");
+    expect(periods?.choiceSource).toBe("periodOrdinals");
+
+    const control = fields.find((field) => field.key === fieldKey("periodOrdinals"));
+    expect(control?.kind === "multicombobox" && control.choices).toEqual(
+      SOURCES.periodOrdinals,
+    );
+  });
+
+  it("draws the sense as a select of the two the schema names, with no default", () => {
+    const { properties, fields } = read();
+    const sense = properties.find((p) => p.key === "sense");
+    expect(sense?.choices).toEqual(["PREFER", "AVOID"]);
+    expect(sense?.required).toBe(true);
+
+    const control = fields.find((field) => field.key === fieldKey("sense"));
+    expect(control?.kind).toBe("select");
+    // Required, so there is no "use the rule's default" option: the two senses are opposites
+    // and guessing would make half of every configuration mean the wrong thing.
+    expect(control?.kind === "select" && control.emptyLabel).toBeUndefined();
+  });
+
+  it("round-trips a stored window exactly, numbers and identifiers alike", () => {
+    const { properties } = read();
+    const stored = JSON.stringify({
+      subjects: [SOURCES.subjects[0]!.value],
+      periodOrdinals: [1, 3],
+      sense: "AVOID",
+    });
+    const loaded = readParams(properties, stored);
+    expect(loaded.error).toBeNull();
+    expect(loaded.draft[fieldKey("subjects")]).toEqual([SOURCES.subjects[0]!.value]);
+    expect(loaded.draft[fieldKey("periodOrdinals")]).toEqual(["1", "3"]);
+    expect(loaded.draft[fieldKey("sense")]).toBe("AVOID");
+
+    const written = JSON.parse(writeParams(properties, loaded.draft, loaded.present));
+    expect(written).toEqual({
+      subjects: [SOURCES.subjects[0]!.value],
+      periodOrdinals: [1, 3],
+      sense: "AVOID",
+    });
+  });
+
+  it("writes period ordinals back as numbers and not as the strings the control holds", () => {
+    // The draft holds strings because a multi-select does; the engine's schema says integers.
+    // A form that saved `["1"]` would be refused by the registry, and this is what stops it.
+    const { properties } = read();
+    const draft = {
+      [fieldKey("subjects")]: [SOURCES.subjects[0]!.value],
+      [fieldKey("periodOrdinals")]: ["2"],
+      [fieldKey("sense")]: "PREFER",
+    };
+    const written = JSON.parse(writeParams(properties, draft, new Set<string>()));
+    expect(written["periodOrdinals"]).toEqual([2]);
+    expect(typeof written["periodOrdinals"][0]).toBe("number");
+  });
+
+  it("refuses an empty list, a repeat and an entry that is not a number", () => {
+    const { properties } = read();
+    const complain = (draft: Record<string, unknown>): string | undefined =>
+      validateParams(properties, draft as never)[fieldKey("subjects")] ??
+      validateParams(properties, draft as never)[fieldKey("periodOrdinals")];
+
+    expect(
+      complain({
+        [fieldKey("subjects")]: [],
+        [fieldKey("periodOrdinals")]: [1],
+        [fieldKey("sense")]: "AVOID",
+      }),
+    ).toContain("at least one entry");
+
+    expect(
+      complain({
+        [fieldKey("subjects")]: [SOURCES.subjects[0]!.value, SOURCES.subjects[0]!.value],
+        [fieldKey("periodOrdinals")]: ["1"],
+        [fieldKey("sense")]: "AVOID",
+      }),
+    ).toContain("same entry twice");
+
+    expect(
+      complain({
+        [fieldKey("subjects")]: [SOURCES.subjects[0]!.value],
+        [fieldKey("periodOrdinals")]: ["not a number"],
+        [fieldKey("sense")]: "AVOID",
+      }),
+    ).toContain("not a whole number");
+  });
+
+  it("accepts a complete window with nothing to complain about", () => {
+    const { properties } = read();
+    expect(
+      validateParams(properties, {
+        [fieldKey("subjects")]: [SOURCES.subjects[0]!.value],
+        [fieldKey("periodOrdinals")]: ["1", "2"],
+        [fieldKey("sense")]: "AVOID",
+      } as never),
+    ).toEqual({});
+  });
+
+  it("reports a stored list of the wrong kind rather than coercing it", () => {
+    const { properties } = read();
+    for (const stored of [
+      JSON.stringify({ subjects: "not a list", periodOrdinals: [1], sense: "AVOID" }),
+      JSON.stringify({ subjects: [7], periodOrdinals: [1], sense: "AVOID" }),
+      JSON.stringify({ subjects: ["ok"], periodOrdinals: ["1"], sense: "AVOID" }),
+    ]) {
+      expect(readParams(properties, stored).error).not.toBeNull();
+    }
+  });
+
+  it("keeps a stored subject the picker cannot offer, rather than dropping it on save", () => {
+    // The stale-reference case. The form is given no subjects at all, so the picker is empty —
+    // and the stored value must still survive a load and a save, because silently rewriting
+    // somebody's configuration is worse than showing a value with no label.
+    const { properties } = read({ subjects: [], periodOrdinals: [] });
+    const stored = JSON.stringify({
+      subjects: ["00000000-0000-7000-8000-00000000dead"],
+      periodOrdinals: [1],
+      sense: "AVOID",
+    });
+    const loaded = readParams(properties, stored);
+    expect(loaded.error).toBeNull();
+    expect(loaded.draft[fieldKey("subjects")]).toEqual([
+      "00000000-0000-7000-8000-00000000dead",
+    ]);
+    expect(JSON.parse(writeParams(properties, loaded.draft, loaded.present))).toEqual(
+      JSON.parse(stored),
+    );
+  });
+
+  it("draws the other five Stage 5 schemas as plain numbers and a scope select", () => {
+    const perDay = supported(schemas.get("MAX_PER_DAY") ?? "");
+    expect(perDay).toHaveLength(1);
+    expect(perDay[0]?.key).toBe("max");
+    expect(perDay[0]?.required).toBe(true);
+
+    const gaps = supported(schemas.get("MIN_GAPS") ?? "");
+    expect(gaps[0]?.key).toBe("maxGapsPerDay");
+    expect(gaps[0]?.required).toBe(false);
+    // Nullable rather than required, and the hint has to say what clearing the box means —
+    // which for this rule is "count every gap" and not "do not check".
+    expect(gaps[0]?.description).toContain("every idle period");
+
+    const block = supported(schemas.get("FREE_BLOCK") ?? "");
+    expect(block.map((p) => p.key)).toEqual(["periods", "count", "scope"]);
+    expect(block.find((p) => p.key === "periods")?.required).toBe(true);
+    expect(block.find((p) => p.key === "count")?.fallback).toBe(1);
+    expect(block.find((p) => p.key === "scope")?.choices).toEqual(["DAY", "CYCLE"]);
+
+    const freeDay = supported(schemas.get("TEACHER_FREE_DAY") ?? "");
+    expect(freeDay[0]?.fallback).toBe(1);
+
+    const run = supported(schemas.get("TEACHER_MAX_CONSECUTIVE") ?? "");
+    expect(run[0]?.required).toBe(true);
+  });
+
+  it("refuses a list whose choices have no stated source", () => {
+    // The narrowness is the point: without `x-evara-choices` there is nowhere for the options
+    // to come from, and drawing a free-text box would invite somebody to paste an identifier.
+    const reading = readSchema(
+      JSON.stringify({
+        type: "object",
+        properties: { anything: { type: "array", items: { type: "string" } } },
+        additionalProperties: false,
+      }),
+      SOURCES,
+    );
+    expect(reading.kind).toBe("unsupported");
+    expect(reading.kind === "unsupported" && reading.reason).toContain("source for its choices");
+  });
+
+  it("refuses a list of objects and a tuple", () => {
+    for (const items of [{ type: "object" }, [{ type: "string" }]]) {
+      const reading = readSchema(
+        JSON.stringify({
+          type: "object",
+          properties: {
+            held: { type: "array", items, "x-evara-choices": "subjects" },
+          },
+          additionalProperties: false,
+        }),
+        SOURCES,
+      );
+      expect(reading.kind).toBe("unsupported");
+    }
+  });
+
+  it("refuses items on something that is not a list", () => {
+    const reading = readSchema(
+      JSON.stringify({
+        type: "object",
+        properties: { held: { type: "string", items: { type: "string" } } },
+        additionalProperties: false,
+      }),
+      SOURCES,
+    );
+    expect(reading.kind).toBe("unsupported");
+    expect(reading.kind === "unsupported" && reading.reason).toContain("items");
+  });
+});

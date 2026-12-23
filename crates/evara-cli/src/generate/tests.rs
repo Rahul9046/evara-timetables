@@ -551,3 +551,138 @@ fn a_school_that_is_not_in_the_project_fails_the_command() {
     .expect_err("refused");
     assert!(!error.is_empty(), "the failure must say something");
 }
+
+#[test]
+fn an_active_window_naming_a_missing_subject_refuses_generation_before_any_candidate() {
+    // **The generation refusal, end to end, and the proof that it comes first.**
+    //
+    // Stage 5 narrowed `subject-time-window` to the subjects the compiled problem held and
+    // disclosed the narrowing inside the violation's own sentence. A rule that matches nothing
+    // emits no violation, so a selection whose every subject had been deleted produced an
+    // active rule — here a `HARD` one — that checked nothing and said nothing.
+    //
+    // The ordering is what this test pins rather than merely the message. `a_project()` builds a
+    // school with a cycle and **no grid**, which M3 refuses with `no-grid-materialised` and
+    // which `a_school_with_no_grid_is_refused_even_when_it_has_no_lessons` asserts returns
+    // `Outcome::Refused`. Here the command fails *before* that, with the configuration error,
+    // because the gate runs after the compile and before the assembly is loaded — so it cannot
+    // be reached by any arrangement, let alone any candidate.
+    let (_dir, path, school, cycle) = a_project();
+
+    // A subject identifier the project does not hold, stored on an enabled HARD window. The
+    // parameter is JSON text and carries a bare identifier no foreign key covers, which is
+    // exactly how a deleted subject leaves a stale reference behind.
+    let gone = Uuid::from_u128(0xDEAD_BEEF);
+    let settings = path
+        .parent()
+        .expect("a parent directory")
+        .join("settings.sqlite");
+    let mut workspace = Workspace::with_settings_at(&settings, "0.1.0-test").expect("workspace");
+    workspace.open_project(&path).expect("reopen the project");
+    workspace
+        .constraints()
+        .expect("constraints")
+        .create(&evara_db::ConstraintInstanceInput {
+            school_id: school,
+            type_key: "subject-time-window".to_owned(),
+            level: "HARD".to_owned(),
+            weight: 1,
+            enabled: true,
+            params: format!(
+                "{{\"subjects\": [\"{gone}\"], \"periodOrdinals\": [1], \"sense\": \"AVOID\"}}"
+            ),
+            term_id: None,
+        })
+        .expect("store the window");
+    assert!(workspace.close_project(), "a project was open");
+
+    let error = run(&owned(&[
+        "--project",
+        path.to_str().expect("a utf-8 path"),
+        "--school",
+        &school.to_string(),
+        "--cycle",
+        &cycle.to_string(),
+    ]))
+    .expect_err("generation is refused rather than run against a rule it cannot enforce");
+
+    assert!(
+        error.contains("subject-time-window"),
+        "the refusal names the rule: {error}"
+    );
+    assert!(
+        error.contains("being enforced on nothing"),
+        "and says the rule can match nothing, which is the silence being closed: {error}"
+    );
+    assert!(
+        error.contains(&gone.to_string()),
+        "and names the identifier to remove: {error}"
+    );
+    assert!(
+        error.contains("remove the stale entry"),
+        "and the remedy: {error}"
+    );
+}
+
+#[test]
+fn a_window_over_a_subject_the_school_holds_does_not_refuse_generation() {
+    // The other direction, so the gate above is not merely refusing everything. A subject this
+    // school genuinely holds resolves **even though nothing is timetabled of it** — it has no
+    // course, no section and no activity, so it is absent from `Problem::subjects`, which is
+    // interned from the lesson chain.
+    //
+    // Treating that absence as a stale reference would refuse a correct configuration every
+    // time a school added a subject before timetabling it, so the command gets as far as M3's
+    // grid refusal and reports that instead.
+    let (_dir, path, school, cycle) = a_project();
+
+    let settings = path
+        .parent()
+        .expect("a parent directory")
+        .join("settings.sqlite");
+    let mut workspace = Workspace::with_settings_at(&settings, "0.1.0-test").expect("workspace");
+    workspace.open_project(&path).expect("reopen the project");
+    let subject = workspace
+        .curriculum()
+        .expect("curriculum")
+        .create_subject(&evara_db::SubjectInput {
+            school_id: school,
+            department_id: None,
+            name: "Mathematics".to_owned(),
+            code: None,
+            description: None,
+        })
+        .expect("create subject")
+        .id;
+    workspace
+        .constraints()
+        .expect("constraints")
+        .create(&evara_db::ConstraintInstanceInput {
+            school_id: school,
+            type_key: "subject-time-window".to_owned(),
+            level: "HARD".to_owned(),
+            weight: 1,
+            enabled: true,
+            params: format!(
+                "{{\"subjects\": [\"{subject}\"], \"periodOrdinals\": [1], \"sense\": \"AVOID\"}}"
+            ),
+            term_id: None,
+        })
+        .expect("store the window");
+    assert!(workspace.close_project(), "a project was open");
+
+    let outcome = run(&owned(&[
+        "--project",
+        path.to_str().expect("a utf-8 path"),
+        "--school",
+        &school.to_string(),
+        "--cycle",
+        &cycle.to_string(),
+    ]))
+    .expect("the command itself works");
+
+    assert!(
+        matches!(outcome, Outcome::Refused),
+        "M3's grid refusal, not a configuration one: {outcome:?}"
+    );
+}

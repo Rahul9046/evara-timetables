@@ -1125,3 +1125,145 @@ fn a_locked_occurrence_inside_an_optimising_repairs_scope_is_still_never_moved()
     );
     assert!(outcome.defect.is_none(), "{:?}", outcome.defect);
 }
+
+// =======================================================================================
+// M14 Stage 5 — a repair with a comfort rule in force
+// =======================================================================================
+
+/// The nine mandatory rules plus one Stage 5 rule, configured to bite.
+///
+/// A repair compiles the same rule set a generation does, so nothing in `repair.rs` needed
+/// changing for Stage 5 — which is exactly the claim that needs evidence rather than inference.
+/// Without a row the nine new rules are off, so every other test in this file exercises the
+/// repair path with **none** of them in force; these two put one in force and assert that ADR
+/// 0048's movable set, ADR 0049's scope-aware verification and ADR 0052's lock refusal all behave
+/// as they did.
+fn rules_with(key: &str, params: &str) -> Vec<CompiledConstraint> {
+    let kind = evara_core::scheduling::ConstraintType::from_key(key).expect("implemented");
+    Registry::compile(
+        &[evara_core::scheduling::StoredConstraint {
+            id: Uuid::from_u128(7_700),
+            type_key: key.to_owned(),
+            level: kind.default_level().stored().to_owned(),
+            weight: 3,
+            enabled: true,
+            params: params.to_owned(),
+            term: None,
+            applies_to: Vec::new(),
+        }],
+        None,
+    )
+    .expect("this module's own row is valid")
+}
+
+#[test]
+fn a_repair_with_a_stage_five_rule_in_force_still_freezes_what_is_out_of_scope() {
+    // ADR 0048 over the widened registry: everything outside the movable set is **frozen** — in
+    // the arrangement, seen by every rule, never a candidate — and a soft comfort rule in force
+    // must not change that. A rule that charged a frozen occurrence into moving would be the
+    // defect, and comparing the frozen placements before and after is what would catch it.
+    for (key, params) in [
+        ("spread-across-days", "{}"),
+        ("teacher-min-gaps", "{}"),
+        (
+            "free-block",
+            r#"{"periods": 2, "count": 1, "scope": "DAY"}"#,
+        ),
+    ] {
+        let problem = one_of_everything(&[1, 1, 1, 1], 3);
+        let constraints = rules_with(key, params);
+        let baseline = crate::generate_with(
+            &crate::ConstructionSolver,
+            &crate::GenerateRequest {
+                problem: &problem,
+                identity: ProblemIdentity {
+                    school: problem.context.school.id,
+                    cycle: problem.context.cycle.id,
+                    term: None,
+                },
+                constraints: &constraints,
+                preflight: DiagnosticReport::empty(),
+                may_solve: true,
+                unenforced_restrictions: 0,
+                config: SolveConfig::seeded(11).with_limits(crate::SolveLimits::without_search()),
+            },
+            &NoProgress,
+            &NeverCancel,
+        )
+        .assignment;
+
+        // Only the first occurrence may move; the other three are frozen.
+        let movable = MovableSet::new(problem.activities.len(), &[at(0)]).expect("a valid set");
+        let outcome = repair_with(
+            &ask(&problem, &constraints, &baseline, &movable),
+            &NoProgress,
+            &NeverCancel,
+        );
+
+        for activity in problem
+            .activity_indices()
+            .filter(|at| !movable.contains(*at))
+        {
+            assert_eq!(
+                outcome.outcome.assignment.placement(activity),
+                baseline.placement(activity),
+                "{key}: a frozen occurrence moved"
+            );
+        }
+        assert!(
+            outcome.defect.is_none(),
+            "{key}: the repair reported a defect — {:?}",
+            outcome.defect
+        );
+    }
+}
+
+#[test]
+fn a_repair_with_a_stage_five_rule_never_returns_a_worse_score_than_its_baseline() {
+    // ADR 0049's verification is scope-aware and never gates on whole-arrangement feasibility, so
+    // a soft comfort rule that the baseline already breaches outside the scope must not make the
+    // repair report a defect. And the repaired arrangement's own score must not be worse than the
+    // baseline's, which is the guarantee the optimiser carries into the repair path.
+    for (key, params) in [
+        ("spread-across-days", "{}"),
+        ("teacher-room-stability", "{}"),
+    ] {
+        let problem = one_of_everything(&[1, 1, 1], 2);
+        let constraints = rules_with(key, params);
+        let baseline = crate::generate_with(
+            &crate::ConstructionSolver,
+            &crate::GenerateRequest {
+                problem: &problem,
+                identity: ProblemIdentity {
+                    school: problem.context.school.id,
+                    cycle: problem.context.cycle.id,
+                    term: None,
+                },
+                constraints: &constraints,
+                preflight: DiagnosticReport::empty(),
+                may_solve: true,
+                unenforced_restrictions: 0,
+                config: SolveConfig::seeded(3).with_limits(crate::SolveLimits::without_search()),
+            },
+            &NoProgress,
+            &NeverCancel,
+        )
+        .assignment;
+        let before = evaluate(&problem, &baseline, &constraints).score;
+
+        let movable =
+            MovableSet::new(problem.activities.len(), &[at(0), at(1)]).expect("a valid set");
+        let outcome = repair_with(
+            &ask(&problem, &constraints, &baseline, &movable),
+            &NoProgress,
+            &NeverCancel,
+        );
+        let after = evaluate(&problem, &outcome.outcome.assignment, &constraints).score;
+
+        assert!(
+            after >= before,
+            "{key}: the repair returned {after:?}, below its baseline's {before:?}"
+        );
+        assert!(outcome.defect.is_none(), "{key}: {:?}", outcome.defect);
+    }
+}

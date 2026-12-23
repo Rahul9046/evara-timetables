@@ -83,6 +83,10 @@ mod stage3_budget;
 #[cfg(test)]
 mod stage4_budget;
 
+/// What M14 Stage 5's nine rules cost, and whether the optimiser actually moves them.
+#[cfg(test)]
+mod stage5_budget;
+
 use evara_constraints::{EvaluationReport, evaluate};
 use evara_core::scheduling::{
     Assignment, CompiledConstraint, ConstraintLevel, ConstraintType, DiagnosticReport,

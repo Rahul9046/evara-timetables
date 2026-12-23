@@ -453,6 +453,8 @@ pub fn timetable_generate_start(
             Registry::compile(&stored, selection.term_id).map_err(|error| SetupError::Invalid {
                 message: format!("this school's constraint configuration cannot be read: {error}"),
             })?;
+        // Before the assembly leaves the lock and any candidate is evaluated.
+        super::constraints::gate_subject_references(&mut ws, selection.school_id, &rules)?;
         let report = evara_db::AssemblyReport::of(&assembly);
         (assembly, labels, rules, report)
     };

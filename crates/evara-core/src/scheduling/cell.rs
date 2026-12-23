@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::constraints::ConstraintType;
-use super::index::CycleDayIx;
+use super::index::{CycleDayIx, SubjectIx};
 
 /// What kind of aggregation a cell is.
 ///
@@ -72,6 +72,22 @@ pub enum CellKind {
     /// cells exist and its **footprint is empty**, which is how "no move can improve this" is
     /// expressed rather than asserted.
     Section,
+    /// One audience group on one cycle day.
+    ///
+    /// `group-min-gaps`' shape, and `free-block`'s when it is charging a group. The mirror of
+    /// [`CellKind::TeacherDay`] over the other population a day has a shape for.
+    GroupDay,
+    /// One audience group across the whole cycle.
+    ///
+    /// `free-block` at [`BlockScope::Cycle`](super::BlockScope), charging a group.
+    GroupCycle,
+    /// One audience group, one subject, one cycle day.
+    ///
+    /// `max-per-day`'s shape, and the only kind that needs a **third** coordinate. The subject
+    /// is in the key rather than folded into the entity because two sections of mathematics
+    /// taught to one group have to land in **one** cell — that is the whole of A-06 — while
+    /// mathematics and science on the same day must not.
+    GroupSubjectDay,
 }
 
 impl CellKind {
@@ -81,13 +97,33 @@ impl CellKind {
     /// [`CellKey::is_well_formed`] checks.
     #[must_use]
     pub const fn is_per_day(self) -> bool {
-        matches!(self, Self::TeacherDay)
+        matches!(
+            self,
+            Self::TeacherDay | Self::GroupDay | Self::GroupSubjectDay
+        )
+    }
+
+    /// Whether a cell of this kind names a subject.
+    ///
+    /// [`CellKey::subject`] must be `Some` exactly when this is true, which
+    /// [`CellKey::is_well_formed`] checks — so a `max-per-day` cell cannot lose its subject and
+    /// start comparing equal to another subject's cell on the same day.
+    #[must_use]
+    pub const fn is_per_subject(self) -> bool {
+        matches!(self, Self::GroupSubjectDay)
     }
 
     /// Every kind, in declaration order.
     #[must_use]
     pub const fn all() -> &'static [Self] {
-        &[Self::TeacherDay, Self::TeacherCycle, Self::Section]
+        &[
+            Self::TeacherDay,
+            Self::TeacherCycle,
+            Self::Section,
+            Self::GroupDay,
+            Self::GroupCycle,
+            Self::GroupSubjectDay,
+        ]
     }
 }
 
@@ -100,7 +136,8 @@ impl CellKind {
 /// | `constraint_type` | two rules partitioning by the same shape — a ceiling and a gap rule over the same teacher-day |
 /// | `constraint_id` | the configured instance, which carries the weight, the level and the term. Two instances would score the same cell differently, so they are different cells |
 /// | `kind` | a teacher-day from a teacher-cycle. Without it the same `entity` would name both |
-/// | `entity` | which teacher, which section |
+/// | `entity` | which teacher, which group, which section |
+/// | `subject` | which subject, for a kind that names one. Two sections of mathematics for one group are **one** cell and mathematics and science are **two**, which is A-06 exactly |
 /// | `day` | which cycle day, for a per-day kind |
 ///
 /// `Ord` is derived over the fields in that order, which is what makes cell enumeration
@@ -123,6 +160,8 @@ pub struct CellKey {
     pub kind: CellKind,
     /// The dense index of the entity the cell is about.
     pub entity: u32,
+    /// The subject, for a kind that names one, and `None` otherwise.
+    pub subject: Option<SubjectIx>,
     /// The cycle day, for a per-day kind, and `None` otherwise.
     pub day: Option<CycleDayIx>,
 }
@@ -141,6 +180,7 @@ impl CellKey {
             constraint_id,
             kind: CellKind::TeacherDay,
             entity: teacher,
+            subject: None,
             day: Some(day),
         }
     }
@@ -157,6 +197,7 @@ impl CellKey {
             constraint_id,
             kind: CellKind::TeacherCycle,
             entity: teacher,
+            subject: None,
             day: None,
         }
     }
@@ -173,7 +214,62 @@ impl CellKey {
             constraint_id,
             kind: CellKind::Section,
             entity: section,
+            subject: None,
             day: None,
+        }
+    }
+
+    /// A cell for one audience group on one cycle day.
+    #[must_use]
+    pub const fn group_day(
+        constraint_type: ConstraintType,
+        constraint_id: Option<Uuid>,
+        group: u32,
+        day: CycleDayIx,
+    ) -> Self {
+        Self {
+            constraint_type,
+            constraint_id,
+            kind: CellKind::GroupDay,
+            entity: group,
+            subject: None,
+            day: Some(day),
+        }
+    }
+
+    /// A cell for one audience group across the cycle.
+    #[must_use]
+    pub const fn group_cycle(
+        constraint_type: ConstraintType,
+        constraint_id: Option<Uuid>,
+        group: u32,
+    ) -> Self {
+        Self {
+            constraint_type,
+            constraint_id,
+            kind: CellKind::GroupCycle,
+            entity: group,
+            subject: None,
+            day: None,
+        }
+    }
+
+    /// A cell for one audience group's lessons of one subject on one cycle day.
+    #[must_use]
+    pub const fn group_subject_day(
+        constraint_type: ConstraintType,
+        constraint_id: Option<Uuid>,
+        group: u32,
+        subject: SubjectIx,
+        day: CycleDayIx,
+    ) -> Self {
+        Self {
+            constraint_type,
+            constraint_id,
+            kind: CellKind::GroupSubjectDay,
+            entity: group,
+            subject: Some(subject),
+            day: Some(day),
         }
     }
 
@@ -185,6 +281,7 @@ impl CellKey {
     #[must_use]
     pub const fn is_well_formed(&self) -> bool {
         self.kind.is_per_day() == self.day.is_some()
+            && self.kind.is_per_subject() == self.subject.is_some()
     }
 }
 
@@ -199,9 +296,9 @@ impl CellKey {
 pub enum Dependency {
     /// Every violation is determined by the occurrences it **names**.
     ///
-    /// ADR 0070's locality. The nine rules of M5 and M9A, and M14's `preferred-time` and
-    /// `subject-time-window` when they land. The scorer reaches these through
-    /// `evaluate_involving` and never through `evaluate_cell`.
+    /// ADR 0070's locality. The nine rules of M5 and M9A, M14 Stage 3's `preferred-time`, and
+    /// Stage 5's `subject-time-window` and `spread-across-days`. The scorer reaches these
+    /// through `evaluate_involving` and never through `evaluate_cell`.
     #[default]
     Local,
     /// The contribution partitions into these cells.

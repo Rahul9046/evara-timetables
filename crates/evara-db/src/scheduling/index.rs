@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 
 use evara_core::scheduling::{
     ActivityIx, BellScheduleIx, CampusIx, CycleDayIx, GroupIx, PeriodIx, RoomIx, RoomTypeIx,
-    SectionIx, StudentIx, TeacherIx, TimeslotIx,
+    SectionIx, StudentIx, SubjectIx, TeacherIx, TimeslotIx,
 };
 use uuid::Uuid;
 
@@ -73,6 +73,7 @@ dense_index_for!(
     RoomIx,
     RoomTypeIx,
     SectionIx,
+    SubjectIx,
     TeacherIx,
     TimeslotIx,
 );
@@ -191,6 +192,7 @@ problem_index!(
     teachers: TeacherIx, teacher_id, teacher_index, "teacher",
     groups: GroupIx, group_id, group_index, "student group",
     students: StudentIx, student_id, student_index, "student",
+    subjects: SubjectIx, subject_id, subject_index, "subject",
     sections: SectionIx, section_id, section_index, "class section",
     activities: ActivityIx, activity_id, activity_index, "activity",
 );
@@ -214,6 +216,7 @@ impl ProblemIndex {
             teachers: self.teachers.len(),
             groups: self.groups.len(),
             students: self.students.len(),
+            subjects: self.subjects.len(),
             sections: self.sections.len(),
             activities: self.activities.len(),
         }
@@ -246,6 +249,8 @@ pub struct ProblemIndexCounts {
     /// Not the school's roll: only those in a group of this school who could be in the room —
     /// ADR 0035 §2's filter. A school with no `student` rows has none, which is ordinary.
     pub students: usize,
+    /// Subjects whose courses are in scope.
+    pub subjects: usize,
     /// Class sections in scope.
     pub sections: usize,
     /// Occurrences to be placed.

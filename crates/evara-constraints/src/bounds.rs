@@ -139,6 +139,95 @@ pub(crate) fn teacher_periods(problem: &Problem) -> Option<i64> {
     Some(total)
 }
 
+/// Every occurrence's own duration, summed.
+///
+/// What a rule charging **once per occupied period of one occurrence** is bounded by:
+/// `subject-time-window` charges at most one unit per period the lesson occupies, whatever the
+/// window holds, because the filter is a predicate rather than a sum.
+///
+/// The declared duration is the right figure because `resolve_activity_span` takes `wanted`
+/// slots and never more, so a resolved span is never longer than the duration — and the Stage 2
+/// audit's rule applies: the number of distinct slots in the cycle is **not** a substitute,
+/// because several occurrences may occupy one slot and each is charged.
+#[must_use]
+pub(crate) fn occurrence_periods(problem: &Problem) -> Option<i64> {
+    let mut total = 0_i64;
+    for activity in &problem.activities {
+        total = total.checked_add(i64::try_from(activity.duration.as_usize()).ok()?)?;
+    }
+    Some(total)
+}
+
+/// Every occurrence's **duration**, counted once per **distinct** audience group of its section.
+///
+/// `max-per-day`'s aggregate, and the figure changed when the rule was corrected to count
+/// occupied *periods* rather than occurrences. Each occurrence lands on one day and contributes
+/// **its own duration** to each of its groups' *(group, subject, day)* cells, so the sum over
+/// every cell of the rule is at most `Σ over occurrences (duration × |distinct audience|)`.
+/// A cell's excess never exceeds the periods it is measured against, because `max` is
+/// non-negative at the schema boundary.
+///
+/// # Why both factors are needed, and why neither may be dropped
+///
+/// The duration factor is what the previous occurrence-count bound was missing: a catalogue of
+/// single periods makes the two figures equal, which is why the first version passed its
+/// direction test. A problem holding a triple period charges three where the old bound allowed
+/// one.
+///
+/// The group factor is what distinguishes this from [`occurrence_periods`]: a section taught to
+/// three groups puts its periods into three cells and each is charged independently.
+///
+/// **`cells × cycle size` is not a substitute**, for `teacher_periods`' reason: `cell_load` does
+/// not deduplicate overlapping slots — deliberately, so a clash cannot hide excess subject
+/// demand — so one cell's counted periods are not bounded by the periods the day holds. Four
+/// lessons stacked in one slot count four.
+///
+/// The declared duration is the right per-occurrence figure because `resolve_activity_span`
+/// takes `wanted` slots and never more, so a resolved span is never longer than the duration.
+#[must_use]
+pub(crate) fn occurrence_group_periods(problem: &Problem) -> Option<i64> {
+    // The deduplicated audience size is computed **once per section** rather than once per
+    // occurrence: the obvious loop clones and sorts a vector for every occurrence, which on the
+    // arithmetic gate's own synthetic problem is millions of allocations for a figure that does
+    // not vary between occurrences of one section.
+    let mut audience_of: Vec<usize> = Vec::with_capacity(problem.sections.len());
+    for section in &problem.sections {
+        let mut audience = section.audience.clone();
+        audience.sort_unstable();
+        audience.dedup();
+        audience_of.push(audience.len());
+    }
+
+    let mut total = 0_i64;
+    for activity in &problem.activities {
+        let groups = audience_of
+            .get(activity.section.get())
+            .copied()
+            .unwrap_or(0);
+        let periods = i64::try_from(activity.duration.as_usize()).ok()?;
+        total = total.checked_add(periods.checked_mul(i64::try_from(groups).ok()?)?)?;
+    }
+    Some(total)
+}
+
+/// `entities × every materialised slot in the grid`, checked.
+///
+/// What a rule measuring the **shape** of a day is bounded by rather than the load borne on it.
+/// A day's gaps are `span - occupied`, which is strictly fewer than the periods the grid holds
+/// on that day, so summing over one entity's cells is at most the slots of the whole cycle — and
+/// over every entity, this figure.
+///
+/// Deliberately **not** [`teacher_periods`]: a gap is bounded by the grid and not by the
+/// timetable, because an entity with two lessons at opposite ends of a long day has many more
+/// gaps than it has periods. The two figures bound different quantities and neither substitutes
+/// for the other, which is the Stage 2 audit's lesson applied to a new shape.
+#[must_use]
+pub(crate) fn entity_grid_periods(problem: &Problem, entities: usize) -> Option<i64> {
+    i64::try_from(entities)
+        .ok()?
+        .checked_mul(i64::try_from(problem.timeslots.len()).ok()?)
+}
+
 /// The aggregate bound over one problem and one compiled rule set.
 ///
 /// Sums each rule's own [`max_contribution`](crate::ConstraintEvaluator::max_contribution)

@@ -101,8 +101,9 @@ fn evaluate_fixture(name: &str, seed: u64, json: bool) -> Result<Outcome, String
     })?;
 
     // A fixture carries no stored configuration, so this is the question `Registry::defaults`
-    // answers: what an unconfigured project evaluates. Nine of the twelve — M14 Stage 2 ships
-    // its three optional types off, so `evara evaluate <fixture>` scores exactly what it did.
+    // answers: what an unconfigured project evaluates. **Nine of the twenty-two** — every one of
+    // M14's thirteen optional types ships off, so `evara evaluate <fixture>` scores exactly what
+    // it did before any of them was registered.
     let rules = Registry::defaults();
     let mut broken = false;
     for (n, problem) in found.problems.iter().enumerate() {
@@ -167,12 +168,7 @@ fn evaluate_project(
         .constraints()
         .stored_for(selection.school_id)
         .map_err(|error| describe(path, &error))?;
-    let rules = Registry::compile(&stored, selection.term_id).map_err(|error| {
-        format!(
-            "{} — this school's constraint configuration cannot be read: {error}",
-            file_name(path)
-        )
-    })?;
+    let rules = compile_and_gate(&mut db, path, &stored, selection)?;
 
     let assembly = db
         .scheduling()
@@ -230,6 +226,30 @@ fn evaluate_project(
 ///
 /// Placements naming a lesson the problem no longer holds are **reported, not refused**: a
 /// timetable whose lessons were deleted is still worth opening, and a reader that refused would
+/// Compiles one school's configuration and refuses a **stale subject selection**.
+///
+/// Both of this command's paths score, so both owe the same two refusals, and a second copy of
+/// them is how the two come to disagree. The stale-selection gate is `generate`'s: a rule naming
+/// subjects the school no longer holds narrows itself silently, and a score is only meaningful
+/// against the rules the school actually configured.
+fn compile_and_gate(
+    db: &mut Database,
+    path: &Path,
+    stored: &[evara_core::scheduling::StoredConstraint],
+    selection: &SchedulingSelection,
+) -> Result<Vec<CompiledConstraint>, String> {
+    let rules = Registry::compile(stored, selection.term_id).map_err(|error| {
+        format!(
+            "{} — this school's constraint configuration cannot be read: {error}",
+            file_name(path)
+        )
+    })?;
+    db.constraints()
+        .require_resolvable_subject_references(selection.school_id, &rules)
+        .map_err(|error| describe(path, &error))?;
+    Ok(rules)
+}
+
 /// leave the user unable to see what to fix.
 fn evaluate_stored(path: &Path, timetable_id: Uuid, json: bool) -> Result<Outcome, String> {
     let mut db = Database::open_for_inspection(path).map_err(|error| describe(path, &error))?;
@@ -260,12 +280,7 @@ fn evaluate_stored(path: &Path, timetable_id: Uuid, json: bool) -> Result<Outcom
         .constraints()
         .stored_for(school_id)
         .map_err(|error| describe(path, &error))?;
-    let rules = Registry::compile(&stored_rules, selection.term_id).map_err(|error| {
-        format!(
-            "{} — this school's constraint configuration cannot be read: {error}",
-            file_name(path)
-        )
-    })?;
+    let rules = compile_and_gate(&mut db, path, &stored_rules, &selection)?;
 
     let assembly = db
         .scheduling()

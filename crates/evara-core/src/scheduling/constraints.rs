@@ -61,23 +61,39 @@ use super::outcome::Score;
 ///
 /// # This is the *implemented* set, not the specified one
 ///
-/// [`CONSTRAINTS.md`](../../../../docs/CONSTRAINTS.md) §3 specifies about sixty types. Nine
-/// are implemented, and only those appear here: a variant with no evaluator would violate
-/// `CLAUDE.md` §4's rule that no type is supported until all five of its artefacts exist, and
-/// a registered key that never fires *"tells the user their rooms are being checked"* when
-/// they are not.
+/// [`CONSTRAINTS.md`](../../../../docs/CONSTRAINTS.md) §3 specifies about sixty types.
+/// **Twenty-two** are implemented, and only those appear here: a variant with no evaluator
+/// would violate `CLAUDE.md` §4's rule that no type is supported until all seven of its
+/// artefacts exist, and a registered key that never fires *"tells the user their rooms are
+/// being checked"* when they are not.
 ///
 /// So a stored row naming anything else is an **unknown type**, reported as such. That is the
 /// honest answer while the set is small, and the enum grows one variant per type as the
 /// evaluators land.
 ///
-/// # `activity-fixed` arrived with locks, and the hard set is now eight of the nine
+/// # `activity-fixed` arrived with locks, and the hard set is now eight of the mandatory nine
 ///
 /// `SCHEDULING-ARCHITECTURE-DECISIONS.md` §6's hard set is seven of these plus `activity-fixed`
 /// *"once locks exist"*. They exist: `timetable_entry.is_locked` is written by M9A's editor and
 /// read into [`Problem::pinned`](super::Problem) by the caller that opened the timetable, so the
 /// rule has something to fire on. A lock is a property of a **placement** rather than of the
 /// demand, which is why the column is on the entry and not on `activity` — ADR 0045.
+///
+/// # Nine mandatory, thirteen optional, and not one of the thirteen runs unconfigured
+///
+/// M14 added thirteen optional types across Stages 2, 3 and 5 — two workload ceilings, a course
+/// target, the availability preferences, and Stage 5's nine distribution and comfort rules. The
+/// division that matters to a reader of this enum is not which milestone added which:
+///
+/// | | |
+/// | --- | --- |
+/// | [`ConstraintType::is_mandatory`] | no stored row can disable or weaken it — **nine** |
+/// | [`ConstraintType::runs_unconfigured`] | it runs with no row at all — **nine**, the same nine |
+/// | the other thirteen | registered, implemented, and **off until a school asks** |
+///
+/// That last row is the promise `POST-M12-FUNCTIONAL-GAP-ANALYSIS.md` §8.2's risk was about:
+/// installing a build that reshapes every existing project's timetable is the same broken
+/// promise as a rule that cannot be switched off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -108,6 +124,24 @@ pub enum ConstraintType {
     PeriodsPerCycle,
     /// A placement should respect the preferred and discouraged times a school entered.
     PreferredTime,
+    /// A subject should be taught inside — or outside — a window of period ordinals.
+    SubjectTimeWindow,
+    /// Repeated occurrences of one section should fall on different cycle days.
+    SpreadAcrossDays,
+    /// A group should not meet one subject more than so many times on one cycle day.
+    MaxPerDay,
+    /// A teacher should not teach more than so many periods in an unbroken run.
+    TeacherMaxConsecutive,
+    /// A teacher's day should not be broken up by idle periods.
+    TeacherMinGaps,
+    /// A group's day should not be broken up by idle periods.
+    GroupMinGaps,
+    /// A teacher should stay in one room across a cycle day.
+    TeacherRoomStability,
+    /// A teacher should have whole cycle days with no teaching at all.
+    TeacherFreeDay,
+    /// A teacher or a group should get an unbroken free run of a stated length.
+    FreeBlock,
 }
 
 impl ConstraintType {
@@ -128,6 +162,15 @@ impl ConstraintType {
             Self::TeacherMaxPerCycle => "teacher-max-per-cycle",
             Self::PeriodsPerCycle => "periods-per-cycle",
             Self::PreferredTime => "preferred-time",
+            Self::SubjectTimeWindow => "subject-time-window",
+            Self::SpreadAcrossDays => "spread-across-days",
+            Self::MaxPerDay => "max-per-day",
+            Self::TeacherMaxConsecutive => "teacher-max-consecutive",
+            Self::TeacherMinGaps => "teacher-min-gaps",
+            Self::GroupMinGaps => "group-min-gaps",
+            Self::TeacherRoomStability => "teacher-room-stability",
+            Self::TeacherFreeDay => "teacher-free-day",
+            Self::FreeBlock => "free-block",
         }
     }
 
@@ -163,6 +206,15 @@ impl ConstraintType {
             Self::TeacherMaxPerCycle,
             Self::PeriodsPerCycle,
             Self::PreferredTime,
+            Self::SubjectTimeWindow,
+            Self::SpreadAcrossDays,
+            Self::MaxPerDay,
+            Self::TeacherMaxConsecutive,
+            Self::TeacherMinGaps,
+            Self::GroupMinGaps,
+            Self::TeacherRoomStability,
+            Self::TeacherFreeDay,
+            Self::FreeBlock,
         ]
     }
 
@@ -183,7 +235,21 @@ impl ConstraintType {
             // **The first `SOFT` type in the registry.** A discouraged time is a preference,
             // and a preference that outranked a clash would not be one -- `SOLVER.md` §3's
             // third level exists for exactly this and has had no occupant until M14 Stage 3.
-            Self::PreferredTime => ConstraintLevel::Soft,
+            // M14 Stage 5's nine. Every one of them is a **preference about the shape of a
+            // timetable** rather than a statement about whether it is usable, so SOFT is the
+            // level they ship at; a school that genuinely refuses a same-day pair or a
+            // fourteen-period run raises it, and the Stage 5 record's partial-arrangement
+            // audit is what says what raising each one does to a construction in progress.
+            Self::PreferredTime
+            | Self::SubjectTimeWindow
+            | Self::SpreadAcrossDays
+            | Self::MaxPerDay
+            | Self::TeacherMaxConsecutive
+            | Self::TeacherMinGaps
+            | Self::GroupMinGaps
+            | Self::TeacherRoomStability
+            | Self::TeacherFreeDay
+            | Self::FreeBlock => ConstraintLevel::Soft,
             Self::ActivityScheduled | Self::PeriodsPerCycle => ConstraintLevel::Medium,
             // The two M14 ceilings are HARD per the roadmap, and the M14 proposal's §8.6 is
             // why that is safe during construction: an empty arrangement is at zero load and
@@ -235,16 +301,35 @@ impl ConstraintType {
             // Stage 3's, and the same reasoning: a school that entered availability
             // preferences and never asked for them to be scored has not asked for its
             // timetable to be reshaped around them.
-            | Self::PreferredTime => false,
+            | Self::PreferredTime
+            // Stage 5's nine, every one for the same reason. Thirteen of the twenty-two are
+            // optional now, and **none of the thirteen runs until a row turns it on** -- a
+            // build that started spreading lessons across days or chasing free blocks on the
+            // day it was installed would reshape every existing project's timetable without
+            // anybody having asked.
+            | Self::SubjectTimeWindow
+            | Self::SpreadAcrossDays
+            | Self::MaxPerDay
+            | Self::TeacherMaxConsecutive
+            | Self::TeacherMinGaps
+            | Self::GroupMinGaps
+            | Self::TeacherRoomStability
+            | Self::TeacherFreeDay
+            | Self::FreeBlock => false,
         }
     }
 
     /// Whether this type can be narrowed to particular entities by `constraint_ref` rows.
     ///
-    /// None of the nine can. Each is a property of the whole timetable — a teacher clash is a
-    /// clash wherever it happens, and a pin is a decision about one occurrence that no scope
-    /// could narrow further — so a `constraint_ref` narrowing one would either do nothing or
-    /// silently switch a safety rule off for part of a school.
+    /// **None of the twenty-two can**, and the reason divides in two. The nine mandatory ones
+    /// are each a property of the whole timetable — a teacher clash is a clash wherever it
+    /// happens, and a pin is a decision about one occurrence that no scope could narrow further
+    /// — so a `constraint_ref` narrowing one would either do nothing or silently switch a safety
+    /// rule off for part of a school. The thirteen optional ones are narrowed by **being
+    /// configured at all**: a school that wants mathematics in the morning names mathematics in
+    /// `subject-time-window`'s own parameters, which is a narrowing the rule understands rather
+    /// than one the generic scope picker would have to guess at. M15's A-25 is the first
+    /// narrowable type and the decision belongs there.
     ///
     /// Stated as a method rather than assumed, because the refusal has to be explicit:
     /// compiling a narrowed instance of one of these is an error, not a scope quietly ignored.
@@ -267,6 +352,13 @@ impl ConstraintType {
                 | Self::TeacherMaxPerDay
                 | Self::TeacherMaxPerCycle
                 | Self::PreferredTime
+                | Self::SubjectTimeWindow
+                | Self::MaxPerDay
+                | Self::TeacherMaxConsecutive
+                | Self::TeacherMinGaps
+                | Self::GroupMinGaps
+                | Self::TeacherFreeDay
+                | Self::FreeBlock
         )
     }
 
@@ -288,13 +380,29 @@ impl ConstraintType {
             | Self::ActivityFixed
             // The soft half of the same stored rows `entity-unavailable` reads the hard half
             // of, so it belongs beside it rather than in a family of its own.
-            | Self::PreferredTime => ConstraintFamily::AvailabilityAndTime,
-            Self::DurationContiguous | Self::ActivityScheduled | Self::PeriodsPerCycle => {
-                ConstraintFamily::FrequencyAndDistribution
-            }
-            Self::TeacherMaxPerDay | Self::TeacherMaxPerCycle => {
-                ConstraintFamily::TeacherWorkloadAndComfort
-            }
+            | Self::PreferredTime
+            // A window of period ordinals is a time window, which is what this family is for.
+            | Self::SubjectTimeWindow => ConstraintFamily::AvailabilityAndTime,
+            Self::DurationContiguous
+            | Self::ActivityScheduled
+            | Self::PeriodsPerCycle
+            | Self::SpreadAcrossDays
+            | Self::MaxPerDay => ConstraintFamily::FrequencyAndDistribution,
+            Self::TeacherMaxPerDay
+            | Self::TeacherMaxPerCycle
+            | Self::TeacherMaxConsecutive
+            | Self::TeacherMinGaps
+            | Self::TeacherRoomStability
+            | Self::TeacherFreeDay
+            // `free-block` charges **teachers and audience groups alike**, so neither family
+            // describes it exactly. It sits here because A-12's free afternoon and A-13's
+            // unbroken break are both in `CONSTRAINTS.md` §3's teacher-comfort row, and
+            // because a family invented for one rule would be a taxonomy with one member.
+            // The rule's own description is where a reader is told it covers groups too.
+            | Self::FreeBlock => ConstraintFamily::TeacherWorkloadAndComfort,
+            // `CONSTRAINTS.md` §3's "Students and requests" heading, whose first implemented
+            // occupant this is.
+            Self::GroupMinGaps => ConstraintFamily::StudentsAndRequests,
         }
     }
 
@@ -319,6 +427,15 @@ impl ConstraintType {
             Self::TeacherMaxPerCycle => "Teaching periods a cycle",
             Self::PeriodsPerCycle => "Lessons entered against the course target",
             Self::PreferredTime => "Preferred and discouraged times",
+            Self::SubjectTimeWindow => "When a subject is taught",
+            Self::SpreadAcrossDays => "Lessons spread across the cycle",
+            Self::MaxPerDay => "Periods of one subject a day",
+            Self::TeacherMaxConsecutive => "Teaching periods in a row",
+            Self::TeacherMinGaps => "Gaps in a teacher's day",
+            Self::GroupMinGaps => "Gaps in a group's day",
+            Self::TeacherRoomStability => "Room changes for a teacher",
+            Self::TeacherFreeDay => "Whole days free for a teacher",
+            Self::FreeBlock => "Unbroken free time",
         }
     }
 
@@ -379,6 +496,53 @@ impl ConstraintType {
                  costs nothing. Unavailable times are refused by a separate rule and are \
                  never charged twice here."
             }
+            Self::SubjectTimeWindow => {
+                "Chosen subjects are taught inside, or kept out of, a chosen set of periods \
+                 - physical education out of period 1, mathematics in the morning. A period \
+                 is named by its position in the bell schedule the lesson runs under, so at \
+                 a school with two schedules period 1 means each schedule's own first period."
+            }
+            Self::SpreadAcrossDays => {
+                "Repeated lessons of one class should fall on different days. Every pair of \
+                 them sharing a day costs, so three lessons on one day cost three times what \
+                 two do and the charge grows faster the more a class is piled into one day."
+            }
+            Self::MaxPerDay => {
+                "A group does not have more than a set number of teaching periods of one \
+                 subject on one cycle day. Periods are counted, not lessons, so a double \
+                 period counts twice; every section of that subject the group attends \
+                 counts towards the same total, and each audience group is counted \
+                 separately."
+            }
+            Self::TeacherMaxConsecutive => {
+                "A teacher does not teach more than a set number of periods in an unbroken \
+                 run. A break, a free period and a lesson at another campus all end a run, \
+                 and only periods of one bell schedule are counted as consecutive."
+            }
+            Self::TeacherMinGaps => {
+                "A teacher's day is not broken up by idle periods between their first and \
+                 last lesson. Periods before the first and after the last are not counted. \
+                 Leave the allowance empty to count every gap."
+            }
+            Self::GroupMinGaps => {
+                "A group's day is not broken up by idle periods between its first and last \
+                 lesson, measured exactly as a teacher's is."
+            }
+            Self::TeacherRoomStability => {
+                "A teacher stays in one room across a cycle day. Each extra room they are \
+                 timetabled into that day costs, however many times they move between them."
+            }
+            Self::TeacherFreeDay => {
+                "A teacher has whole cycle days with no teaching at all. Only days their own \
+                 bell schedules run on are counted, so a teacher who cannot work a day is \
+                 not credited with having it off."
+            }
+            Self::FreeBlock => {
+                "A teacher or a group gets an unbroken free run of a set length - a free \
+                 afternoon, or a real break rather than merely no lesson in a break period. \
+                 Runs are counted whole: one long free run is one run and not several \
+                 overlapping ones, and a run never crosses from one day into the next."
+            }
         }
     }
 
@@ -413,6 +577,43 @@ impl ConstraintType {
     #[must_use]
     pub const fn runs_unconfigured(self) -> bool {
         self.is_mandatory()
+    }
+
+    /// Whether placing an occurrence can **reduce** this rule's existing penalty by an amount
+    /// that depends on *where* the occurrence goes.
+    ///
+    /// # What this is for, and why it is a property of the rule
+    ///
+    /// M14 Stage 4's construction takes an early exit: for an **unplaced** occurrence every
+    /// candidate's delta is `R − cost(c)` where `R` is the relief from resolving the violations
+    /// the occurrence already has, so a candidate that introduces nothing attains the maximum
+    /// and the walk may stop. That argument has a premise — **`R` is candidate-independent** —
+    /// and it held over the first thirteen rules because every one of them could only be *added
+    /// to* by a placement. `activity-scheduled` and `periods-per-cycle` are relieved by placing
+    /// a lesson, but by the same amount wherever it goes, so they are part of `R`.
+    ///
+    /// Stage 5 breaks the premise for three rules, and the counterexamples are exact:
+    ///
+    /// | Rule | Counterexample |
+    /// | --- | --- |
+    /// | `teacher-min-gaps` | a teacher holds periods 1 and 5 of Day 1, so three gaps. Placing a two-period lesson at 2–3 leaves one gap: relief 2, and it introduces nothing. Placing the same lesson on an empty Day 2 also introduces nothing — so the early exit calls it unbeatable and forgoes two units of relief |
+    /// | `group-min-gaps` | the same, over a group's day |
+    /// | `free-block` | eight free periods, `periods = 3`, `count = 2`: one run of eight is **one** qualifying run, penalty 1. A lesson in period 4 splits it into three and four — **two** qualifying runs, penalty 0. Placing a lesson *improved* the cell |
+    ///
+    /// So `moves::unbeatable` consults this over the **active** rule set and declines the early
+    /// exit when any rule in force answers `true`. The certificate is narrowed rather than
+    /// removed: a project running none of those three — which is every project that has not
+    /// configured them, since all three are optional and ship off — keeps Stage 4's cost
+    /// exactly.
+    ///
+    /// Stated here rather than in the solver for [`ConstraintType::reads_options`]' reason: one
+    /// authority per fact about a rule, and the solver may not know a rule's shape.
+    #[must_use]
+    pub const fn relief_depends_on_placement(self) -> bool {
+        matches!(
+            self,
+            Self::TeacherMinGaps | Self::GroupMinGaps | Self::FreeBlock
+        )
     }
 
     /// Whether a stored row may switch this rule off.
@@ -458,6 +659,8 @@ pub enum ConstraintFamily {
     FrequencyAndDistribution,
     /// How much a teacher is asked to do, and how their day is shaped.
     TeacherWorkloadAndComfort,
+    /// What a school's students are asked to sit through, and what they asked for.
+    StudentsAndRequests,
 }
 
 impl ConstraintFamily {
@@ -469,6 +672,7 @@ impl ConstraintFamily {
             Self::AvailabilityAndTime => "availability-and-time",
             Self::FrequencyAndDistribution => "frequency-and-distribution",
             Self::TeacherWorkloadAndComfort => "teacher-workload-and-comfort",
+            Self::StudentsAndRequests => "students-and-requests",
         }
     }
 
@@ -480,6 +684,7 @@ impl ConstraintFamily {
             Self::AvailabilityAndTime => "Availability and time windows",
             Self::FrequencyAndDistribution => "Frequency, duration and distribution",
             Self::TeacherWorkloadAndComfort => "Teacher workload and comfort",
+            Self::StudentsAndRequests => "Students and requests",
         }
     }
 
@@ -491,6 +696,7 @@ impl ConstraintFamily {
             Self::AvailabilityAndTime,
             Self::FrequencyAndDistribution,
             Self::TeacherWorkloadAndComfort,
+            Self::StudentsAndRequests,
         ]
     }
 }
@@ -564,6 +770,91 @@ impl ConstraintLevel {
     }
 }
 
+/// Which way round a `subject-time-window` reads.
+///
+/// Two opposite requests a school expresses with one rule — *"mathematics in the morning"* and
+/// *"physical education never in period 1"* — and there is no default that is right for both,
+/// which is why the schema **requires** the field rather than guessing. Guessing would make
+/// half of every configuration mean the exact opposite of what was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum WindowSense {
+    /// The named periods are where the subject **should** be; anything else costs.
+    Prefer,
+    /// The named periods are where the subject should **not** be; being there costs.
+    Avoid,
+}
+
+impl WindowSense {
+    /// The value a stored `params` object carries.
+    #[must_use]
+    pub const fn stored(self) -> &'static str {
+        match self {
+            Self::Prefer => "PREFER",
+            Self::Avoid => "AVOID",
+        }
+    }
+
+    /// Reads a stored value.
+    #[must_use]
+    pub fn from_stored(value: &str) -> Option<Self> {
+        match value {
+            "PREFER" => Some(Self::Prefer),
+            "AVOID" => Some(Self::Avoid),
+            _ => None,
+        }
+    }
+
+    /// Whether an occupied period at `inside_the_window` offends.
+    ///
+    /// The whole of the rule's logic, in one place, so the evaluator, the explanation and the
+    /// bound cannot disagree about which way round the sense reads.
+    #[must_use]
+    pub const fn offends(self, inside_the_window: bool) -> bool {
+        match self {
+            Self::Prefer => !inside_the_window,
+            Self::Avoid => inside_the_window,
+        }
+    }
+}
+
+/// Whether a `free-block` requirement is met per cycle day or across the whole cycle.
+///
+/// *"An unbroken free afternoon every day"* and *"two unbroken free afternoons a cycle"* are
+/// different requirements and a school means one of them. They are also different **cells**,
+/// which is why this is in the key rather than only in the arithmetic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum BlockScope {
+    /// The count is required on **every** applicable cycle day.
+    Day,
+    /// The count is required **once across the cycle**, wherever the runs fall.
+    Cycle,
+}
+
+impl BlockScope {
+    /// The value a stored `params` object carries.
+    #[must_use]
+    pub const fn stored(self) -> &'static str {
+        match self {
+            Self::Day => "DAY",
+            Self::Cycle => "CYCLE",
+        }
+    }
+
+    /// Reads a stored value.
+    #[must_use]
+    pub fn from_stored(value: &str) -> Option<Self> {
+        match value {
+            "DAY" => Some(Self::Day),
+            "CYCLE" => Some(Self::Cycle),
+            _ => None,
+        }
+    }
+}
+
 /// The typed parameters a constraint was configured with.
 ///
 /// # Still a struct, and the threshold for an enum is named
@@ -589,7 +880,7 @@ impl ConstraintLevel {
 /// differential gate vacuously, which is the failure M14 Stage 1 found twice and the Stage 2
 /// audit found twice more. So the shipped default lives here, once, and
 /// `the_shipped_defaults_are_the_documented_ones` asserts it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConstraintOptions {
     /// Whether a multi-period occurrence may span a non-teaching period.
@@ -635,6 +926,78 @@ pub struct ConstraintOptions {
     /// review required — a preferred slot that an `UNAVAILABLE` row overrides is not a
     /// preference anybody can honour, so it does not arm this penalty.
     pub unpreferred_weight: i64,
+    /// The subjects a `subject-time-window` applies to, as **stored identifiers**.
+    ///
+    /// Not [`SubjectIx`](super::SubjectIx): a configuration row outlives any compiled problem
+    /// and is written before one exists, so the parameter is the identity and the evaluator
+    /// resolves it against [`Problem::subjects`](super::Problem) each time. A row naming a
+    /// subject this school does not hold is reported by the evaluator's own finding and is
+    /// **never** silently read as "every subject" — which is what an empty list would be
+    /// mistaken for, and why the schema refuses one.
+    pub window_subjects: Vec<Uuid>,
+    /// The period **ordinals** a `subject-time-window` names, from 1.
+    ///
+    /// An ordinal and not a `PeriodIx`, because a school with two bell schedules means *"the
+    /// first period of whichever schedule the lesson runs under"* — ADR 0033's periods are
+    /// per-schedule, so there is no single period 1 to point at. Bounded by
+    /// [`ConstraintOptions::MAX_PERIOD_ORDINAL`].
+    pub window_periods: Vec<i64>,
+    /// Whether [`ConstraintOptions::window_periods`] is where the subject should be or where
+    /// it should not.
+    pub window_sense: WindowSense,
+    /// How many occupied teaching periods of one subject a group may have on one cycle day.
+    ///
+    /// Read by `max-per-day` and by nothing else. **A count of periods, not of lessons** — a
+    /// double period counts two — which is A-06 as written. Corrected after Stage 5 shipped it
+    /// as a lesson count, under which a group could be given two double periods of one subject
+    /// against a limit of two and the rule stayed silent.
+    ///
+    /// This does not duplicate the teacher ceilings. `teacher-max-per-day` aggregates over a
+    /// *(teacher, day)* and measures one person's load across every subject; this aggregates
+    /// over a *(group, subject, day)* and measures how much of one class's day one subject
+    /// takes. The unit is shared; the quantity is not.
+    pub max_per_day: i64,
+    /// How many periods a teacher may teach in one unbroken run.
+    ///
+    /// Read by `teacher-max-consecutive` and by nothing else. Named apart from
+    /// [`ConstraintOptions::max_per_day`] deliberately: both are spelled `max` in JSON and they
+    /// mean different things, which is exactly the threshold this type's header names for
+    /// splitting into an enum. The split is made here, at the field, rather than by rewriting
+    /// the type — two names, one struct, and no field with two meanings.
+    pub max_consecutive: i64,
+    /// How many idle periods a day a teacher or a group may be left with before it costs.
+    ///
+    /// Shared by `teacher-min-gaps` and `group-min-gaps`, which is permitted because it means
+    /// **the same thing** to both. Three states and only two answers:
+    ///
+    /// | | |
+    /// | --- | --- |
+    /// | `None` | no allowance stated, so **every** gap costs. There is no per-teacher gap column for this to fall back to, unlike [`ConstraintOptions::max_periods`] |
+    /// | `Some(0)` | an allowance of nothing, which charges exactly what `None` charges |
+    /// | `Some(n)` | only the gaps beyond the `n`th cost |
+    ///
+    /// `None` and `Some(0)` therefore produce the same penalty, and that is deliberate rather
+    /// than overlooked: they are different *statements* a form round-trips apart, and the
+    /// alternative readings — charge nothing without a cap, or cap the charge rather than the
+    /// gaps — would respectively make the rule inert by default and make it weaker the worse
+    /// the timetable got, which is unusable as an objective.
+    pub max_gaps_per_day: Option<i64>,
+    /// How many whole cycle days a teacher should have no teaching on.
+    ///
+    /// Read by `teacher-free-day` and by nothing else. Ships at **1**, which is A-12's own
+    /// wording — *"a teacher should have a whole cycle day free"*.
+    pub free_days: i64,
+    /// How many consecutive free periods make one qualifying `free-block` run.
+    ///
+    /// Required, because there is no length that is obviously what a school meant by *"a free
+    /// block"*: a free afternoon is three or four periods and a real break is one or two.
+    pub block_periods: i64,
+    /// How many qualifying runs a `free-block` requires.
+    ///
+    /// Ships at **1**: one free afternoon, one real break.
+    pub block_count: i64,
+    /// Whether a `free-block` count is required each day or once across the cycle.
+    pub block_scope: BlockScope,
 }
 
 impl Default for ConstraintOptions {
@@ -645,6 +1008,21 @@ impl Default for ConstraintOptions {
             max_periods: None,
             discouraged_weight: 1,
             unpreferred_weight: 0,
+            // Stage 5's. The three the schema marks `required` -- `window_subjects`,
+            // `window_periods` and `block_periods` -- still need a value here, because this is
+            // what `CompiledConstraint::mandatory` and every test constructor carry. They are
+            // chosen so that an options object reached that way **produces violations** rather
+            // than silently scoring nothing: the vacuous pass M14 has now found four times.
+            window_subjects: Vec::new(),
+            window_periods: Vec::new(),
+            window_sense: WindowSense::Avoid,
+            max_per_day: 1,
+            max_consecutive: 1,
+            max_gaps_per_day: None,
+            free_days: 1,
+            block_periods: 2,
+            block_count: 1,
+            block_scope: BlockScope::Day,
         }
     }
 }
@@ -677,6 +1055,22 @@ impl ConstraintOptions {
     /// `max_contribution` over the real problem and refuses the run. This constant exists so
     /// that sum cannot overflow while being computed, not in place of it.
     pub const MAX_PREFERENCE_WEIGHT: i64 = 10_000;
+
+    /// The largest period ordinal a `subject-time-window` may name.
+    ///
+    /// Shares [`ConstraintOptions::MAX_PERIODS`]' figure and its argument: an ordinal beyond
+    /// every period any conceivable bell schedule holds names nothing, and a bound is what
+    /// keeps the window's own arithmetic — a comparison and a count — provably inside `i64`.
+    pub const MAX_PERIOD_ORDINAL: i64 = 10_000;
+
+    /// The most entries either of a `subject-time-window`'s two lists may carry.
+    ///
+    /// **Not an arithmetic bound**, and saying so matters: this rule's penalty is at most one
+    /// per occupied period whatever the lists hold, so the aggregate is bounded by the
+    /// problem and not by the configuration. What this bounds is the *compile* — a stored row
+    /// naming a hundred thousand subjects is a corrupt row, not a configuration, and reading
+    /// it would spend a solve's worth of time proving so.
+    pub const MAX_WINDOW_ENTRIES: usize = 1_000;
 }
 
 /// What a constraint instance was narrowed to.
@@ -930,6 +1324,7 @@ impl Violation {
             constraint_type: self.constraint_type,
             activities: self.activities.clone(),
             subject: self.subject.id,
+            cycle_day: self.cycle_day,
         }
     }
 
@@ -949,6 +1344,22 @@ pub struct ViolationKey {
     pub activities: Vec<ActivityIx>,
     /// What it is about.
     pub subject: Uuid,
+    /// The cycle day it is about, where the rule is about one.
+    ///
+    /// # Added in M14 Stage 5, because the key was under-specified
+    ///
+    /// The differential gate's property A found it. A day-partitioned cell rule can produce a
+    /// violation that names **no occurrence at all** — `free-block` does, for a cycle day on
+    /// which the entity is timetabled nowhere — and two such findings about two days of one
+    /// teacher were identical in every other component. [`ViolationSink::deduplicate`] then
+    /// merged them, which is not a reporting nicety: `evaluate` deduplicates before it sums,
+    /// so **the score was wrong**, by exactly the contribution of every day after the first.
+    ///
+    /// Adding the day is the honest repair rather than the convenient one. A finding about
+    /// Monday and a finding about Tuesday are two findings, and every rule that is not about a
+    /// day already carries `None` here — so nothing that was distinct becomes merged, and the
+    /// repair comparisons in ADR 0049 get strictly more precise rather than differently wrong.
+    pub cycle_day: Option<CycleDayIx>,
 }
 
 /// Where an evaluator puts what it finds.

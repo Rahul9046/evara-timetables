@@ -360,6 +360,33 @@ pub(crate) fn gate_arithmetic(
         .map_err(|error| ConstraintRefusalView::of("", &error).into())
 }
 
+/// Refuses a solve, a score or an editing session over a **stale subject selection**.
+///
+/// The sibling of [`gate_arithmetic`], at the same entry points and for the same reason. A
+/// `subject-time-window` naming subjects the school no longer holds is a rule this build cannot
+/// enforce as configured, and Stage 5 disclosed that only inside a violation's own sentence --
+/// which a rule matching nothing never emits. An active `HARD` rule could therefore be a silent
+/// no-op.
+///
+/// The authoritative `subject` table is the only thing that can answer this, so unlike
+/// [`gate_arithmetic`] it needs the workspace: `Problem::subjects` is interned from the lesson
+/// chain and holds what this solve *schedules*, which would read a subject the school teaches but
+/// has timetabled nothing of as missing.
+///
+/// # Errors
+///
+/// [`SetupError::Invalid`] naming every unresolved identifier and its own remedy.
+pub(crate) fn gate_subject_references(
+    workspace: &mut evara_db::Workspace,
+    school_id: uuid::Uuid,
+    rules: &[CompiledConstraint],
+) -> SetupResult<()> {
+    workspace
+        .constraints()?
+        .require_resolvable_subject_references(school_id, rules)
+        .map_err(SetupError::from)
+}
+
 impl From<ConstraintRefusalView> for SetupError {
     fn from(refusal: ConstraintRefusalView) -> Self {
         Self::ConstraintRefused {

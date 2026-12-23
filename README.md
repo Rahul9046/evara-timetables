@@ -58,20 +58,40 @@ told precisely why an invalid move is invalid; save, close and reopen without lo
 whole project and import it into another installation; print and export timetable views.
 
 > **What "configure the scheduling rules" does and does not mean today.** Evara implements
-> **thirteen** of the fifty-four types catalogued in
+> **twenty-two** of the fifty-four types catalogued in
 > [docs/CONSTRAINTS.md](docs/CONSTRAINTS.md), and they divide two ways.
 >
 > **Nine are correctness rules** at `HARD` or `MEDIUM`, evaluated whether or not you configure
 > anything — configuring one changes how much it matters, never whether it is checked, and a
 > rule that keeps a timetable usable cannot be weakened below the level Evara ships.
 >
-> **Four are optional and ship switched off**: a teacher's maximum teaching periods a day,
-> their maximum a cycle, whether a course has as many lessons entered as it says it needs,
-> and — new in this version — whether the preferred and discouraged times a school recorded
-> count towards the score. Installing this version changes no existing timetable; those rules
-> do nothing until a school turns them on in the Constraints screen, and if you have already
-> entered teacher limits, course targets or availability preferences that screen tells you how
-> many and that nothing is applying them yet.
+> **Thirteen are optional and ship switched off.** Three are about how much work a timetable
+> asks for: a teacher's maximum teaching periods a day, their maximum a cycle, and whether a
+> course has as many lessons entered as it says it needs. One is about the preferred and
+> discouraged times a school recorded. The **nine new in this version** are about the shape of a
+> week:
+>
+> - when a subject is taught — physical education out of first period, mathematics in the
+>   morning;
+> - spreading a class's lessons across the cycle rather than piling them into one day;
+> - how often a class meets one subject in a day;
+> - how many periods a teacher teaches in a row;
+> - idle periods in a teacher's day, and in a group's;
+> - how many rooms a teacher is moved between in a day;
+> - whole cycle days with no teaching;
+> - and unbroken free time — a free afternoon, or a real break rather than merely no lesson
+>   during the break period.
+>
+> Installing this version changes no existing timetable; **not one** of the thirteen does
+> anything until a school turns it on in the Constraints screen, and if you have already entered
+> teacher limits, course targets or availability preferences that screen tells you how many and
+> that nothing is applying them yet.
+>
+> **Two things these nine deliberately do not claim.** A finding says what is true and stops: it
+> never says a better arrangement exists, because checking that is a different question from
+> scoring this one. And at a school with two bell schedules, "period 3" means each schedule's own
+> third period — Evara will not say two lessons at two campuses were back to back, because
+> nothing it holds could tell it whether they were.
 >
 > **A preferred time is never a reward.** A timetable cannot score better than perfect, so
 > marking a time *preferred* costs nothing and earns nothing; what the new rule charges is a

@@ -78,6 +78,7 @@ tempted to undo it without knowing why.
 | [0070](0070-the-incremental-identity-requires-non-interference.md) | The incremental identity requires non-interference, not a two-occurrence arity; representability is decidable and nine of M14's thirteen rules fail it | Accepted — settles **D40** for four rules, raises **D50** for nine |
 | [0071](0071-a-cell-rule-declares-what-it-depends-on.md) | A rule that cannot satisfy locality declares the aggregation cells it partitions into, and the scorer recomputes the cells a move touches | Accepted — settles **D50**, completes [0070](0070-the-incremental-identity-requires-non-interference.md)'s half of **D40** |
 | [0072](0072-a-move-is-a-target-state-and-the-best-is-not-the-last.md) | A move is a set of target states applied in two sweeps, legality is one hard-level predicate over the finished state, and the best arrangement is tracked apart from the last one visited | Accepted — settles **D39**'s optimisation requirement, raises **D53** |
+| [0073](0073-a-comfort-rule-measures-the-shape-of-a-day.md) | A comfort rule measures the shape of a day and the shape is not the load; `spread-across-days` is a count of pairs; three rules can be relieved by where a lesson goes, which narrows the construction's early exit | Accepted — settles **D51** and **D40** |
 
 Statuses: **Proposed** (awaiting a decision), **Accepted**, **Superseded by NNNN**,
 **Deprecated**. Accepted records are not edited to reflect a change of mind — a new

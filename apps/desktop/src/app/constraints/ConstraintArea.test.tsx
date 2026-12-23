@@ -70,11 +70,22 @@ vi.mock("../../ipc/constraints", () => ({
 const listSchools = vi.fn<() => Promise<School[]>>();
 const listAcademicYears = vi.fn<(schoolId: string) => Promise<Array<{ id: string }>>>();
 const listTerms = vi.fn<(yearId: string) => Promise<Term[]>>();
+// M14 Stage 5: the lists a schema-declared array parameter is chosen from. Defaulted to the
+// school's own two subjects and no period structures, so every test that is not about
+// `subject-time-window` behaves exactly as it did before.
+const listSubjects =
+  vi.fn<(schoolId: string) => Promise<Array<{ id: string; name: string }>>>();
+const listPeriodStructures = vi.fn<(schoolId: string) => Promise<Array<{ id: string }>>>();
+const listPeriods =
+  vi.fn<(structureId: string) => Promise<Array<{ id: string; ordinal: number }>>>();
 
 vi.mock("../../ipc/setup", () => ({
   listSchools: () => listSchools(),
   listAcademicYears: (schoolId: string) => listAcademicYears(schoolId),
   listTerms: (yearId: string) => listTerms(yearId),
+  listSubjects: (schoolId: string) => listSubjects(schoolId),
+  listPeriodStructures: (schoolId: string) => listPeriodStructures(schoolId),
+  listPeriods: (structureId: string) => listPeriods(structureId),
   isConflict: (error: unknown) =>
     typeof error === "object" &&
     error !== null &&
@@ -246,7 +257,21 @@ beforeEach(() => {
   listTerms.mockResolvedValue([]);
   constraintOverview.mockResolvedValue(overview());
   constraintScopeOrphans.mockResolvedValue([]);
+  listSubjects.mockResolvedValue([
+    { id: SCIENCE, name: "Science" },
+    { id: MATHEMATICS, name: "Mathematics" },
+  ]);
+  listPeriodStructures.mockResolvedValue([{ id: "structure-1" }]);
+  listPeriods.mockResolvedValue([
+    { id: "p1", ordinal: 1 },
+    { id: "p2", ordinal: 2 },
+    { id: "p3", ordinal: 3 },
+  ]);
 });
+
+/** Two synthetic subject identifiers, shaped like the UUIDv7s the backend stores. */
+const SCIENCE = "00000000-0000-7000-8000-00000000c1a5";
+const MATHEMATICS = "00000000-0000-7000-8000-00000000d0cf";
 
 // =======================================================================================
 // The listing
@@ -1047,5 +1072,191 @@ describe("keyboard and assistive technology", () => {
     expect(loading.getAttribute("aria-live")).toBe("polite");
     held.resolve(overview());
     await screen.findByText("Teacher double-booking");
+  });
+});
+
+// =======================================================================================
+// M14 Stage 5 — a rule whose parameters are lists
+// =======================================================================================
+
+/** `subject-time-window`'s published shape, as the registry hands it over. */
+const SUBJECT_WINDOW_SCHEMA = JSON.stringify({
+  type: "object",
+  properties: {
+    subjects: {
+      type: "array",
+      minItems: 1,
+      maxItems: 1000,
+      items: { type: "string" },
+      "x-evara-choices": "subjects",
+      title: "Subjects this applies to",
+      description: "Choose the subjects whose lessons this rule is about.",
+    },
+    periodOrdinals: {
+      type: "array",
+      minItems: 1,
+      maxItems: 1000,
+      items: { type: "integer", minimum: 1, maximum: 10000 },
+      "x-evara-choices": "periodOrdinals",
+      title: "Periods",
+      description: "Periods are counted by their position in the bell schedule.",
+    },
+    sense: {
+      type: "string",
+      enum: ["PREFER", "AVOID"],
+      title: "Teach in these periods, or keep out of them",
+      description: "Prefer charges periods outside the set; avoid charges those inside it.",
+    },
+  },
+  required: ["subjects", "periodOrdinals", "sense"],
+  additionalProperties: false,
+});
+
+/** An overview whose only rule is the window, switched off as it ships. */
+function windowOverview(instances: ConstraintConfiguredView[] = []): ConstraintOverview {
+  return overview({
+    rules: [
+      rule({
+        meta: meta({
+          key: "subject-time-window",
+          name: "When a subject is taught",
+          description: "Chosen subjects are taught inside, or kept out of, chosen periods.",
+          family: "availability-and-time",
+          familyLabel: "Availability and time windows",
+          mandatory: false,
+          canDisable: true,
+          takesParameters: true,
+          paramSchema: SUBJECT_WINDOW_SCHEMA,
+        }),
+        instances,
+        status: instances.length > 0 ? "configured" : "inactiveDefault",
+        effective:
+          instances.length > 0
+            ? {
+                key: "subject-time-window",
+                level: "SOFT",
+                weight: 1,
+                instanceId: instances[0]?.instance.id ?? null,
+                termId: null,
+              }
+            : null,
+      }),
+    ],
+  });
+}
+
+describe("a rule whose parameters are lists", () => {
+  it("offers the school's own subjects rather than a box to paste an identifier into", async () => {
+    const user = userEvent.setup();
+    constraintOverview.mockResolvedValue(windowOverview());
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("When a subject is taught");
+    await user.click(screen.getByRole("button", { name: "Configure When a subject is taught" }));
+
+    // The control is a searchable multi-select, and its options are the subjects the school
+    // actually holds — read by the area and handed down, never invented by the form.
+    const picker = await screen.findByLabelText(/Subjects this applies to/);
+    await user.click(picker);
+    expect(await screen.findByRole("option", { name: "Science" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Mathematics" })).toBeTruthy();
+    await waitFor(() => expect(listSubjects).toHaveBeenCalledWith("school-1"));
+  });
+
+  it("offers the period ordinals the school's bell schedules hold, deduplicated", async () => {
+    const user = userEvent.setup();
+    // Two structures that both run periods 1 and 2: "Period 1" is one choice, not two.
+    listPeriodStructures.mockResolvedValue([{ id: "structure-1" }, { id: "structure-2" }]);
+    listPeriods.mockResolvedValue([
+      { id: "a", ordinal: 1 },
+      { id: "b", ordinal: 2 },
+    ]);
+    constraintOverview.mockResolvedValue(windowOverview());
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("When a subject is taught");
+    await user.click(screen.getByRole("button", { name: "Configure When a subject is taught" }));
+
+    const picker = await screen.findByLabelText(/^Periods/);
+    await user.click(picker);
+    expect(await screen.findByRole("option", { name: "Period 1" })).toBeTruthy();
+    expect(screen.getAllByRole("option", { name: "Period 1" })).toHaveLength(1);
+  });
+
+  it("sends the chosen subjects and periods, numbers as numbers", async () => {
+    const user = userEvent.setup();
+    createConstraint.mockResolvedValue(instance({ typeKey: "subject-time-window" }));
+    constraintOverview.mockResolvedValue(windowOverview());
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("When a subject is taught");
+    await user.click(screen.getByRole("button", { name: "Configure When a subject is taught" }));
+
+    await user.click(await screen.findByLabelText(/Subjects this applies to/));
+    await user.click(await screen.findByRole("option", { name: "Science" }));
+    await user.click(screen.getByLabelText(/^Periods/));
+    await user.click(await screen.findByRole("option", { name: "Period 1" }));
+    await user.selectOptions(
+      screen.getByLabelText(/Teach in these periods, or keep out of them/),
+      "AVOID",
+    );
+    await user.click(screen.getByRole("button", { name: /^Save/ }));
+
+    await waitFor(() => expect(createConstraint).toHaveBeenCalled());
+    const sent = createConstraint.mock.calls[0]?.[0] as { params: string };
+    expect(JSON.parse(sent.params)).toEqual({
+      subjects: [SCIENCE],
+      periodOrdinals: [1],
+      sense: "AVOID",
+    });
+  });
+
+  it("refuses an empty subject list before asking the backend", async () => {
+    const user = userEvent.setup();
+    constraintOverview.mockResolvedValue(windowOverview());
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("When a subject is taught");
+    await user.click(screen.getByRole("button", { name: "Configure When a subject is taught" }));
+
+    // Nothing chosen anywhere: the form says what is wrong and writes nothing. A rule that
+    // applies to no subject would do nothing, which is what switching it off is for.
+    await user.click(await screen.findByRole("button", { name: /^Save/ }));
+    // Both lists are empty, so both say so — the message is per control, which is what puts a
+    // refusal beside the thing the reader has to change.
+    expect(await screen.findAllByText(/must have at least one entry/)).toHaveLength(2);
+    expect(createConstraint).not.toHaveBeenCalled();
+  });
+
+  it("round-trips a stored window, and keeps a subject the school no longer holds", async () => {
+    const user = userEvent.setup();
+    const stale = "00000000-0000-7000-8000-00000000dead";
+    const stored = instance({
+      typeKey: "subject-time-window",
+      params: JSON.stringify({
+        subjects: [SCIENCE, stale],
+        periodOrdinals: [1],
+        sense: "AVOID",
+      }),
+    });
+    constraintOverview.mockResolvedValue(windowOverview([configured(stored)]));
+    updateConstraint.mockResolvedValue(stored);
+
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("When a subject is taught");
+    await user.click(
+      screen.getByRole("button", {
+        name: "Edit the configuration of When a subject is taught",
+      }),
+    );
+
+    // The stale identifier is **shown**, labelled, rather than silently dropped — and saving
+    // without touching anything sends exactly what was stored.
+    expect((await screen.findAllByText(/no longer in this school/)).length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: /^Save/ }));
+    await waitFor(() => expect(updateConstraint).toHaveBeenCalled());
+    const sent = updateConstraint.mock.calls[0]?.[2] as { params: string };
+    expect(JSON.parse(sent.params)).toEqual({
+      subjects: [SCIENCE, stale],
+      periodOrdinals: [1],
+      sense: "AVOID",
+    });
   });
 });

@@ -1408,7 +1408,110 @@ What the table says, and what it does not:
 
 - **No `LineMove`**, no M15 relationship, no student sectioning, no alternative algorithm, no new
   dependency, no migration and no new capability.
-- **D40 stays partly resolved.** Stage 4 added no counting rule, so no rule took on cell closure
-  or footprint completeness, and the seven unwritten ones are exactly as unresolved as they were.
-- **D51 stays open** and still gates Stage 5's `spread-across-days`.
-- **M14 is not complete.** Stages 5 and 6 remain.
+- **D40 stayed partly resolved at Stage 4.** Stage 4 added no counting rule, so no rule took on
+  cell closure or footprint completeness, and the seven unwritten ones were exactly as unresolved
+  as they had been. **Stage 5 resolved it** — §18.3.
+- **D51 stayed open** at Stage 4 and gated Stage 5's `spread-across-days`. **Stage 5 resolved it**
+  as recommended — §18.2.
+- **M14 is not complete.** Stage 6 remains.
+---
+
+## 18. What Stage 5 built, and the six things it had to decide
+
+Stage 5 implements the nine rules §5.2 left for it, taking the registry from thirteen types to
+**twenty-two**: nine mandatory, thirteen optional, and **not one of the thirteen runs
+unconfigured**. [adr/0073](adr/0073-a-comfort-rule-measures-the-shape-of-a-day.md) is the record
+and [CONSTRAINTS.md](CONSTRAINTS.md) §3.3–§3.7 is the shipped semantics.
+
+### 18.1 The nine, as built
+
+| Key | Severity | Parameters | Dependency | Cell |
+| --- | --- | --- | --- | --- |
+| `subject-time-window` | SOFT | `{ subjects: [uuid], periodOrdinals: [int], sense }`, all **required** | **local** | — |
+| `spread-across-days` | SOFT | none | **local** | — |
+| `max-per-day` | SOFT | `{ max: int }`, required | cells | (group, subject, day) |
+| `teacher-max-consecutive` | SOFT | `{ max: int }`, required | cells | (teacher, day) |
+| `teacher-min-gaps` | SOFT | `{ maxGapsPerDay: int? }` | cells | (teacher, day) |
+| `group-min-gaps` | SOFT | `{ maxGapsPerDay: int? }` | cells | (group, day) |
+| `teacher-room-stability` | SOFT | none | cells | (teacher, day) |
+| `teacher-free-day` | SOFT | `{ days: int = 1 }` | cells | (teacher, cycle) |
+| `free-block` | SOFT | `{ periods: int, count: int = 1, scope }`, `periods` required | cells | (entity, day) or (entity, cycle) |
+
+Three departures from §5.2's table, each deliberate and each recorded in ADR 0073:
+
+- **`max-per-day` counts lessons, not periods.** §5.2 wrote `w·max(0, k − N)` without saying what
+  `k` counts; A-06's own wording is *"at most N periods of a subject"*, and the shipped reading is
+  **occurrences**. A double period is one lesson. Counting periods would make this rule and the
+  two teacher ceilings measure the same quantity twice, and the ceilings already count periods
+  because a ceiling is about load borne.
+- **`teacher-min-gaps`' `maxGapsPerDay` is an allowance, and `None` means nought.** §5.2 wrote
+  *"`w·(span − occupied)`, capped per day"*, which is ambiguous between capping the gaps and
+  capping the charge. The shipped reading is the first: with no allowance stated every gap costs
+  — which is §5.2's formula exactly — and with one stated only the excess costs. The alternative,
+  capping the charge, makes the rule **weaker the worse the timetable gets**, which is unusable as
+  an objective.
+- **`free-block` charges teachers *and* audience groups.** §5.2 wrote *"(entity, day)"* without
+  fixing the entity kinds. A-13 is about *"a person"* and a school's students are people, so both
+  populations are charged and `CellKind` keeps them apart. There is no entity selector and no
+  generic narrowing: the rule charges both, always.
+
+### 18.2 D51, resolved as recommended
+
+Pair semantics: `k(k−1)/2`, one violation per unordered pair naming both of its occurrences.
+§5.2's recommendation gave three reasons; the implementation confirmed the load-bearing one and
+found a better one than it had.
+
+**Confirmed:** `Dependency::Local`, degree exactly two, no new cell kind and no new `Problem`
+field. The excess reading would have needed a tenth cell kind and both of ADR 0071's obligations.
+
+**Better than the recommendation knew:** the quadratic growth is what makes a search prefer
+`2 + 2` over `3 + 1` — the arrangement a timetabler would choose by hand. The recommendation
+argued that the two readings *"only disagree at three occurrences on one day, which is already a
+timetable nobody wants"*; that under-states it, because disagreeing there is exactly what makes
+the optimiser avoid getting there.
+
+### 18.3 D40, resolved
+
+ADR 0070 §3.3's criterion has now been applied to **all twenty-two** implemented rules with the
+verdict asserted rather than argued: **thirteen local, nine partitioned**, properties A and B
+green over both, `EXEMPT_FROM_COVERAGE` still **empty**, and every one of the twenty-two producing
+a violation in the gate.
+
+That is not a claim about future rules. Cell closure and footprint completeness remain obligations
+a rule takes on one at a time; what has changed is that the backlog of rules owing them is empty.
+
+### 18.4 The Stage 4 optimisation Stage 5 had to narrow
+
+§10's construction early exit rests on `R` being candidate-independent, and **three** of Stage 5's
+rules break it: `teacher-min-gaps`, `group-min-gaps` and `free-block` can each be *improved* by a
+placement, by an amount that depends on where the occurrence went.
+
+`moves::unbeatable` now consults the active rule set and declines the exit when one is in force.
+The narrowing is **demonstrated and not argued**:
+`negative_control_the_un_narrowed_certificate_really_was_wrong` finds **1 323** candidates the old
+predicate accepted that another candidate beats, with one relieved rule configured at a time on
+top of the nine defaults.
+
+**What it costs, measured.** On the 500-occurrence `medium` fixture, construction with one
+relieved rule active takes **369 432 candidate evaluations and ≈ 2.2 s**, against **15 710 and
+≈ 0.13 s** with a monotonic rule active. All three ship off, so an unconfigured project pays
+nothing. The Stage 4 defaults are **unchanged**: nothing in these measurements argues for a
+different budget, and `max_candidate_evaluations` is reached in none of them.
+
+### 18.5 What Stage 5 did not do
+
+- **No migration, no persisted-format change, no new capability, no new dependency.** `V18` is
+  untouched; `SearchTermination` is still unpersisted and **D53** is still M15's.
+- **No new move family and no change to LAHC.** The seven families of §10 are unchanged.
+- **No campus travel, no student sectioning, no M15 relationship, no second solver.**
+- **The cross-campus limitation stands.** A teacher working two bell schedules on one day has
+  their runs and free time measured per lane and never joined. The direction is **not** uniform:
+  the gap rules **over-report**, charging an idle period the entity spends teaching in the other
+  lane, so the fullest cross-campus day is charged the most gaps. ADR 0073 §3, corrected before
+  merge.
+- **A HARD gap or free-block rule can leave occurrences unplaced** during construction, because
+  those three are not monotonic. A completeness limit, reported truthfully, never as
+  impossibility. ADR 0073 §5.
+- **M14 is not complete.** Stage 6 — `evara bench`, committed baselines, the score breakdown by
+  family — remains.
+

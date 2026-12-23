@@ -881,13 +881,26 @@ fn place_unplaced(
 /// a candidate with `cost(c) = 0` attains the maximum and the walk may stop.
 ///
 /// That is only true if no rule can be *improved* by where `a` goes rather than by whether it
-/// goes anywhere, so it is argued over all thirteen:
+/// goes anywhere, so it is argued over all twenty-two:
 ///
 /// | Rules | Why |
 /// | --- | --- |
-/// | the three clashes, `room-type-required`, `entity-unavailable`, `duration-contiguous`, `no-teaching-in-period`, `activity-fixed`, `preferred-time` | a placement can only **add** one of these; none is relieved by placing a lesson |
-/// | `teacher-max-per-day`, `teacher-max-per-cycle` | a ceiling's load can only rise when an occurrence is added to a cell, never fall |
+/// | the three clashes, `room-type-required`, `entity-unavailable`, `duration-contiguous`, `no-teaching-in-period`, `activity-fixed`, `preferred-time`, `subject-time-window` | a placement can only **add** one of these; none is relieved by placing a lesson |
+/// | `teacher-max-per-day`, `teacher-max-per-cycle`, `max-per-day` | a ceiling's load can only rise when an occurrence is added to a cell, never fall |
+/// | `spread-across-days` | a pair exists only once both of its occurrences are placed, so placing one can only add pairs |
+/// | `teacher-max-consecutive`, `teacher-room-stability`, `teacher-free-day` | monotonic for the same reason in three shapes: a run can only lengthen or merge, a distinct-room set can only grow, and a free day can only be lost |
 /// | `activity-scheduled`, `periods-per-cycle` | relieved by the placement, and by the **same amount wherever it goes** — one occurrence is one occurrence — so the relief is part of `R` |
+/// | **`teacher-min-gaps`, `group-min-gaps`, `free-block`** | **the premise fails.** A placement inside an existing span *fills a gap*, and one inside a long free run *splits it into two qualifying runs* — in both cases the relief depends on exactly where the occurrence went |
+///
+/// # Narrowed in Stage 5 rather than removed
+///
+/// The three in the last row are M14 Stage 5's, they are optional, and all three ship **off** —
+/// so a project that has not configured them keeps Stage 4's cost exactly. When one of them
+/// *is* in force the certificate does not hold and the walk runs to its bound;
+/// [`IncrementalScorer::relief_is_candidate_independent`] is the one predicate that decides,
+/// and [`ConstraintType::relief_depends_on_placement`](evara_core::scheduling::ConstraintType::relief_depends_on_placement)
+/// carries the exact counterexamples. Keeping an invalid optimisation to preserve a benchmark
+/// figure was not an option: the exit would silently commit a *worse* candidate.
 ///
 /// `cost(c)` is read as *"the move introduced a violation"*: `blocking` for the hard ones, which
 /// for an unplaced occurrence is exactly what it introduces because it had none, and `warnings`
@@ -900,8 +913,11 @@ fn place_unplaced(
 /// unplaced occurrence**: for a relocation, `blocking` means *carries* rather than *introduces*
 /// and a move away from a clash can exceed `R`, so the argument does not hold and the early exit
 /// is not taken.
-pub(crate) fn unbeatable(verdict: &PlacementVerdict) -> bool {
-    verdict.allowed && verdict.blocking.is_empty() && verdict.warnings.is_empty()
+pub(crate) fn unbeatable(scorer: &IncrementalScorer<'_>, verdict: &PlacementVerdict) -> bool {
+    scorer.relief_is_candidate_independent()
+        && verdict.allowed
+        && verdict.blocking.is_empty()
+        && verdict.warnings.is_empty()
 }
 
 /// Walks up to `tries` candidates for one occurrence and returns the best legal placement.
@@ -959,7 +975,7 @@ fn best_of_walk(
         if best.is_none_or(|(_, held)| verdict.delta > held) {
             best = Some((placement, verdict.delta));
         }
-        if unbeatable(&verdict) {
+        if unbeatable(scorer, &verdict) {
             break;
         }
     }

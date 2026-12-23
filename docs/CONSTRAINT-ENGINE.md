@@ -57,7 +57,7 @@ evaluators also name.
 
 ---
 
-## 2. The thirteen rules — nine mandatory, four optional
+## 2. The twenty-two rules — nine mandatory, thirteen optional
 
 ### The nine mandatory
 
@@ -78,7 +78,7 @@ M9A's locks — see §3. Every one is evaluated whatever the database holds (§4
 | `no-teaching-in-period` | HARD | A lesson in a slot whose period is not for teaching |
 | `activity-scheduled` | MEDIUM | Nothing. It reports each occurrence that is **not** placed |
 
-### The four optional — M14 Stages 2 and 3
+### The thirteen optional — M14 Stages 2, 3 and 5
 
 | `type_key` | Shipped level | What it refuses | Scored by |
 | --- | --- | --- | --- |
@@ -86,6 +86,15 @@ M9A's locks — see §3. Every one is evaluated whatever the database holds (§4
 | `teacher-max-per-cycle` | HARD | The same across the whole cycle | **cells** — (teacher, cycle) |
 | `periods-per-cycle` | MEDIUM | Nothing placeable. It charges the periods a course declares that **no lesson has been entered for** | **cells** — (section), footprint empty |
 | `preferred-time` | **SOFT** | Nothing, at its shipped level. It charges a placement at a time somebody marked `DISCOURAGED`, and — when `unpreferredWeight` is raised — a placement at a time somebody who marked a preference did not ask for | **local** |
+| `subject-time-window` | SOFT | Nothing. It charges each occupied period on the wrong side of a window of period **ordinals**, for the subjects it names | **local** |
+| `spread-across-days` | SOFT | Nothing. It charges one unit per unordered pair of a section's occurrences sharing a cycle day — `k(k−1)/2` (D51) | **local** |
+| `max-per-day` | SOFT | Nothing. It charges each **lesson** of one subject a group meets on one day beyond `max` | **cells** — (group, subject, day) |
+| `teacher-max-consecutive` | SOFT | Nothing. It charges each period beyond `max` in each unbroken run of occupied periods | **cells** — (teacher, day) |
+| `teacher-min-gaps` | SOFT | Nothing. It charges each idle period between a teacher's first and last lesson beyond the allowance | **cells** — (teacher, day) |
+| `group-min-gaps` | SOFT | The same, over an audience group | **cells** — (group, day) |
+| `teacher-room-stability` | SOFT | Nothing. It charges each room beyond the first a teacher is timetabled into on one day | **cells** — (teacher, day) |
+| `teacher-free-day` | SOFT | Nothing. It charges each cycle day short of the free days asked for | **cells** — (teacher, cycle) |
+| `free-block` | SOFT | Nothing. It charges each unbroken free run short of the count asked for, over **teachers and audience groups** | **cells** — (entity, day) or (entity, cycle) |
 
 `preferred-time` is the **first `SOFT` type in the registry**. The third level has been
 described since `SOLVER.md` §3 and had no occupant until M14 Stage 3, which is what
@@ -94,21 +103,60 @@ soft"*. Being soft is why it refuses nothing by default: a preference that outra
 would not be a preference. A school may still run it `HARD` — an optional type's floor is
 nothing — and *"a discouraged period is simply not allowed here"* is a real policy.
 
-**All four ship off**, which is the whole of what *optional* means here:
+**All thirteen ship off**, which is the whole of what *optional* means here:
 `Registry::defaults()` — what an unconfigured project evaluates — is the nine above and not
 these. A build that started reshaping an existing school's timetable the day it was installed
 would be the same broken promise as a rule that cannot be switched off. A stored row with
 `enabled = 1` is what makes one run; a row with `enabled = 0` is **omitted from the compiled
 set entirely**, so a rule that is off is a rule the evaluation loop never reaches.
 
-Their semantics are in [CONSTRAINTS.md](CONSTRAINTS.md) §3.1 and §3.2 and are not restated
-here. What belongs here is **how** they are scored, which is §4c: a ceiling is not determined
-by the occurrences its violation names, so it declares the cells it partitions into instead.
+Their semantics are in [CONSTRAINTS.md](CONSTRAINTS.md) §3.1 to §3.7 and are not restated here.
+What belongs here is **how** they are scored, which is §4c: a ceiling, a run, a gap, a distinct
+count and an indicator are none of them determined by the occurrences their violation names, so
+each declares the cells it partitions into instead.
 
-`preferred-time` is the exception among the four: it is `Dependency::Local` in the strong
-sense, because its contribution reads the arrangement only through this occurrence's own
-placement. It needed no cell, no new `CellKind` and no `Problem` field — the compiled
-availability index already carried `preferred` and `discouraged` masks that nothing read.
+Three of the thirteen are `Dependency::Local` in the strong sense, because their contribution
+reads the arrangement only through the occurrences their violation names. `preferred-time`
+needed no cell, no new `CellKind` and no `Problem` field — the compiled availability index
+already carried `preferred` and `discouraged` masks that nothing read. `subject-time-window`
+reads one occurrence's own span against a fixed window. `spread-across-days` is local under
+**D51's pair semantics** and would not have been under the alternative, which is the clearest
+case in the catalogue of the better semantics also being the cheaper one
+([adr/0073](adr/0073-a-comfort-rule-measures-the-shape-of-a-day.md) §1).
+
+#### Five of the nine cell rules share one resolution of a day
+
+`teacher-max-consecutive`, both gap rules, `teacher-room-stability` and `free-block` all ask
+*"what does this teacher, or this group, occupy on this cycle day?"*, so the resolution happens
+**once**, in `evara_constraints::dayshape`, and each rule measures it differently. Five copies of
+*"the periods a teacher is in on Tuesday"* would be five chances for two comfort rules to
+disagree about the same day, which is `CLAUDE.md` §2's most important rule applied to a new
+shape.
+
+Three facts govern all five, each with a plausible wrong answer, and
+[CONSTRAINTS.md](CONSTRAINTS.md) §3.6 is the user-facing statement of them:
+
+- **A day's shape is a set of periods; a teacher's load is a sum.** Two overlapping lessons
+  occupy one period of a day and bear two periods of load. A ceiling counts what a person is
+  being asked to do; a day has one shape.
+- **A lane is one bell schedule and lanes are never joined.** An ordinal orders periods within
+  one schedule (ADR 0033), so cross-campus adjacency is not expressible without a wall clock and
+  is therefore not claimed.
+- **A break ends a run of teaching and joins a run of free time.** Unconditionally, and with no
+  parameter — unlike `duration-contiguous`, where a lesson is one lesson either side of one.
+
+#### Three of the twenty-two can be *relieved* by where a lesson goes
+
+`teacher-min-gaps`, `group-min-gaps` and `free-block` can each have their penalty **lowered** by
+a placement, by an amount that depends on *where* the occurrence went — a gap filled, a long free
+run split into two qualifying ones. Every other rule can only be added to, or is relieved by the
+same amount wherever the lesson goes.
+
+That asymmetry is not a curiosity. It is the premise M14 Stage 4's construction early exit rests
+on, so `ConstraintType::relief_depends_on_placement` declares it and
+`IncrementalScorer::relief_is_candidate_independent` is what the solver asks before taking the
+exit. [SOLVER.md](SOLVER.md) §5 and
+[adr/0073](adr/0073-a-comfort-rule-measures-the-shape-of-a-day.md) §4.
 
 #### What `preferred-time` charges, per *(entity, occupied period)*
 
@@ -308,7 +356,7 @@ evaluates"* two different questions, and the registry now answers them separatel
 
 They are the same list today and they are not the same question, which is why they are two
 functions rather than one with a comment. A future optional type shipping *on* would change
-the second and not the first, and `an_unconfigured_project_evaluates_nine_rules_and_not_twelve`
+the second and not the first, and `an_unconfigured_project_evaluates_the_nine_mandatory_rules`
 is what makes that a deliberate act rather than a silent one.
 
 **For an optional type a row is the rule, not a tuning of it**, and both directions follow:
@@ -488,7 +536,7 @@ an overloaded day is supposed to reduce; recomputing only the new footprint woul
 move as free.
 
 `Dependency::Local` is a variant rather than a second mechanism — the local case is the one
-where a cell is a violation's own occurrence list. **Ten of the twelve return it and nothing
+where a cell is a violation's own occurrence list. **Thirteen of the twenty-two return it and nothing
 about them changed**, which the measurement harness asserts as whole-outcome equality between
 `Registry::mandatory()` and `Registry::defaults()`.
 
@@ -595,7 +643,7 @@ first version of this section had parts 1 and 3 and called the gap between them 
    gets `ConstraintError::WeightTooLarge` naming the bound, shown against the weight control.
    Rewriting somebody's stored number to make a build start is the silent repair this
    repository refuses everywhere else.
-2. **Every rule declares its own maximum contribution**, because the twelve are not alike
+2. **Every rule declares its own maximum contribution**, because the twenty-two are not alike
    and assuming they were is what made the first attempt wrong.
    `ConstraintEvaluator::max_contribution` is a trait member for the same reason `affected`
    and `footprint` are — only the rule knows its shape:

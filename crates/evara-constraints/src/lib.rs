@@ -40,23 +40,45 @@
 //!
 //! # What is implemented
 //!
-//! **Twelve types since M14 Stage 2**, and they divide two ways that are easy to confuse.
+//! **Twenty-two types since M14 Stage 5**, and they divide two ways that are easy to confuse.
 //!
-//! **Nine mandatory, three optional.** The nine are M5's eight plus M9A's `activity-fixed`:
-//! always evaluated, never disableable, never narrowable (ADR 0039). The three are M14's
-//! `teacher-max-per-day`, `teacher-max-per-cycle` and `periods-per-cycle`: **off unless a
-//! school turns them on**, because a build that silently started reshaping an existing
-//! project's timetable on the day it was installed would be the same broken promise as a rule
-//! that cannot be switched off. [`Registry::defaults`] is the set an unconfigured project
-//! evaluates and it holds nine of the twelve.
+//! **Nine mandatory, thirteen optional.** The nine are M5's eight plus M9A's `activity-fixed`:
+//! always evaluated, never disableable, never narrowable (ADR 0039). The thirteen are M14's —
+//! Stage 2's two workload ceilings and `periods-per-cycle`, Stage 3's `preferred-time`, and
+//! Stage 5's nine distribution and comfort rules — and **not one of them runs unless a school
+//! turns it on**, because a build that silently started reshaping an existing project's
+//! timetable on the day it was installed would be the same broken promise as a rule that cannot
+//! be switched off. [`Registry::defaults`] is the set an unconfigured project evaluates and it
+//! still holds exactly the nine.
 //!
-//! **Ten local, two cell-partitioned.** The division that matters to the scorer, and
+//! **Thirteen local, nine cell-partitioned.** The division that matters to the scorer, and
 //! [ADR 0071](../../../docs/adr/0071-a-cell-rule-declares-what-it-depends-on.md) is why it
 //! exists: a ceiling is not determined by the occurrences its violation names, so the two
-//! workload rules declare the (teacher, day) and (teacher, cycle) cells they partition into
-//! and the scorer recomputes those. `periods-per-cycle` is the third cell rule and the odd
-//! one — its cells exist and its footprint is **empty**, because no placement can change a
-//! structural shortfall. See [`ConstraintEvaluator::dependency`].
+//! workload rules declare the (teacher, day) and (teacher, cycle) cells they partition into and
+//! the scorer recomputes those. `periods-per-cycle` is the odd cell rule — its cells exist and
+//! its footprint is **empty**, because no placement can change a structural shortfall. Stage 5
+//! added six more cell rules over four new shapes:
+//!
+//! | Module | Rules | Cells |
+//! | --- | --- | --- |
+//! | [`distribution`] | `subject-time-window`, `spread-across-days` | **local**, both |
+//! | [`distribution`] | `max-per-day` | (group, subject, day) |
+//! | [`comfort`] | `teacher-max-consecutive`, `teacher-min-gaps`, `teacher-room-stability` | (teacher, day) |
+//! | [`comfort`] | `group-min-gaps` | (group, day) |
+//! | [`freedom`] | `teacher-free-day` | (teacher, cycle) |
+//! | [`freedom`] | `free-block` | (entity, day) or (entity, cycle) |
+//!
+//! See [`ConstraintEvaluator::dependency`], and [`dayshape`] for the one resolution of *"what
+//! does this teacher, or this group, occupy on this day?"* that five of them read.
+//!
+//! # Three of the twenty-two can be *relieved* by where a lesson goes
+//!
+//! `teacher-min-gaps`, `group-min-gaps` and `free-block` can each have their penalty **lowered**
+//! by a placement — a gap filled, a long free run split into two qualifying ones. Every other
+//! rule can only be added to. That asymmetry is not an implementation detail: it is the premise
+//! M14 Stage 4's construction early exit rests on, so
+//! [`ConstraintType::relief_depends_on_placement`](evara_core::scheduling::ConstraintType::relief_depends_on_placement)
+//! declares it and `IncrementalScorer::relief_is_candidate_independent` is what the solver asks.
 //!
 //! Nothing here searches, optimises or writes. `evaluate` is the reference implementation
 //! `SOLVER.md` §4 describes as *"always correct, never fast"*, and [`IncrementalScorer`] is the
@@ -78,9 +100,13 @@
 mod availability;
 mod bounds;
 mod clash;
+mod comfort;
 mod completeness;
 mod course;
+mod dayshape;
+mod distribution;
 mod facilities;
+mod freedom;
 mod incremental;
 mod occupancy;
 mod params;
@@ -123,6 +149,10 @@ mod tests_stage2;
 
 #[cfg(test)]
 mod tests_stage3;
+
+/// What M14 Stage 5's nine distribution and comfort rules charge, and what they do not.
+#[cfg(test)]
+mod tests_stage5;
 
 /// One scheduling rule, evaluated against a candidate timetable.
 ///

@@ -321,13 +321,27 @@ and is the gate on any new constraint.
 >       [contribution(after, c) − contribution(before, c)]  over the cell rules
 > ```
 >
-> Ten of the twelve registered rules are `Dependency::Local` and are scored exactly as before.
-> **There is still no hand-written per-rule delta** — `evaluate_cell` shares one body with the
-> rule's other two drivers, and the scorer recomputes rather than caching, because a cache plus
-> an invalidation rule is a hand-written delta wearing a different hat. The gate gained
-> **properties A and B** — cell closure, and the declared footprint containing every cell whose
-> contribution changed, brute-forced over the fixtures — and three negative controls.
-> [CONSTRAINT-ENGINE.md](CONSTRAINT-ENGINE.md) §4c is the mechanism.
+> **Thirteen of the twenty-two registered rules are `Dependency::Local`** and are scored exactly
+> as before; the other **nine** are cell rules. **There is still no hand-written per-rule delta**
+> — `evaluate_cell` shares one body with the rule's other two drivers, and the scorer recomputes
+> rather than caching, because a cache plus an invalidation rule is a hand-written delta wearing a
+> different hat. The gate gained **properties A and B** — cell closure, and the declared footprint
+> containing every cell whose contribution changed, brute-forced over the fixtures — and three
+> negative controls. [CONSTRAINT-ENGINE.md](CONSTRAINT-ENGINE.md) §4c is the mechanism.
+>
+> **M14 Stage 5 applied the criterion to every remaining rule and closed D40.** Nine new types
+> landed — seven of them cell rules over four new shapes, two of them local — and the gate runs
+> over all twenty-two with `EXEMPT_FROM_COVERAGE` still empty and every one of them producing a
+> violation in it. `spread-across-days` is local **because** D51 resolved as pair semantics; the
+> alternative would have needed a tenth cell kind
+> ([adr/0073](adr/0073-a-comfort-rule-measures-the-shape-of-a-day.md) §1).
+>
+> It also found a defect in a shared identity, which is what property A is for. A day-partitioned
+> cell rule can produce a violation naming **no occurrence at all** — `free-block` does, for a day
+> an entity is timetabled nowhere on — and two such findings about two days of one teacher were
+> identical in every other component, so `ViolationSink::deduplicate` merged them. `evaluate`
+> deduplicates **before** it sums, so the score was wrong by the contribution of every day after
+> the first. `ViolationKey` now carries the cycle day. ADR 0073 §6.
 >
 > Measured on `medium` (500 occurrences, 80 teachers, release): a probe costs **4.65 µs** with
 > no cell rule active and **5.38 µs** with both teacher ceilings on, against **481 µs** for one
@@ -362,6 +376,25 @@ candidate for one occurrence has an identical delta, so the first in a **seeded 
 wins and the order is where the spreading comes from. The minimisation arrives with the first
 soft rule and needs no change to the walk.
 
+**The candidate walk stops early at a candidate it can prove unbeatable, and M14 Stage 5 narrowed
+that proof.** For an unplaced occurrence every candidate's delta is `R − cost(c)` with `R`
+candidate-independent and `cost(c)` at least nought, so a candidate that introduces no violation
+attains the maximum and the walk may stop. The premise — that no rule can be *improved* by
+**where** the occurrence goes rather than by whether it goes anywhere — held over the first
+thirteen rules and fails for three of Stage 5's: `teacher-min-gaps`, `group-min-gaps` and
+`free-block` can each have their penalty lowered by a placement, by an amount that depends on
+where it went. `moves::unbeatable` therefore consults the active rule set through
+`IncrementalScorer::relief_is_candidate_independent` and **declines the exit** when one of those
+is in force.
+
+All three are optional and all three ship off, so an unconfigured project keeps Stage 4's cost
+exactly. A project that switches one on pays the full walk, which on the 500-occurrence `medium`
+fixture is **369 432 candidate evaluations against 15 710** — a 23-fold increase, and about
+2.2 seconds against 0.13. That is the honest price of a correct answer: the un-narrowed predicate
+accepts a measurably worse candidate, demonstrated by
+`negative_control_the_un_narrowed_certificate_really_was_wrong` over **1 323** cases.
+[adr/0073](adr/0073-a-comfort-rule-measures-the-shape-of-a-day.md) §4.
+
 Locks are honoured, and since **M9A** something populates them: a caller that opened a timetable
 hands its locked placements to `Problem::pinned`, so the pinned branch is reachable. It places the
 pin and tries nothing else, and `activity-fixed` is the registered rule judging the same thing —
@@ -378,7 +411,7 @@ being able to.
 Chosen over simulated annealing because it has effectively one parameter (the late-acceptance
 list length) instead of a cooling schedule that needs tuning per school size, and over plain hill
 climbing because it escapes local optima — which is demonstrated rather than assumed: over 59
-seeds on the preference fixture with all thirteen rules active it beats improving-only hill
+seeds on the preference fixture with all the then-thirteen rules active it beats improving-only hill
 climbing at 25 of them, ties at 33 and **loses at one**. Tabu search can be added behind the same
 interface later.
 

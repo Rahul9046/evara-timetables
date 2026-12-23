@@ -65,11 +65,12 @@ use evara_core::scheduling::fixtures::{all_fixtures, fixture};
 use uuid::Uuid;
 
 use evara_core::scheduling::{
-    ActivityIx, Assignment, CellKey, CompiledConstraint, ConstraintLevel, ConstraintType,
-    Placement, Problem, Rng, RoomIx, Score, StoredConstraint, TimeslotIx, Violation, ViolationKey,
-    ViolationSink, runs_on,
+    ActivityIx, Assignment, BellScheduleIx, CellKey, CellKind, CompiledConstraint, ConstraintLevel,
+    ConstraintType, Placement, Problem, Rng, RoomIx, Score, StoredConstraint, TimeslotIx,
+    Violation, ViolationKey, ViolationSink, runs_on,
 };
 
+use crate::dayshape::Lane;
 use crate::occupancy::Occupancy;
 use crate::registry::evaluator_for;
 use crate::{IncrementalScorer, Registry, evaluate};
@@ -860,11 +861,13 @@ fn probing_a_move_of_a_locked_occurrence_is_refused() {
 /// property asks is *"can this rule be exercised at all?"*, and a rule nobody can turn on is
 /// as unverified as one nobody wrote a fixture for.
 fn exercised(pinned: bool) -> Vec<ConstraintType> {
-    let rules = all_rules();
     let mut seen: Vec<ConstraintType> = Vec::new();
 
     for found in all_fixtures(2026) {
         for problem in &found.problems {
+            // Compiled per problem since Stage 5: `subject-time-window`'s parameters name this
+            // problem's own subject identifiers.
+            let rules = all_rules(problem);
             for seed in [5_u64, 11, 13] {
                 for (_, assignment) in arrangements(problem, seed) {
                     let mut problems = vec![problem.clone()];
@@ -1151,8 +1154,27 @@ fn a_probe_agrees_with_the_reference_about_the_violations_and_not_only_the_score
 /// most fixtures record none, and a rule that cannot fire passes every property vacuously —
 /// which is exactly what property 4 exists to refuse. One period a day is a cap a crowded
 /// arrangement breaches constantly, which is what makes the cell arithmetic worth checking.
-fn optional_rows() -> Vec<StoredConstraint> {
+///
+/// # Why it takes a problem, since Stage 5
+///
+/// `subject-time-window`'s parameters name **subject identifiers**, and every fixture mints its
+/// own. A static row could not name one, so the row is built against the problem it will be
+/// evaluated over — which is also the honest shape, because that is how a real row is written:
+/// against a school whose subjects exist.
+///
+/// Every figure below is chosen so the rule **fires on the catalogue**, which is the whole
+/// point of this function; the comment on each says what guarantees it rather than leaving a
+/// reader to hope. A rule that produced no violation would pass every property in this file
+/// vacuously, and `every_registered_rule_is_exercised_by_this_gate` is what refuses that.
+fn optional_rows(problem: &Problem) -> Vec<StoredConstraint> {
     let mut rows = Vec::new();
+    // Every subject the problem holds, so the window applies to every section rather than to
+    // whichever one happened to be interned first.
+    let subjects: Vec<String> = problem
+        .subjects
+        .iter()
+        .map(|fact| format!("\"{}\"", fact.id))
+        .collect();
     // The parameters are per key rather than per `reads_options`, which stopped being one
     // shape when `preferred-time` arrived. **Both of its weights are non-zero here**: with
     // `unpreferredWeight` at its shipped default of zero the rule would charge only
@@ -1169,16 +1191,18 @@ fn optional_rows() -> Vec<StoredConstraint> {
         ),
     ]
     .iter()
+    .map(|(key, params)| ((*key).to_owned(), (*params).to_owned()))
+    .chain(stage_five_rows(&subjects))
     .enumerate()
     {
-        let kind = ConstraintType::from_key(key).expect("implemented");
+        let kind = ConstraintType::from_key(&key).expect("implemented");
         rows.push(StoredConstraint {
             id: Uuid::from_u128(900 + n as u128),
-            type_key: (*key).to_owned(),
+            type_key: key,
             level: kind.default_level().stored().to_owned(),
             weight: 2 + i64::try_from(n).unwrap_or(0),
             enabled: true,
-            params: (*params).to_owned(),
+            params,
             term: None,
             applies_to: Vec::new(),
         });
@@ -1186,9 +1210,65 @@ fn optional_rows() -> Vec<StoredConstraint> {
     rows
 }
 
-/// Every rule, with the three optional ones turned on.
-fn all_rules() -> Vec<CompiledConstraint> {
-    Registry::compile(&optional_rows(), None).expect("the gate's own rows are valid")
+/// M14 Stage 5's nine rows, with the figures that make each one fire.
+fn stage_five_rows(subjects: &[String]) -> Vec<(String, String)> {
+    vec![
+        // **AVOID period 1, over every subject.** Fires for any occurrence occupying the first
+        // period of its schedule, which a crowded arrangement produces constantly. With no
+        // subject in the problem the list would be empty and the row invalid, so a fixture with
+        // no sections contributes nothing here -- and `empty-grid` is exactly that case, which
+        // is why the window is given every subject rather than a fixed one.
+        (
+            String::from("subject-time-window"),
+            format!(
+                r#"{{"subjects": [{}], "periodOrdinals": [1], "sense": "AVOID"}}"#,
+                subjects.join(", ")
+            ),
+        ),
+        // No parameters. Fires whenever two occurrences of one section share a cycle day, which
+        // `crowded` arranges for any section with more than one occurrence.
+        (String::from("spread-across-days"), String::from("{}")),
+        // **One teaching period of a subject a day.** Fires the moment a group has two periods
+        // of one subject on a day, which a crowded arrangement of a multi-occurrence section
+        // produces -- and fires on a **single** double-period occurrence too, which is what the
+        // corrected period semantics added and a lesson count could not reach.
+        (String::from("max-per-day"), String::from(r#"{"max": 1}"#)),
+        // **One period in a row.** Fires for every double period and every pair of adjacent
+        // lessons, so it cannot pass vacuously on a catalogue that holds a double.
+        (
+            String::from("teacher-max-consecutive"),
+            String::from(r#"{"max": 1}"#),
+        ),
+        // No allowance: every gap costs. Fires for any teacher whose day has a hole in it.
+        (String::from("teacher-min-gaps"), String::from("{}")),
+        // **An explicit nought**, which exercises the `Some(0)` branch the `None` row above
+        // does not -- the two produce the same penalty and are different stored statements.
+        (
+            String::from("group-min-gaps"),
+            String::from(r#"{"maxGapsPerDay": 0}"#),
+        ),
+        // No parameters. Fires for any teacher in two rooms on one day.
+        (String::from("teacher-room-stability"), String::from("{}")),
+        // One whole day free. Fires for any teacher placed on every day their schedule runs on.
+        (
+            String::from("teacher-free-day"),
+            String::from(r#"{"days": 1}"#),
+        ),
+        // **Two free runs of three periods, every day.** Chosen to fire *unconditionally*: an
+        // entirely free day is **one** maximal run and therefore one qualifying run, so the
+        // shortfall is at least 1 for every charged entity on every applicable day whatever the
+        // arrangement does. It also puts the `count >= 2` case -- the one where placing a lesson
+        // can *improve* the cell by splitting a run -- in front of every property in this file.
+        (
+            String::from("free-block"),
+            String::from(r#"{"periods": 3, "count": 2, "scope": "DAY"}"#),
+        ),
+    ]
+}
+
+/// Every rule, with all thirteen optional ones turned on.
+fn all_rules(problem: &Problem) -> Vec<CompiledConstraint> {
+    Registry::compile(&optional_rows(problem), None).expect("the gate's own rows are valid")
 }
 
 /// Every cell every partitioned rule declares, in one deterministic list.
@@ -1233,7 +1313,7 @@ fn property_a_the_cells_partition_the_sweep_exactly() {
             for (shape, assignment) in arrangements(problem, 11) {
                 let occupancy = Occupancy::of(problem, &assignment);
 
-                for constraint in all_rules() {
+                for constraint in all_rules(problem) {
                     let evaluator = evaluator_for(constraint.constraint_type);
                     if evaluator
                         .dependency(problem, &occupancy, &constraint)
@@ -1309,14 +1389,18 @@ fn property_b_the_declared_footprint_contains_every_cell_that_changed() {
     //
     // The brute force belongs here and never in the candidate loop — which is the whole
     // reason a rule declares a footprint instead of the scorer working one out.
-    let rules = all_rules();
     for name in [
         "tiny",
         "workload-and-targets",
         "two-campuses-different-bells",
+        // Stage 5's two, so the brute force covers a section piled into one day and a school
+        // with a subject window -- the two shapes whose footprints are new.
+        "four-a-cycle-one-day",
+        "subject-windows",
     ] {
         let found = fixture(name, 2026).unwrap_or_else(|| panic!("{name} is in the catalogue"));
         let problem = found.problem();
+        let rules = all_rules(problem);
         let mut rng = Rng::new(404);
         let mut assignment = crowded(problem, 7);
 
@@ -1393,14 +1477,23 @@ fn the_running_score_agrees_with_the_reference_with_every_rule_turned_on() {
     // Property 3, over the full thirteen. The cell rules are what makes it a new assertion
     // rather than a repetition: their delta comes from a different mechanism, and this is
     // the check that the two mechanisms sum to one correct figure.
-    let rules = all_rules();
     for name in [
         "tiny",
         "workload-and-targets",
         "two-campuses-different-bells",
         "custom-rotating-cycle",
+        // Stage 5's seven, so the identity is asserted over the fixtures built to break the
+        // nine new rules rather than only over the ones that predate them.
+        "subject-windows",
+        "four-a-cycle-one-day",
+        "crowded-subject-day",
+        "long-teaching-runs",
+        "scattered-days",
+        "room-hopping",
+        "no-day-off",
     ] {
         let found = fixture(name, 2026).unwrap_or_else(|| panic!("{name} is in the catalogue"));
+        let rules = all_rules(found.problem());
         for seed in [1_u64, 7, 4_242] {
             let problem = found.problem();
             let mut scorer = IncrementalScorer::empty(problem, &rules);
@@ -1434,10 +1527,16 @@ fn a_probe_predicts_its_commit_with_every_rule_turned_on() {
     // The property every refusal depends on, re-asserted for the cell mechanism: a probe
     // measures by doing and undoing, so if it disagreed with the commit the scorer would be
     // leaking state through its own measurement.
-    let rules = all_rules();
-    for name in ["tiny", "workload-and-targets"] {
+    for name in [
+        "tiny",
+        "workload-and-targets",
+        "subject-windows",
+        "four-a-cycle-one-day",
+        "scattered-days",
+    ] {
         let found = fixture(name, 2026).unwrap_or_else(|| panic!("{name} is in the catalogue"));
         let problem = found.problem();
+        let rules = all_rules(problem);
         let mut scorer = IncrementalScorer::empty(problem, &rules);
         let mut rng = Rng::new(97);
         let activities: Vec<ActivityIx> = problem.activity_indices().collect();
@@ -1470,9 +1569,9 @@ fn undo_restores_everything_with_every_rule_turned_on() {
     // §9's fourth comparison over the cell mechanism. A cell rule's contribution is read from
     // the arrangement rather than remembered, so an undo that restored the placements must
     // restore the figures — and this is what says it does rather than assuming it.
-    let rules = all_rules();
     let found = fixture("workload-and-targets", 2026).expect("in the catalogue");
     let problem = found.problem();
+    let rules = all_rules(problem);
     let assignment = crowded(problem, 37);
     let mut scorer =
         IncrementalScorer::of(problem, &assignment, &rules).expect("a readable arrangement");
@@ -1514,9 +1613,9 @@ fn a_failed_probe_mutates_nothing() {
     // An unreadable candidate is a caller bug, and the one path that returns early from
     // `measure`. It must still leave the occupancy, the score and the counts exactly as it
     // found them — a probe that leaked here would corrupt every placement after it.
-    let rules = all_rules();
     let found = fixture("workload-and-targets", 2026).expect("in the catalogue");
     let problem = found.problem();
+    let rules = all_rules(problem);
     let mut scorer =
         IncrementalScorer::of(problem, &crowded(problem, 5), &rules).expect("readable");
 
@@ -1563,9 +1662,9 @@ fn a_missing_affected_cell_is_detected() {
     // Asserted directly rather than through a mutant evaluator: the defect is a *footprint*
     // that omits a cell, so the check is that the brute-force comparison property B performs
     // rejects such a footprint.
-    let rules = all_rules();
     let found = fixture("workload-and-targets", 2026).expect("in the catalogue");
     let problem = found.problem();
+    let rules = all_rules(problem);
     let assignment = crowded(problem, 3);
     let occupancy = Occupancy::of(problem, &assignment);
 
@@ -1598,7 +1697,9 @@ fn a_wrong_cell_penalty_is_detected() {
     // The other mutation: the partition is right and the arithmetic is wrong. The scorer sums
     // what the cells return, so halving one cell's penalty halves the delta — and property 3
     // over the full rule set is what catches it.
-    let honest = all_rules();
+    let found = fixture("workload-and-targets", 2026).expect("in the catalogue");
+    let problem = found.problem();
+    let honest = all_rules(problem);
     let mut halved = honest.clone();
     for constraint in &mut halved {
         if constraint.constraint_type == ConstraintType::TeacherMaxPerDay {
@@ -1606,8 +1707,6 @@ fn a_wrong_cell_penalty_is_detected() {
         }
     }
 
-    let found = fixture("workload-and-targets", 2026).expect("in the catalogue");
-    let problem = found.problem();
     let assignment = crowded(problem, 9);
 
     let right = evaluate(problem, &assignment, &honest).score;
@@ -1624,13 +1723,53 @@ fn a_wrong_cell_penalty_is_detected() {
 }
 
 #[test]
+fn a_miscounted_free_run_is_detected() {
+    // **The Stage 5 mutation, and the one §23 names.** `free-block` counts **maximal** free runs;
+    // the plausible wrong implementation counts every overlapping window of the requested length
+    // inside one long run, which would report a wholly free day as satisfying any count.
+    //
+    // Asserted where the counting lives rather than through a mutant evaluator, because the
+    // defect is in one function and a mutant would only reach it through nine layers. The
+    // companion assertion is that the two readings genuinely differ on the catalogue — a control
+    // comparing two identical answers proves nothing.
+    let found = fixture("no-free-block", 2026).expect("in the catalogue");
+    let problem = found.problem();
+    let rules = all_rules(problem);
+    let assignment = Assignment::empty(problem.activities.len());
+
+    let maximal: i64 = evaluate(problem, &assignment, &rules)
+        .violations
+        .iter()
+        .filter(|v| v.constraint_type == ConstraintType::FreeBlock)
+        .map(|v| v.penalty)
+        .sum();
+    assert!(
+        maximal < 0,
+        "an entirely free timetable must still be short of two runs of three, or this control          compares nothing: a sliding-window reading would find several runs where there is one"
+    );
+
+    // And the shape of the mutation itself, read off the one function that counts: nine free
+    // periods are ONE run of nine and not seven runs of three.
+    let runs = crate::dayshape::Lane {
+        schedule: evara_core::scheduling::BellScheduleIx::new(0),
+        occupied: Vec::new(),
+    }
+    .free_runs(&(1..=9).collect::<Vec<u16>>());
+    assert_eq!(
+        runs,
+        vec![9],
+        "one maximal run. A sliding-window count would be seven, and `count: 2` would then be          satisfied by a day nobody has been given two separate blocks of"
+    );
+}
+
+#[test]
 fn an_incorrectly_partitioned_contribution_is_detected() {
     // A rule that answered a cell belonging to **another** rule would double-count: its
     // violations would appear in its own cell and again in the foreign one. Every cell rule
     // refuses a foreign key, and this is what says so.
-    let rules = all_rules();
     let found = fixture("workload-and-targets", 2026).expect("in the catalogue");
     let problem = found.problem();
+    let rules = all_rules(problem);
     let occupancy = Occupancy::of(problem, &crowded(problem, 3));
 
     for constraint in &rules {
@@ -1656,4 +1795,296 @@ fn an_incorrectly_partitioned_contribution_is_detected() {
             );
         }
     }
+}
+
+// =======================================================================================
+// Targeted negative controls: proving the gate can actually fail
+// =======================================================================================
+//
+// **Reference-versus-incremental agreement cannot detect a wrong formula shared by both.** The
+// two scorers call the same `evaluate_cell` body, so if that body computes the wrong thing they
+// agree on the wrong thing and every differential property passes. Properties A and B are
+// stronger than that — they brute-force the partition and the footprint — but "stronger" is a
+// claim, and a property nobody has watched fail is a property nobody has tested.
+//
+// So each control below builds a **deliberately wrong** implementation, runs the real property
+// over it, and asserts the property **fails**; then asserts the production implementation
+// passes the same check. Nothing here mutates production code: the wrong version is a local
+// function, and `footprint_gap` takes the footprint source as a parameter rather than a
+// feature flag, so no mutation can survive into a release build.
+
+/// Which footprint a run of [`footprint_gap`] should use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FootprintUnder {
+    /// What the evaluators actually declare: the union either side of the move.
+    Production,
+    /// Every cell **except** `max-per-day`'s, which is the shape that would be lost if a
+    /// counting rule forgot to declare its *(group, subject, day)* cells at all — the mistake
+    /// a rule makes by inheriting `Dependency::Local` and scoring as though it were.
+    MissingGroupSubjectDay,
+    /// The **after** footprint only, which is the mistake of declaring where an occurrence
+    /// went and not where it came from. ADR 0071's union exists for exactly this: the cell an
+    /// occurrence *left* is the one a move away from an overloaded day is supposed to improve.
+    MissingOldDay,
+}
+
+/// The first step at which a cell changed and the chosen footprint did not declare it.
+///
+/// `None` means footprint completeness held for every step. This is property B's own body with
+/// the footprint source lifted out, so a control cannot pass by testing something weaker than
+/// the real assertion.
+fn footprint_gap(under: FootprintUnder) -> Option<String> {
+    for name in [
+        "tiny",
+        "workload-and-targets",
+        "two-campuses-different-bells",
+        "four-a-cycle-one-day",
+        "subject-windows",
+    ] {
+        let found = fixture(name, 2026).unwrap_or_else(|| panic!("{name} is in the catalogue"));
+        let problem = found.problem();
+        let rules = all_rules(problem);
+        let mut rng = Rng::new(404);
+        let mut assignment = crowded(problem, 7);
+
+        for step in 0..60 {
+            let activities: Vec<ActivityIx> = problem.activity_indices().collect();
+            let Some(activity) = rng.pick(&activities).copied() else {
+                continue;
+            };
+            let to = if rng.chance(1, 4) {
+                None
+            } else {
+                some_placement(problem, activity, &mut rng)
+            };
+
+            let before_occupancy = Occupancy::of(problem, &assignment);
+            let before = cell_census(problem, &before_occupancy, &rules);
+            let declared_before = declared_footprint(problem, &before_occupancy, &rules, activity);
+
+            let mut moved = assignment.clone();
+            moved.clear(activity);
+            if let Some(placement) = to {
+                moved.place(activity, placement);
+            }
+            let after_occupancy = Occupancy::of(problem, &moved);
+            let after = cell_census(problem, &after_occupancy, &rules);
+            let declared_after = declared_footprint(problem, &after_occupancy, &rules, activity);
+
+            let mut declared = match under {
+                FootprintUnder::Production | FootprintUnder::MissingGroupSubjectDay => {
+                    let mut both = declared_before;
+                    both.extend(declared_after);
+                    both
+                }
+                // The whole of the mutation: the day left is never declared.
+                FootprintUnder::MissingOldDay => declared_after,
+            };
+            if under == FootprintUnder::MissingGroupSubjectDay {
+                declared.retain(|cell| cell.kind != CellKind::GroupSubjectDay);
+            }
+            declared.sort_unstable();
+            declared.dedup();
+
+            for ((cell, keys_before, penalty_before), (again, keys_after, penalty_after)) in
+                before.iter().zip(after.iter())
+            {
+                assert_eq!(cell, again, "the cell walk must be deterministic");
+                if keys_before == keys_after && penalty_before == penalty_after {
+                    continue;
+                }
+                if !declared.contains(cell) {
+                    return Some(format!(
+                        "{name} step {step}: moving {activity:?} changed {cell:?} and no \
+                         footprint declared it"
+                    ));
+                }
+            }
+
+            assignment = moved;
+        }
+    }
+    None
+}
+
+#[test]
+fn the_production_footprints_leave_no_gap() {
+    // The positive control, stated through the same body the two negatives use, so "the
+    // property passes" and "the property can fail" are asserted against one implementation.
+    assert_eq!(
+        footprint_gap(FootprintUnder::Production),
+        None,
+        "footprint completeness holds for every rule over every fixture swept"
+    );
+}
+
+#[test]
+fn a_missing_group_subject_day_footprint_is_caught() {
+    // **Negative control 1.** Drop `max-per-day`'s cells from the declaration and the gate must
+    // notice. If this ever returns `None` the property has stopped covering the cell shape that
+    // Stage 5 added, and a counting rule could be registered having silently inherited
+    // `Dependency::Local`.
+    let gap = footprint_gap(FootprintUnder::MissingGroupSubjectDay);
+    assert!(
+        gap.is_some(),
+        "property B did not notice an entirely undeclared (group, subject, day) footprint, so \
+         it is not testing what it claims to test"
+    );
+}
+
+#[test]
+fn a_missing_old_day_footprint_is_caught_during_relocation() {
+    // **Negative control 2.** Declare only where the occurrence went. Every rule partitioned by
+    // day is then wrong about the cell it left, which is the defect ADR 0071's **union** exists
+    // to prevent — and the one a reference-versus-incremental comparison cannot see, because
+    // both scorers would be reading the same incomplete declaration.
+    let gap = footprint_gap(FootprintUnder::MissingOldDay);
+    assert!(
+        gap.is_some(),
+        "property B did not notice a footprint that omitted the day an occurrence left"
+    );
+}
+
+// --- Free-run counting, against an independent oracle ------------------------------------
+
+/// Maximal free runs, computed a second way and deliberately not the production way.
+///
+/// `Lane::free_runs` walks the universe once carrying a counter. This instead **collects** the
+/// free ordinals and then cuts the list wherever consecutiveness breaks. Two different shapes of
+/// algorithm agreeing is evidence; one algorithm agreeing with itself is not.
+fn maximal_free_runs_oracle(occupied: &[u16], universe: &[u16]) -> Vec<i64> {
+    let free: Vec<u16> = universe
+        .iter()
+        .copied()
+        .filter(|ordinal| !occupied.contains(ordinal))
+        .collect();
+    let mut runs = Vec::new();
+    let mut at = 0;
+    while at < free.len() {
+        let mut end = at;
+        while end + 1 < free.len() && free[end + 1] == free[end] + 1 {
+            end += 1;
+        }
+        runs.push(i64::try_from(end - at + 1).unwrap_or(0));
+        at = end + 1;
+    }
+    runs
+}
+
+/// The **wrong** counting A-13 explicitly rejects: every sliding window of the wanted length.
+///
+/// One unbroken stretch of eight free periods is *one* run. Counting windows makes it six, which
+/// satisfies a requirement for two free blocks six times over from a single free afternoon. This
+/// is the formula a reference-versus-incremental comparison could never reject, because both
+/// scorers would compute it identically.
+fn sliding_window_runs(occupied: &[u16], universe: &[u16], wanted: usize) -> Vec<i64> {
+    let free: Vec<bool> = universe
+        .iter()
+        .map(|ordinal| !occupied.contains(ordinal))
+        .collect();
+    let mut windows = Vec::new();
+    if wanted == 0 || free.len() < wanted {
+        return windows;
+    }
+    for start in 0..=free.len() - wanted {
+        if free[start..start + wanted].iter().all(|free| *free) {
+            windows.push(i64::try_from(wanted).unwrap_or(0));
+        }
+    }
+    windows
+}
+
+#[test]
+fn free_run_counting_agrees_with_an_independent_oracle_and_rejects_sliding_windows() {
+    // **Negative control 3**, and the one the brief singles out: the oracle has to distinguish
+    // **maximal runs** from **overlapping sliding windows**, because those two formulas agree on
+    // the number of *qualifying* runs in many arrangements and disagree exactly where A-13's
+    // meaning lives.
+    let universe: Vec<u16> = (1..=8).collect();
+
+    // A wholly free day: one maximal run of eight.
+    let empty: Vec<u16> = Vec::new();
+    let lane = Lane {
+        schedule: BellScheduleIx::new(0),
+        occupied: empty.clone(),
+    };
+    assert_eq!(
+        lane.free_runs(&universe),
+        vec![8],
+        "one unbroken stretch is one run"
+    );
+    assert_eq!(maximal_free_runs_oracle(&empty, &universe), vec![8]);
+    assert_eq!(
+        sliding_window_runs(&empty, &universe, 3).len(),
+        6,
+        "the wrong formula finds six overlapping windows of three in the same day"
+    );
+
+    // The qualifying counts the two formulas give, which is what `free-block` reads. One
+    // against six is the whole difference, and at `count = 2` the wrong one reports no
+    // shortfall where the right one reports a shortfall of one.
+    let qualifying_right = lane
+        .free_runs(&universe)
+        .into_iter()
+        .filter(|length| *length >= 3)
+        .count();
+    let qualifying_wrong = sliding_window_runs(&empty, &universe, 3).len();
+    assert_eq!(qualifying_right, 1);
+    assert_eq!(qualifying_wrong, 6);
+    assert_ne!(
+        qualifying_right, qualifying_wrong,
+        "if these ever agree the control has stopped controlling anything"
+    );
+
+    // And the agreement is not a one-case coincidence: over every subset of an eight-period day
+    // the production walk and the independently shaped oracle give the same answer, while the
+    // sliding-window count differs for at least one subset.
+    let mut ever_differed = false;
+    for mask in 0_u32..256 {
+        let occupied: Vec<u16> = (0..8)
+            .filter(|bit| mask & (1 << bit) != 0)
+            .map(|bit| u16::try_from(bit + 1).unwrap_or(0))
+            .collect();
+        let lane = Lane {
+            schedule: BellScheduleIx::new(0),
+            occupied: occupied.clone(),
+        };
+        assert_eq!(
+            lane.free_runs(&universe),
+            maximal_free_runs_oracle(&occupied, &universe),
+            "mask {mask:08b}: the production walk and the oracle must agree"
+        );
+        let right = lane
+            .free_runs(&universe)
+            .into_iter()
+            .filter(|length| *length >= 3)
+            .count();
+        if right != sliding_window_runs(&occupied, &universe, 3).len() {
+            ever_differed = true;
+        }
+    }
+    assert!(
+        ever_differed,
+        "the sliding-window formula agreed everywhere, so it is not a counterexample at all"
+    );
+
+    // A hole ends a run in both, which is the property that makes the measure a *run* and not a
+    // count of free periods. Universe 1..8 with 4 occupied: runs of three and four.
+    let split = vec![4_u16];
+    let lane = Lane {
+        schedule: BellScheduleIx::new(0),
+        occupied: split.clone(),
+    };
+    assert_eq!(lane.free_runs(&universe), vec![3, 4]);
+    assert_eq!(maximal_free_runs_oracle(&split, &universe), vec![3, 4]);
+
+    // A gap in the **materialised grid** also ends a run, which the oracle reproduces from the
+    // universe alone: a slot the grid does not hold is not free time anybody can be given.
+    let holey: Vec<u16> = vec![1, 2, 3, 6, 7, 8];
+    let lane = Lane {
+        schedule: BellScheduleIx::new(0),
+        occupied: Vec::new(),
+    };
+    assert_eq!(lane.free_runs(&holey), vec![3, 3]);
+    assert_eq!(maximal_free_runs_oracle(&[], &holey), vec![3, 3]);
 }

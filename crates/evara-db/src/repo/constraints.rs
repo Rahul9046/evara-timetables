@@ -58,7 +58,9 @@
 //! [`Registry::compile`]: https://docs.rs/evara-constraints
 
 use evara_core::scheduling::{
-    CompiledConstraint, ConstraintLevel, ConstraintType, EntityKind, ScopeRef, StoredConstraint,
+    CompiledConstraint, ConstraintLevel, ConstraintType, EntityKind, ScopeRef,
+    StaleSubjectSelection, StoredConstraint, SubjectReference, SubjectReferenceState,
+    SubjectSelection,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use uuid::Uuid;
@@ -495,6 +497,162 @@ impl Constraints<'_> {
             }
             Ok(stored)
         })
+    }
+
+    /// What the authoritative `subject` table says about each identifier given.
+    ///
+    /// **The boundary the stale-reference audit needs.** `Problem::subjects` is interned from
+    /// the lesson chain, so it holds the subjects this solve *schedules* and cannot distinguish
+    /// a deleted subject from one the school teaches but has timetabled nothing of. This reads
+    /// the table itself and so can.
+    ///
+    /// Three answers, kept apart because they have three different remedies —
+    /// [`SubjectReferenceState`]'s own documentation is where that is argued. An identifier
+    /// this school holds is [`Held`](SubjectReferenceState::Held) **whether or not any section
+    /// of it is scheduled**; one held by another school of the project is
+    /// [`OtherSchool`](SubjectReferenceState::OtherSchool), which is reachable because a
+    /// project holds several schools and a parameter carries a bare `Uuid` no foreign key
+    /// covers; and one no `subject` row anywhere holds is
+    /// [`Unknown`](SubjectReferenceState::Unknown).
+    ///
+    /// Reads only. **Nothing here rewrites or removes a stored identifier** — see
+    /// [`evara_core::scheduling::subjects`]'s header for why a silent repair would destroy the
+    /// only record of what the school asked for.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any database failure, and [`DbError::CorruptIdentifier`] for a stored
+    /// `subject.id` that will not parse.
+    pub fn classify_subjects(
+        &self,
+        school_id: Uuid,
+        ids: &[Uuid],
+    ) -> Result<Vec<SubjectReference>> {
+        self.db.read(|conn| {
+            let mut found = Vec::with_capacity(ids.len());
+            for id in ids {
+                // One statement per identifier rather than one `IN (...)` over the lot: a
+                // selection is a handful of subjects, the query is on the primary key, and a
+                // dynamically built `IN` list is the shape that invites a formatted predicate.
+                let mut stmt = conn.prepare("SELECT school_id, name FROM subject WHERE id = ?")?;
+                let row: Option<(String, String)> = stmt
+                    .query_row([text(*id)], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .optional()?;
+                let reference = match row {
+                    None => SubjectReference {
+                        id: *id,
+                        state: SubjectReferenceState::Unknown,
+                        name: None,
+                    },
+                    Some((owner, name)) => {
+                        let owner = crate::repo::row::parse_id_text("subject.school_id", &owner)?;
+                        SubjectReference {
+                            id: *id,
+                            state: if owner == school_id {
+                                SubjectReferenceState::Held
+                            } else {
+                                SubjectReferenceState::OtherSchool
+                            },
+                            name: Some(name),
+                        }
+                    }
+                };
+                found.push(reference);
+            }
+            Ok(found)
+        })
+    }
+
+    /// Every active rule whose stored subject selection does not wholly resolve.
+    ///
+    /// `rules` is what `Registry::compile` produced, so
+    /// *active* and *compiled* are the same set by construction: a row with `enabled = 0` is
+    /// omitted from the compiled set entirely, which is what keeps a switched-off configuration
+    /// out of this audit and editable. A caller that audited the **stored** rows instead would
+    /// refuse a solve over a rule nobody had switched on.
+    ///
+    /// Reads only, and reports only. The refusal is the caller's to raise, because the two
+    /// callers have different error types and the same sentence —
+    /// [`StaleSubjectSelection::sentence`] is where that sentence is composed.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any database failure.
+    pub fn stale_subject_selections(
+        &self,
+        school_id: Uuid,
+        rules: &[CompiledConstraint],
+    ) -> Result<Vec<StaleSubjectSelection>> {
+        let selections = SubjectSelection::of(rules);
+        if selections.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // One lookup per distinct identifier across every selection, so two rules naming the
+        // same subject cost one query rather than two.
+        let mut wanted: Vec<Uuid> = selections
+            .iter()
+            .flat_map(|selection| selection.subjects.iter().copied())
+            .collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let classified = self.classify_subjects(school_id, &wanted)?;
+
+        Ok(evara_core::scheduling::stale_selections(
+            &selections,
+            |id| {
+                classified
+                    .iter()
+                    .find(|found| found.id == id)
+                    .cloned()
+                    // Unreachable: every identifier in a selection is in `wanted`. Reported as
+                    // unknown rather than panicking, because a panic in a read path over a
+                    // school's own file is never the right answer.
+                    .unwrap_or(SubjectReference {
+                        id,
+                        state: SubjectReferenceState::Unknown,
+                        name: None,
+                    })
+            },
+        ))
+    }
+
+    /// Refuses when an active rule's stored subject selection does not wholly resolve.
+    ///
+    /// **The generation gate.** Called before any candidate is evaluated, for the reason
+    /// `check_arithmetic` is: a solve that proceeds past a rule it cannot enforce produces a
+    /// plausible timetable checked by the wrong engine, and the stronger the configured level
+    /// the more convincing the wrong answer looks.
+    ///
+    /// A **partial** selection is refused as well as a wholly broken one. A school that asked
+    /// for a window over five subjects and gets one over three has had its rule narrowed
+    /// without being told, and *"narrowed silently"* is the defect — not *"silenced
+    /// entirely"*, which is merely its worst case. The alternative, warning and proceeding,
+    /// was rejected: the warning would appear beside a finished timetable that had already
+    /// been built against the narrower rule.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Invalid`] naming every unresolved identifier and its own remedy.
+    pub fn require_resolvable_subject_references(
+        &self,
+        school_id: Uuid,
+        rules: &[CompiledConstraint],
+    ) -> Result<()> {
+        let stale = self.stale_subject_selections(school_id, rules)?;
+        if stale.is_empty() {
+            return Ok(());
+        }
+        // **Every** stale selection, not just the first. Each configured rule is a separate
+        // thing somebody has to fix, and naming one at a time would make correcting three of
+        // them three solve-and-refuse cycles -- with the next refusal looking, each time, like
+        // the fix had not worked.
+        let message = stale
+            .iter()
+            .map(StaleSubjectSelection::sentence)
+            .collect::<Vec<String>>()
+            .join(" ");
+        Err(DbError::Invalid { message })
     }
 
     /// Retunes a configured rule.

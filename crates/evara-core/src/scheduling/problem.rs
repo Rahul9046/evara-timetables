@@ -38,7 +38,7 @@ use super::clock::{DurationPeriods, TimeInterval};
 use super::context::{BellScheduleResolution, SchedulingContext};
 use super::index::{
     ActivityIx, BellScheduleIx, CampusIx, CycleDayIx, GroupIx, PeriodIx, RoomIx, RoomTypeIx,
-    SectionIx, TeacherIx, TimeslotIx,
+    SectionIx, SubjectIx, TeacherIx, TimeslotIx,
 };
 use super::placement::Placement;
 use super::population::{
@@ -110,6 +110,41 @@ pub struct TimeslotFact {
     /// they fall on the same cycle day and these intervals overlap — never when they share
     /// an `id`. ADR 0032 rule 2.
     pub interval: TimeInterval,
+}
+
+/// A subject of the school being solved.
+///
+/// # Why a scheduling fact and not a display label
+///
+/// `subject -> course -> class_section -> activity` is the chain every school-owned read
+/// walks, so a subject has always been *in* a loaded problem's provenance and never in the
+/// problem itself: a solve needed the section, not what it was a section *of*. M14 Stage 5
+/// changes that, because two of its rules ask the question directly — `subject-time-window`
+/// applies to the subjects a school names, and `max-per-day` partitions its cells by subject
+/// so that two sections of Mathematics taught to one group count **together**.
+///
+/// [ADR 0037](../../../../docs/adr/0037-stored-row-diagnostics-belong-to-the-loader.md) §2
+/// refused to widen `Problem` for a field only a *diagnostic* reads. This is the other side
+/// of that rule rather than an exception to it: an evaluator reads it, so it is an input.
+/// The subject *label* a report prints stays in
+/// [`display`](super::display), where ADR 0044 put it.
+///
+/// # No migration, and no second copy of a subject
+///
+/// The loader interns the `subject` rows the lesson chain already joins — the same query, one
+/// more column. Nothing is stored, nothing is derived twice, and a project written by an
+/// older build loads identically, because the facts come from rows that were always there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubjectFact {
+    /// Stable identity, as stored.
+    ///
+    /// This is what a `subject-time-window` instance names in its parameters, which is why it
+    /// is the stored `Uuid` and not only an index: a configuration row outlives a compiled
+    /// problem.
+    pub id: Uuid,
+    /// What the subject is called — "Mathematics", "Physical Education".
+    pub name: String,
 }
 
 /// A kind of room, as a requirement and as a room's classification.
@@ -378,6 +413,15 @@ pub struct SectionFact {
     pub id: Uuid,
     /// What the section is called, for a diagnostic that has to name it.
     pub name: String,
+    /// The subject its course belongs to.
+    ///
+    /// **Not optional**, because the schema makes it unconditional: a `class_section` hangs
+    /// off a `course`, which hangs off a `subject`, and there is no row in that chain without
+    /// one. Modelling it as an `Option` would invent a state the database cannot hold and
+    /// leave every reader with a branch to get wrong.
+    ///
+    /// Read by `subject-time-window` and by `max-per-day`'s cell key — see [`SubjectFact`].
+    pub subject: SubjectIx,
     /// The campus it is taught at, when the school has said.
     ///
     /// `None` means **not campus-constrained**, which is the ordinary state at a one-campus
@@ -501,6 +545,12 @@ pub struct Problem {
     /// manual editing can name a non-teaching slot and the editor must refuse for the same
     /// reason the generator never offered it (ADR 0033 §4).
     pub timeslots: Vec<TimeslotFact>,
+    /// Every subject of this school whose courses are in scope.
+    ///
+    /// Interned from the chain the section query already joins, in the same listing order
+    /// sections are interned in, so a subject's index is its first appearance. See
+    /// [`SubjectFact`] for why a scheduling input rather than a display label.
+    pub subjects: Vec<SubjectFact>,
     /// The kinds of room this school classifies by.
     pub room_types: Vec<RoomTypeFact>,
     /// Every room reachable from this school's campuses.
@@ -744,6 +794,9 @@ impl Problem {
             {
                 errors.push(dangling("section", at, "requiredRoomType", usize::MAX));
             }
+            if section.subject.get() >= self.subjects.len() {
+                errors.push(dangling("section", at, "subject", section.subject.get()));
+            }
         }
         for (at, activity) in self.activities.iter().enumerate() {
             if activity.section.get() >= self.sections.len() {
@@ -797,6 +850,7 @@ impl Problem {
             "roomType",
             self.room_types.iter().map(|t| t.id),
         ));
+        errors.extend(duplicate_ids("subject", self.subjects.iter().map(|s| s.id)));
         errors
     }
 
@@ -977,6 +1031,7 @@ mod tests {
                 periods: Vec::new(),
             },
             timeslots: Vec::new(),
+            subjects: Vec::new(),
             room_types: Vec::new(),
             rooms: Vec::new(),
             teachers: Vec::new(),
