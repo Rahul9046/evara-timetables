@@ -95,7 +95,7 @@ the other:
 
 | | What it counts | Rules |
 | --- | --- | --- |
-| **load** | each occurrence's periods, summed per entity, **not deduplicated** | `teacher-max-per-day`, `teacher-max-per-cycle` |
+| **load** or **demand** | each occurrence's periods, summed per entity, **not deduplicated** | `teacher-max-per-day`, `teacher-max-per-cycle`, `max-per-day` |
 | **shape** | the **set** of periods the entity occupies, deduplicated | `teacher-max-consecutive`, both gap rules, `free-block` |
 
 A teacher double-booked in period 3 bears two periods of load and occupies one period of their
@@ -117,9 +117,31 @@ not add an hour to it, do not lengthen a run, and do not fill a second gap — t
 what report the overlap, and a comfort rule that absorbed it would be double-charging one stored
 state and reporting neither clearly.
 
-`max-per-day` sits with the ceilings rather than with the shapes, for the same reason read the
-other way: A-06 asks how often a class **meets** a subject, and two lessons in one slot are two
-meetings somebody has to resolve.
+`max-per-day` sits with the **load** measures, and it counts **occupied teaching periods**.
+
+> **Corrected before merge.** This section first put `max-per-day` with the ceilings while having
+> it count *occurrences*, on the reading that A-06 asks *"how often a class **meets** a subject"*.
+> That was wrong about A-06, which specifies a maximum number of **periods** of a subject per day —
+> and under the occurrence reading a group could be given two double periods, four periods, of one
+> subject against a ceiling of two and the rule stayed silent. It now sums each occurrence's
+> resolved span, exactly as the two ceilings do.
+>
+> It does **not** thereby become a duplicate of `teacher-max-per-day`. The unit is shared; the
+> quantity is not. That rule aggregates over a *(teacher, day)* and measures the load **one
+> person** bears across **every** subject they teach; this aggregates over a
+> *(group, subject, day)* and measures how much of **one class's** day **one subject** takes. A
+> timetable can breach either while satisfying the other, in both directions.
+
+Overlapping placements are therefore **summed and not deduplicated**, and the original reading's
+instinct was right about that much: two lessons of one subject in the same period are two periods
+of that subject demanded of the group. Deduplicating would let overlap **hide** excess subject
+demand — four single periods stacked two-and-two into two slots would read as two against a limit
+of two and produce no finding — and a ceiling a clash can silence is not a ceiling. The clash rules
+report the overlap; this rule reports the demand.
+
+`spread-across-days` stays a count of **occurrences**, and is not realigned: A-05 is about repeated
+*meetings* falling on one day, and a long lesson is one meeting. The two rules ask different
+questions of the same day, so the units follow the question rather than each other.
 
 ### What it costs
 

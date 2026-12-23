@@ -707,12 +707,21 @@ configuration, and no per-slot weight is added.
   over one occupancy and must stay apart: a **ceiling** sums each occurrence's periods and does
   **not** deduplicate, because a double-booked teacher really is being asked to be in two places;
   a **day shape** is a *set*, because a day has one shape and a clash does not lengthen a run or
-  fill a gap. `max-per-day` counts **lessons** and the ceilings count **periods**, deliberately.
+  fill a gap. `max-per-day` counts **occupied periods** too, over a *(group, subject, day)*
+  cell — the same unit as the ceilings and a different quantity, because that one aggregates one
+  person across every subject and this one one class across one subject; its overlapping
+  placements are **summed**, so a clash cannot hide excess subject demand. `spread-across-days`
+  stays a count of **occurrences**, because A-05 is about repeated meetings and a long lesson is
+  one meeting.
   *Consecutive* is ordinal adjacency **within one bell schedule's lane** — a break, a free period
   and a lesson at another campus each end a run, lanes are never joined, and there is no
-  wall-clock adjacency rule because ADR 0033 forbids inferring one; the cross-campus
-  under-report is recorded rather than hidden. A **gap** is `span − occupied` between the first
-  and last occupied period and never the periods before or after; `maxGapsPerDay` is an
+  wall-clock adjacency rule because ADR 0033 forbids inferring one. **A lane measure is never a
+  claim about an entity's globally continuous free or idle time**, and the error is *not* uniformly
+  permissive: the two gap rules **over-report**, charging an idle period the entity spends teaching
+  in the other lane, so a teacher with five back-to-back lessons across two campuses is charged
+  three gaps where one with three in a single lane is charged none. A **gap** is `span − occupied`
+  between the first and last occupied period and never the periods before or after;
+  `maxGapsPerDay` is an
   *allowance* and empty means nought, so `null` and `0` are the same penalty and different
   statements. A **free run** is **maximal** — one free stretch of eight is one run, never several
   overlapping ones — never crosses a day boundary, and a scheduled break counts towards it
