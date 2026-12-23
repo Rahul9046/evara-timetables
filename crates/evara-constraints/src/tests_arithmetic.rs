@@ -29,7 +29,7 @@
 use evara_core::scheduling::fixtures::fixture;
 use evara_core::scheduling::{
     Assignment, CompiledConstraint, ConstraintError, ConstraintLevel, ConstraintType, Problem,
-    Score, TimeslotIx,
+    RoomIx, Score, TimeslotIx,
 };
 
 use crate::{IncrementalScorer, Registry, check_arithmetic, evaluate, evaluator_for};
@@ -435,7 +435,7 @@ fn max_contribution_is_never_below_what_the_rule_actually_produces() {
         for problem in &found.problems {
             for seed in [3_u64, 29] {
                 let assignment = spread(problem, seed);
-                for constraint in all_thirteen() {
+                for constraint in all_twenty_two() {
                     let declared = evaluator_for(constraint.constraint_type)
                         .max_contribution(problem, &constraint)
                         .unwrap_or(i64::MAX);
@@ -561,8 +561,8 @@ fn spread(problem: &Problem, seed: u64) -> Assignment {
     assignment
 }
 
-/// All thirteen at their shipped level and weight, optional ones included.
-fn all_thirteen() -> Vec<CompiledConstraint> {
+/// All twenty-two at their shipped level and weight, optional ones included.
+fn all_twenty_two() -> Vec<CompiledConstraint> {
     ConstraintType::all()
         .iter()
         .copied()
@@ -755,8 +755,9 @@ fn a_teachers_counted_load_can_exceed_the_slots_the_cycle_holds() {
 /// `CompiledConstraint::mandatory` leaves `max_periods` unset, and a catalogue teacher
 /// carries no stored ceiling — so the twelve-rule sweep exercised the ceilings against no
 /// limit at all and proved nothing about them.
-fn all_thirteen_configured() -> Vec<CompiledConstraint> {
-    all_thirteen()
+fn all_twenty_two_configured(problem: &Problem) -> Vec<CompiledConstraint> {
+    let subjects: Vec<uuid::Uuid> = problem.subjects.iter().map(|fact| fact.id).collect();
+    all_twenty_two()
         .into_iter()
         .map(|constraint| {
             match constraint.constraint_type {
@@ -781,6 +782,44 @@ fn all_thirteen_configured() -> Vec<CompiledConstraint> {
                     },
                     ..constraint
                 },
+                // **Stage 5's window needs the problem's own subjects.** `mandatory()` leaves
+                // the list empty, which narrows the rule to nothing -- so the sweep would have
+                // compared a declared ceiling against a rule that could not fire, which is the
+                // vacuous pass this file has now found three times. AVOID period 1 over every
+                // subject is a configuration a crowded arrangement breaches constantly.
+                ConstraintType::SubjectTimeWindow => CompiledConstraint {
+                    options: evara_core::scheduling::ConstraintOptions {
+                        window_subjects: subjects.clone(),
+                        window_periods: vec![1],
+                        window_sense: evara_core::scheduling::WindowSense::Avoid,
+                        ..constraint.options
+                    },
+                    ..constraint
+                },
+                // Zero is the only limit a one-day two-period school is guaranteed to breach.
+                ConstraintType::MaxPerDay => CompiledConstraint {
+                    options: evara_core::scheduling::ConstraintOptions {
+                        max_per_day: 0,
+                        ..constraint.options
+                    },
+                    ..constraint
+                },
+                ConstraintType::TeacherMaxConsecutive => CompiledConstraint {
+                    options: evara_core::scheduling::ConstraintOptions {
+                        max_consecutive: 0,
+                        ..constraint.options
+                    },
+                    ..constraint
+                },
+                // Two free runs of one period, which an occupied day cannot supply.
+                ConstraintType::FreeBlock => CompiledConstraint {
+                    options: evara_core::scheduling::ConstraintOptions {
+                        block_periods: 1,
+                        block_count: 2,
+                        ..constraint.options
+                    },
+                    ..constraint
+                },
                 _ => constraint,
             }
         })
@@ -801,7 +840,7 @@ fn every_declared_bound_holds_over_co_teaching_and_stacked_arrangements() {
         for occurrences in [2_usize, 5, 40] {
             let (problem, slot) = co_taught_school(teachers, occurrences);
             for assignment in [stacked(&problem, slot), spread(&problem, 3)] {
-                for constraint in all_thirteen_configured() {
+                for constraint in all_twenty_two_configured(&problem) {
                     let declared = evaluator_for(constraint.constraint_type)
                         .max_contribution(&problem, &constraint)
                         .unwrap_or(i64::MAX);
@@ -826,6 +865,18 @@ fn every_declared_bound_holds_over_co_teaching_and_stacked_arrangements() {
         "teacher-clash",
         "teacher-max-per-day",
         "teacher-max-per-cycle",
+        // Stage 5's seven that this school's shape can reach. `subject-time-window` fires on
+        // any lesson in period 1, `spread-across-days` on any two occurrences sharing the one
+        // day, `max-per-day` and `teacher-max-consecutive` at their zero limits,
+        // `teacher-room-stability` once two rooms are used, `teacher-free-day` because a
+        // one-day cycle with a lesson in it has no free day, and `free-block` because two free
+        // runs cannot be found in a two-period day that holds a lesson.
+        "subject-time-window",
+        "spread-across-days",
+        "max-per-day",
+        "teacher-max-consecutive",
+        "teacher-free-day",
+        "free-block",
     ] {
         assert!(
             fired.contains(key),
@@ -1089,5 +1140,391 @@ fn a_disabled_preference_rule_contributes_nothing_to_the_bound() {
         with_it.worst(),
         without.worst(),
         "a rule that is off contributes to no level of the bound"
+    );
+}
+
+// =======================================================================================
+// 3d (Stage 5's nine). Declared bounds against penalties the comfort rules really emit
+//
+// The sweep above uses a **two-period, one-day** school, which cannot express a gap, a long
+// run or a second room — so three of Stage 5's nine could not fire in it and their bounds
+// would have been compared against nothing. That is the vacuous pass this file has found four
+// times now, and the answer is the same one each time: build the shape first, make the rule
+// fire, then compare.
+//
+// The school below is deliberately hostile to every one of the nine at once: a long day with a
+// break in it, three interchangeable rooms, a co-taught section, two audience groups, two
+// sections of one subject, and more occurrences than the cycle can comfortably hold.
+// =======================================================================================
+
+/// A school built to make all nine of Stage 5's rules fire at once.
+///
+/// `occurrences` singles of a co-taught, two-group section of one subject, over a two-day cycle
+/// whose day is `P1 P2 P3 P4 [Break] P5 P6` — six teaching periods in two runs, which is what
+/// lets a run, a gap and a free block each have a non-trivial answer.
+fn comfort_school(teachers: usize, occurrences: usize) -> (Problem, Vec<TimeslotIx>, Vec<RoomIx>) {
+    use evara_core::scheduling::fixtures::builder::{
+        GroupSpec, PeriodSpec, RoomFactSpec, SchoolBuilder, SectionSpec, TeacherFactSpec,
+    };
+    use evara_core::scheduling::{CycleDayIx, CycleKind, GroupKind, Overlap, PeriodKind};
+
+    let mut school = SchoolBuilder::new(131, "Northgate", "Two-day cycle", CycleKind::Custom);
+    let campus = school.add_campus("Main");
+    school.add_cycle_days(&["Day 1", "Day 2"], 2);
+    let schedule = school.add_bell_schedule(
+        "Standard Day",
+        Some(campus),
+        &[
+            PeriodSpec::teaching("P1", "08:30", "09:15"),
+            PeriodSpec::teaching("P2", "09:20", "10:05"),
+            PeriodSpec::teaching("P3", "10:10", "10:55"),
+            PeriodSpec::teaching("P4", "11:00", "11:45"),
+            PeriodSpec::non_teaching("Lunch", "11:45", "12:30", PeriodKind::Break),
+            PeriodSpec::teaching("P5", "12:30", "13:15"),
+            PeriodSpec::teaching("P6", "13:20", "14:05"),
+        ],
+    );
+    school.materialise(schedule);
+
+    let general = school.add_room_type("General Teaching");
+    let rooms: Vec<RoomIx> = (0..3)
+        .map(|n| {
+            school.add_room(
+                RoomFactSpec::new(&format!("Room {}", n + 1), 40)
+                    .on_campus(campus)
+                    .of_type(general),
+            )
+        })
+        .collect();
+
+    let staff: Vec<_> = (0..teachers)
+        .map(|n| school.add_teacher(TeacherFactSpec::new(&format!("T{n}"))))
+        .collect();
+    let first_group = school.add_group(GroupSpec::new("9A", GroupKind::Class).sized(30));
+    let second_group = school.add_group(GroupSpec::new("9B", GroupKind::Class).sized(28));
+    school.declare_overlap(first_group, second_group, Overlap::Disjoint);
+
+    let subject = school.add_subject("Mathematics");
+    let mut spec = SectionSpec::new("Maths Core")
+        .at(campus)
+        .of_subject(subject)
+        .taught_to(first_group)
+        .taught_to(second_group)
+        .declares_periods(i64::try_from(occurrences).unwrap_or(0));
+    for teacher in &staff {
+        spec = spec.taught_by(*teacher);
+    }
+    let section = school.add_section(spec);
+    school.add_activities(section, &vec![1_u16; occurrences]);
+
+    // A second section of the **same subject**, so `max-per-day`'s cell holds two sections'
+    // occurrences and its bound is compared against the multiplicity it really has.
+    let mut other = SectionSpec::new("Maths Set")
+        .at(campus)
+        .of_subject(subject)
+        .taught_to(first_group)
+        .declares_periods(2);
+    if let Some(teacher) = staff.first() {
+        other = other.taught_by(*teacher);
+    }
+    let set = school.add_section(other);
+    school.add_activities(set, &[1, 1]);
+
+    let problem = school.finish();
+    let bell = problem.timeslots[0].bell_schedule;
+    let day = problem.slots_of(bell, CycleDayIx::new(0));
+    (problem, day, rooms)
+}
+
+/// Every occurrence scattered across one day's periods and rooms, deterministically.
+///
+/// Not a legal arrangement, and not meant to be: the bounds must hold over **every accepted
+/// arrangement**, which includes the broken ones a repair and a mid-drag editing session visit.
+fn scattered(problem: &Problem, day: &[TimeslotIx], rooms: &[RoomIx]) -> Assignment {
+    let mut assignment = Assignment::empty(problem.activities.len());
+    for (n, activity) in problem.activity_indices().enumerate() {
+        // Every other period, so the day is full of holes — which is what a gap rule and a free
+        // block rule each have the most to say about.
+        let slot = day[(n * 2) % day.len()];
+        let room = rooms.get(n % rooms.len()).copied();
+        assignment.place(
+            activity,
+            evara_core::scheduling::Placement {
+                timeslot: slot,
+                room,
+            },
+        );
+    }
+    assignment
+}
+
+/// Stage 5's nine, configured so each one is breached by the arrangements below.
+fn stage_five_configured(problem: &Problem) -> Vec<CompiledConstraint> {
+    use evara_core::scheduling::{BlockScope, ConstraintOptions, WindowSense};
+    let subjects: Vec<uuid::Uuid> = problem.subjects.iter().map(|fact| fact.id).collect();
+    vec![
+        (
+            ConstraintType::SubjectTimeWindow,
+            ConstraintOptions {
+                window_subjects: subjects,
+                window_periods: vec![1, 3, 5],
+                window_sense: WindowSense::Avoid,
+                ..ConstraintOptions::default()
+            },
+        ),
+        (
+            ConstraintType::SpreadAcrossDays,
+            ConstraintOptions::default(),
+        ),
+        (
+            ConstraintType::MaxPerDay,
+            ConstraintOptions {
+                max_per_day: 1,
+                ..ConstraintOptions::default()
+            },
+        ),
+        (
+            ConstraintType::TeacherMaxConsecutive,
+            ConstraintOptions {
+                max_consecutive: 1,
+                ..ConstraintOptions::default()
+            },
+        ),
+        (ConstraintType::TeacherMinGaps, ConstraintOptions::default()),
+        (ConstraintType::GroupMinGaps, ConstraintOptions::default()),
+        (
+            ConstraintType::TeacherRoomStability,
+            ConstraintOptions::default(),
+        ),
+        (
+            ConstraintType::TeacherFreeDay,
+            ConstraintOptions {
+                free_days: 2,
+                ..ConstraintOptions::default()
+            },
+        ),
+        (
+            ConstraintType::FreeBlock,
+            ConstraintOptions {
+                block_periods: 3,
+                block_count: 2,
+                block_scope: BlockScope::Day,
+                ..ConstraintOptions::default()
+            },
+        ),
+    ]
+    .into_iter()
+    .map(|(kind, options)| CompiledConstraint {
+        options,
+        ..CompiledConstraint::mandatory(kind)
+    })
+    .collect()
+}
+
+#[test]
+fn every_stage_five_bound_holds_over_the_shapes_the_rules_are_about() {
+    // The direction check for the nine, over arrangements built to break each of them — and
+    // **named rule by rule**, so a refactor that stopped exercising one fails here rather than
+    // passing quietly.
+    let mut fired: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
+
+    for teachers in [1_usize, 2, 3] {
+        for occurrences in [2_usize, 6, 12] {
+            let (problem, day, rooms) = comfort_school(teachers, occurrences);
+            let arrangements = [
+                scattered(&problem, &day, &rooms),
+                stacked(&problem, day[0]),
+                spread(&problem, 17),
+            ];
+            for assignment in arrangements {
+                for constraint in stage_five_configured(&problem) {
+                    let declared = evaluator_for(constraint.constraint_type)
+                        .max_contribution(&problem, &constraint)
+                        .unwrap_or(i64::MAX);
+                    let actual = charged(&problem, &assignment, &constraint);
+                    assert!(
+                        actual <= declared,
+                        "{} with {teachers} teacher(s) and {occurrences} occurrence(s): charged \
+                         {actual} against a declared ceiling of {declared}",
+                        constraint.constraint_type.key()
+                    );
+                    if actual > 0 {
+                        fired.insert(constraint.constraint_type.key());
+                    }
+                }
+            }
+        }
+    }
+
+    for key in [
+        "subject-time-window",
+        "spread-across-days",
+        "max-per-day",
+        "teacher-max-consecutive",
+        "teacher-min-gaps",
+        "group-min-gaps",
+        "teacher-room-stability",
+        "teacher-free-day",
+        "free-block",
+    ] {
+        assert!(
+            fired.contains(key),
+            "{key} produced no penalty anywhere in this sweep, so its declared bound was \
+             compared against nothing"
+        );
+    }
+    assert_eq!(fired.len(), 9, "all nine fired: {fired:?}");
+}
+
+#[test]
+fn a_stage_five_rule_at_the_maximum_weight_is_accepted_small_and_refused_large() {
+    // R13 over the new rules, **both** directions, because either alone is useless: a bound that
+    // accepted everything would prove nothing and one that refused everything would make the
+    // rules unusable.
+    //
+    // Per rule rather than over the set, so a rule whose own bound silently returned a small
+    // number — the under-estimate that would let a problem past and then saturate — fails here
+    // rather than being hidden inside the others' totals.
+    let (small, _, _) = comfort_school(3, 12);
+    for constraint in stage_five_configured(&small) {
+        let at_the_top = CompiledConstraint {
+            weight: CompiledConstraint::MAX_WEIGHT,
+            ..constraint.clone()
+        };
+        check_arithmetic(&small, std::slice::from_ref(&at_the_top)).unwrap_or_else(|error| {
+            panic!(
+                "{} at the maximum weight must still fit a twelve-occurrence school: {error}",
+                constraint.constraint_type.key()
+            )
+        });
+    }
+
+    // And a problem whose aggregate genuinely cannot be represented. The occurrence-scaled rules
+    // are the ones a large activity count reaches; the cell-scaled ones are bounded by the
+    // entities and the cycle, so a bigger timetable does not move them — which is itself the
+    // point, and is why the refusal is asserted only where the arithmetic can reach it.
+    let huge = synthetic_with_occurrences(40_000_000);
+    let mut refused = 0_usize;
+    for constraint in stage_five_configured(&huge) {
+        let at_the_top = CompiledConstraint {
+            weight: CompiledConstraint::MAX_WEIGHT,
+            ..constraint.clone()
+        };
+        if let Err(error) = check_arithmetic(&huge, std::slice::from_ref(&at_the_top)) {
+            refused += 1;
+            let message = error.to_string();
+            assert!(
+                message.contains(constraint.constraint_type.key()),
+                "the refusal must name the rule worth lowering first: {message}"
+            );
+        }
+    }
+    assert!(
+        refused > 0,
+        "no Stage 5 rule refused a forty-million-occurrence problem at the maximum weight, so \
+         nothing here demonstrates that the gate can reach them at all"
+    );
+}
+
+#[test]
+fn a_pair_bound_handles_nought_and_one_occurrence_without_underflow() {
+    // §20's explicit requirement for `spread-across-days`: `k(k-1)/2` at `k = 0` and `k = 1`.
+    // `pairs` is the one implementation and already guards it; this asserts the **rule's own**
+    // bound over a problem with one occurrence and over one with none, because the rule sums
+    // `pairs` per section rather than calling it once.
+    let (problem, _, _) = comfort_school(1, 1);
+    let rules = stage_five_configured(&problem);
+    let pair_rule = rules
+        .iter()
+        .find(|c| c.constraint_type == ConstraintType::SpreadAcrossDays)
+        .expect("configured above");
+
+    let bound =
+        evaluator_for(ConstraintType::SpreadAcrossDays).max_contribution(&problem, pair_rule);
+    assert_eq!(
+        bound,
+        Some(1),
+        "one occurrence of the first section is nought pairs; the second section's two are one"
+    );
+
+    let mut empty = problem.clone();
+    empty.activities.clear();
+    assert_eq!(
+        evaluator_for(ConstraintType::SpreadAcrossDays).max_contribution(&empty, pair_rule),
+        Some(0),
+        "no occurrences is nought pairs, **not** `None` — which the gate reads as overflow and \
+         would refuse an empty timetable over"
+    );
+}
+
+#[test]
+fn a_free_block_bound_scales_with_its_scope_and_not_with_the_arrangement() {
+    // The two scopes are different cell counts, so they are different bounds — and the figure
+    // is a product of the configuration and the problem's shape, never of a timetable.
+    use evara_core::scheduling::{BlockScope, ConstraintOptions};
+    let (problem, _, _) = comfort_school(2, 6);
+    let entities = problem.teachers.len() + problem.groups.len();
+    let days = problem.context.cycle_days.len();
+
+    let per_day = CompiledConstraint {
+        options: ConstraintOptions {
+            block_periods: 3,
+            block_count: 2,
+            block_scope: BlockScope::Day,
+            ..ConstraintOptions::default()
+        },
+        ..CompiledConstraint::mandatory(ConstraintType::FreeBlock)
+    };
+    let per_cycle = CompiledConstraint {
+        options: ConstraintOptions {
+            block_scope: BlockScope::Cycle,
+            ..per_day.options.clone()
+        },
+        ..per_day.clone()
+    };
+
+    let day_bound = evaluator_for(ConstraintType::FreeBlock).max_contribution(&problem, &per_day);
+    let cycle_bound =
+        evaluator_for(ConstraintType::FreeBlock).max_contribution(&problem, &per_cycle);
+    assert_eq!(
+        day_bound,
+        Some(i64::try_from(entities * days).unwrap_or(0) * 2),
+        "entities x days x count x weight"
+    );
+    assert_eq!(
+        cycle_bound,
+        Some(i64::try_from(entities).unwrap_or(0) * 2),
+        "one cell per entity at cycle scope, so smaller by a factor of the cycle length"
+    );
+    assert!(cycle_bound < day_bound);
+}
+
+#[test]
+fn a_gap_bound_is_the_grid_and_not_the_timetable() {
+    // The distinction the Stage 2 audit's lesson is applied to here: a ceiling is bounded by the
+    // **load** a teacher can be given, and a gap by the **grid** the day is drawn on. An entity
+    // with two lessons at opposite ends of a long day has many more gaps than it has periods, so
+    // `teacher_periods` is not a substitute and neither figure bounds the other.
+    use evara_core::scheduling::ConstraintOptions;
+    let (problem, _, _) = comfort_school(1, 2);
+    let gap_rule = CompiledConstraint {
+        options: ConstraintOptions::default(),
+        ..CompiledConstraint::mandatory(ConstraintType::TeacherMinGaps)
+    };
+    let expected = i64::try_from(problem.teachers.len() * problem.timeslots.len()).unwrap_or(0);
+    assert_eq!(
+        evaluator_for(ConstraintType::TeacherMinGaps).max_contribution(&problem, &gap_rule),
+        Some(expected),
+        "teachers x every materialised slot x weight"
+    );
+
+    let group_rule = CompiledConstraint {
+        options: ConstraintOptions::default(),
+        ..CompiledConstraint::mandatory(ConstraintType::GroupMinGaps)
+    };
+    assert_eq!(
+        evaluator_for(ConstraintType::GroupMinGaps).max_contribution(&problem, &group_rule),
+        Some(i64::try_from(problem.groups.len() * problem.timeslots.len()).unwrap_or(0)),
+        "and the same figure over groups"
     );
 }

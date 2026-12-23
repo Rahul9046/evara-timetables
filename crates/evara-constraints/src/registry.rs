@@ -55,9 +55,12 @@ use evara_core::scheduling::{
 use crate::ConstraintEvaluator;
 use crate::availability::EntityUnavailable;
 use crate::clash::{RoomClash, StudentClash, TeacherClash};
+use crate::comfort::{GroupMinGaps, TeacherMaxConsecutive, TeacherMinGaps, TeacherRoomStability};
 use crate::completeness::ActivityScheduled;
 use crate::course::PeriodsPerCycle;
+use crate::distribution::{MaxPerDay, SpreadAcrossDays, SubjectTimeWindow};
 use crate::facilities::RoomTypeRequired;
+use crate::freedom::{FreeBlock, TeacherFreeDay};
 use crate::params;
 use crate::pinning::ActivityFixed;
 use crate::preference::PreferredTime;
@@ -86,6 +89,15 @@ pub fn evaluator_for(constraint_type: ConstraintType) -> &'static dyn Constraint
         ConstraintType::TeacherMaxPerCycle => &TeacherMaxPerCycle,
         ConstraintType::PeriodsPerCycle => &PeriodsPerCycle,
         ConstraintType::PreferredTime => &PreferredTime,
+        ConstraintType::SubjectTimeWindow => &SubjectTimeWindow,
+        ConstraintType::SpreadAcrossDays => &SpreadAcrossDays,
+        ConstraintType::MaxPerDay => &MaxPerDay,
+        ConstraintType::TeacherMaxConsecutive => &TeacherMaxConsecutive,
+        ConstraintType::TeacherMinGaps => &TeacherMinGaps,
+        ConstraintType::GroupMinGaps => &GroupMinGaps,
+        ConstraintType::TeacherRoomStability => &TeacherRoomStability,
+        ConstraintType::TeacherFreeDay => &TeacherFreeDay,
+        ConstraintType::FreeBlock => &FreeBlock,
     }
 }
 
@@ -329,8 +341,8 @@ mod tests {
     }
 
     #[test]
-    fn all_thirteen_keys_are_registered_and_dispatch_to_their_own_evaluator() {
-        assert_eq!(Registry::types().len(), 13);
+    fn all_twenty_two_keys_are_registered_and_dispatch_to_their_own_evaluator() {
+        assert_eq!(Registry::types().len(), 22);
         for kind in Registry::types() {
             assert_eq!(
                 evaluator_for(*kind).constraint_type(),
@@ -597,10 +609,10 @@ mod tests {
     }
 
     #[test]
-    fn nine_of_the_thirteen_are_mandatory_and_all_four_optional_types_ship_off() {
+    fn nine_of_the_twenty_two_are_mandatory_and_all_thirteen_optional_types_ship_off() {
         // The distinction M14 Stage 2 forced, asserted as three separate figures because
         // conflating them is what produced both defects this module's header records.
-        assert_eq!(Registry::types().len(), 13, "the catalogue");
+        assert_eq!(Registry::types().len(), 22, "the catalogue");
         assert_eq!(Registry::mandatory().len(), 9, "no row can disable these");
         assert_eq!(
             Registry::defaults().len(),
@@ -616,9 +628,21 @@ mod tests {
             "teacher-max-per-day",
             "teacher-max-per-cycle",
             "periods-per-cycle",
-            // Stage 3's, and the count above is what makes adding a fifth optional type
+            // Stage 3's, and the count above is what makes adding a further optional type
             // without deciding whether it ships on a failure rather than an omission.
             "preferred-time",
+            // Stage 5's nine. Thirteen of the twenty-two are optional now and **not one of
+            // them runs unconfigured** -- a school that upgrades gets the same timetable it
+            // got before, which is the promise §11.2 of the proposal makes.
+            "subject-time-window",
+            "spread-across-days",
+            "max-per-day",
+            "teacher-max-consecutive",
+            "teacher-min-gaps",
+            "group-min-gaps",
+            "teacher-room-stability",
+            "teacher-free-day",
+            "free-block",
         ] {
             assert!(
                 !defaults.contains(&optional),
@@ -627,8 +651,8 @@ mod tests {
         }
         assert_eq!(
             Registry::types().len() - Registry::mandatory().len(),
-            4,
-            "four optional types, every one of them off until a row turns it on"
+            13,
+            "thirteen optional types, every one of them off until a row turns it on"
         );
     }
 

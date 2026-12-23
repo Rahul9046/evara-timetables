@@ -101,8 +101,9 @@ fn evaluate_fixture(name: &str, seed: u64, json: bool) -> Result<Outcome, String
     })?;
 
     // A fixture carries no stored configuration, so this is the question `Registry::defaults`
-    // answers: what an unconfigured project evaluates. Nine of the twelve — M14 Stage 2 ships
-    // its three optional types off, so `evara evaluate <fixture>` scores exactly what it did.
+    // answers: what an unconfigured project evaluates. **Nine of the twenty-two** — every one of
+    // M14's thirteen optional types ships off, so `evara evaluate <fixture>` scores exactly what
+    // it did before any of them was registered.
     let rules = Registry::defaults();
     let mut broken = false;
     for (n, problem) in found.problems.iter().enumerate() {

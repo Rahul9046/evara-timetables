@@ -43,12 +43,22 @@ Resolved items move into [adr/](adr/).
 > owes no cell evidence, so the seven unwritten counting rules are exactly as unresolved as
 > they were.
 >
+> **M14 Stage 5 resolved D51 and D40.** The registry holds **twenty-two** types — nine mandatory,
+> thirteen optional, and not one of the thirteen runs unconfigured. `spread-across-days` is pair
+> semantics (D51, as recommended); the dependency criterion has been applied to every implemented
+> rule and asserted over all of them (D40); and
+> [adr/0073](adr/0073-a-comfort-rule-measures-the-shape-of-a-day.md) records the six decisions
+> Stage 5 had to make rather than derive — the pair semantics, the shape-against-load distinction,
+> what *consecutive* means, the three rules that can be *relieved* by a placement and the Stage 4
+> optimisation they narrow, what HARD does to a partial construction, and the under-specified
+> `ViolationKey` the differential gate caught. **D53 remains open** and is M15's.
+>
 > **M14 Stage 4 discharged D39's optimisation obligation and raised D53.** `generate` now
 > constructs *and improves*: Late Acceptance Hill Climbing over seven move families, behind the
 > existing `SolverEngine` seam —
-> [adr/0072](adr/0072-a-move-is-a-target-state-and-the-best-is-not-the-last.md). **D51 remains
-> open** and gates Stage 5; **D40 stays partly resolved**, because Stage 4 added no counting
-> rule and so no cell evidence. **D53 is new**: the optimisation phase's termination and its
+> [adr/0072](adr/0072-a-move-is-a-target-state-and-the-best-is-not-the-last.md). D51 was still
+> open at that point and gated Stage 5; D40 stayed partly resolved, because Stage 4 added no
+> counting rule and so no cell evidence. **D53 is new**: the optimisation phase's termination and its
 > three counters have nowhere to live in `solve_run`, because widening a `CHECK` on a `STRICT`
 > table is ADR 0020's rebuild and Stage 4 was not authorised to migrate. The facts are carried
 > on the live result and reported as **not recorded** for a stored run — unavailable is not
@@ -1069,19 +1079,34 @@ thing that *reads* it ships in the same milestone.
 delivery grounds (ship the rules, let a later milestone optimise) and is exactly how the
 current defect arose.
 
-### D40 — How is a counting soft rule formulated so no violation names more than two occurrences? ◐ PARTLY RESOLVED 2026-12-20 · mechanism closed 2026-12-21
+### D40 — How is a counting soft rule formulated so no violation names more than two occurrences? ✅ RESOLVED 2026-12-23 (M14 Stage 5) · mechanism closed 2026-12-21
 
-> **M14 Stage 2 update.** The *"what to do about the nine"* half is closed:
-> [adr/0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md) is the mechanism, D50 below
-> is the approval, and two of the nine — `teacher-max-per-day` and `teacher-max-per-cycle` —
-> are implemented against it and verified by differential properties A and B.
+> **M14 Stage 5 update — D40 is now RESOLVED.** Every one of M14's thirteen rules is
+> implemented, and the criterion of ADR 0070 §3.3 has been applied to all twenty-two in the
+> registry with the verdict **asserted rather than argued**:
 >
-> **D40 is not fully resolved and must not be recorded as such.** The mechanism exists and two
-> rules satisfy it; the other seven are unwritten. Cell closure and footprint completeness are
-> obligations a rule takes on one at a time, not properties the architecture confers, so each
-> future counting rule owes its own evidence and the gate is what collects it. What Stage 2
-> settles is that the obligations are **expressible and checkable**, which is what was in
-> doubt.
+> | | Rules | Verified by |
+> | --- | --- | --- |
+> | **local** — thirteen | the nine of M5 and M9A, `preferred-time`, `subject-time-window`, `spread-across-days` | differential property 1, the arity invariant, and the gate's coverage property |
+> | **cell** — nine | the two ceilings, `periods-per-cycle`, `max-per-day`, `teacher-max-consecutive`, both gap rules, `teacher-room-stability`, `teacher-free-day`, `free-block` | properties A (cell closure, no deduplication) and B (footprint completeness, brute-forced) |
+>
+> `EXEMPT_FROM_COVERAGE` is still **empty** and every one of the twenty-two produces a violation
+> in the gate, so no property passes vacuously for any rule.
+>
+> **What "resolved" means here, precisely.** The question D40 asks — *"how is a counting soft
+> rule formulated so no violation names more than two occurrences?"* — has the answer *"it is
+> not; it declares its cells instead"*, and that answer now has evidence for every rule this
+> build implements rather than for two of them. **It is not a claim about future rules.** Cell
+> closure and footprint completeness remain obligations a rule takes on one at a time, so each
+> new counting rule still owes its own evidence and the gate is still what collects it. What has
+> changed is that the backlog of rules owing it is empty.
+>
+> **M14 Stage 2 update, kept for the record.** The *"what to do about the nine"* half closed
+> here: [adr/0071](adr/0071-a-cell-rule-declares-what-it-depends-on.md) is the mechanism, D50
+> below is the approval, and two of the nine — `teacher-max-per-day` and
+> `teacher-max-per-cycle` — were implemented against it and verified by properties A and B.
+> Stage 2 settled that the obligations are **expressible and checkable**, which is what was in
+> doubt then.
 
 > **Answered in M14 Stage 1 for four of M14's thirteen rules, and shown to have no answer for
 > the other nine.** [adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md)
@@ -1289,7 +1314,7 @@ fourth, **D53**, was raised by Stage 4 and is a different shape from the other t
 question about what a rule means, but about where a fact the engine now produces is allowed to
 be stored.
 
-**D50 ✅ resolved (Stage 2) · D51 ⏸ open, gating Stage 5 · D52 ✅ resolved (Stage 3) ·
+**D50 ✅ resolved (Stage 2) · D51 ✅ resolved (Stage 5) · D52 ✅ resolved (Stage 3) ·
 D53 ⏸ open, deferred to M15.**
 
 ### D50 — May `ConstraintEvaluator` gain a dependency footprint and a cell driver? ✅ RESOLVED 2026-12-21
@@ -1336,9 +1361,38 @@ alternatives that were rejected and why; ADR 0071 adds a fifth that was found wh
 (inferring the footprint from the violations a cell produces, which cannot work because a cell
 under its limit produces none and is still a cell a move can change).
 
-### D51 — Is `spread-across-days` a penalty per same-day pair, or the excess beyond one a day? ⏸ OPEN
+### D51 — Is `spread-across-days` a penalty per same-day pair, or the excess beyond one a day? ✅ RESOLVED (M14 Stage 5)
 
-**Gates M14 Stage 5.**
+> **Resolved as recommended: per same-day pair, `w · k(k − 1) / 2`.**
+> [adr/0073](adr/0073-a-comfort-rule-measures-the-shape-of-a-day.md) §1 is the record and
+> [CONSTRAINTS.md](CONSTRAINTS.md) §3.4 the shipped semantics.
+>
+> | `k` on one day | 0 | 1 | 2 | 3 | 4 | 5 |
+> | --- | --- | --- | --- | --- | --- | --- |
+> | units | 0 | 0 | 1 | 3 | 6 | 10 |
+>
+> One violation per unordered pair, each naming **both** of its occurrences in activity-index
+> order so a pair cannot be emitted twice under two names. Occurrences are counted, not periods;
+> an unplaced occurrence is in no pair; two sections' pairs are counted separately.
+>
+> **The implementation confirmed the recommendation's load-bearing claim.** `Dependency::Local`,
+> degree exactly two, no new cell kind and no new `Problem` field — so the rule that models the
+> problem better is also the one that needed no mechanism. `d51s_pair_table_is_exactly_k_times_k_minus_one_over_two`
+> asserts the table by counting, and `a_fifth_occurrence_would_make_ten_pairs_and_the_formula_is_the_one_used`
+> asserts the fifth row against the same `pairs` helper the aggregate bound reads, so there is
+> one formula and not two.
+>
+> **What the recommendation under-stated, and is recorded here because it was the better
+> argument:** the pair reading is not merely *representable* — it is the reading that makes a
+> search prefer `2 + 2` over `3 + 1`, which is the arrangement a timetabler would choose by hand.
+> The excess reading treats the third lesson of a day as no worse than the second.
+>
+> **What it costs, as accepted:** a school that genuinely wants `max(0, k − 1)` cannot express it,
+> and the penalty grows quadratically in `k`. The aggregate is bounded by summing `pairs` **per
+> section** — a pair of occurrences of different sections is never charged — which keeps it far
+> below the clash rules' bound.
+
+**The recommendation as it stood, kept for the record:**
 
 **Recommendation: per same-day pair, `w · C(k, 2)`.**
 

@@ -40,6 +40,19 @@
  * name one and "what is in force" is a different answer for each: viewing the whole year and
  * viewing Autumn are two true statements, and the screen says which one it is showing.
  *
+ * ## The lists a parameter can be chosen from are read here, once
+ *
+ * `subject-time-window` is the first rule whose parameters name **rows** — the school's own
+ * subjects — and the first whose form therefore needs data the registry does not carry. The
+ * read happens here rather than in the editor for the reason every other read does: it is
+ * scoped to the shell's school, it is guarded against a stale response, and a form that issued
+ * its own would be a second place a slower request could land under the wrong school's name.
+ *
+ * The period ordinals come from the same place the grid does — the school's period structures —
+ * and are **deduplicated across schedules**, because an ordinal means *"the Nth period of
+ * whichever schedule the lesson runs under"*. Offering "period 1" twice because two campuses
+ * both have one would be offering the same answer under two labels.
+ *
  * ## A stale response cannot populate the screen
  *
  * Every read carries the `(school, term)` it was issued for and is dropped if either has
@@ -69,11 +82,16 @@ import {
   describeSetupError,
   isConflict,
   listAcademicYears,
+  listPeriodStructures,
+  listPeriods,
   listSchools,
+  listSubjects,
   listTerms,
 } from "../../ipc/setup";
+import type { Choice } from "../ui/Field";
 import { Banner, ConfirmDialog, Loading, Panel } from "../ui/Shell";
 import { ConstraintEditor } from "./ConstraintEditor";
+import type { ChoiceSources } from "./schemaForm";
 
 export function ConstraintArea(props: {
   schoolId: string | null;
@@ -139,6 +157,8 @@ function Area(props: { school: School }) {
   const [terms, setTerms] = useState<readonly Term[]>([]);
   const [overview, setOverview] = useState<ConstraintOverview | null>(null);
   const [orphans, setOrphans] = useState<readonly ConstraintScopeEntry[]>([]);
+  const [subjectChoices, setSubjectChoices] = useState<readonly Choice[]>([]);
+  const [periodChoices, setPeriodChoices] = useState<readonly Choice[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -204,6 +224,55 @@ function Area(props: { school: School }) {
     };
   }, [school.id, nonce]);
 
+  // The lists a schema-declared array is chosen from. Both reads are guarded the same way every
+  // other read on this screen is, and a failure leaves the picker **empty** rather than
+  // unusable: a rule whose subjects could not be listed is a rule that cannot be configured
+  // right now, which is a truthful thing for a form to show.
+  useEffect(() => {
+    let live = true;
+    listSubjects(school.id)
+      .then((found) => {
+        if (!live) return;
+        setSubjectChoices(
+          found.map((subject) => ({ value: subject.id, label: subject.name })),
+        );
+      })
+      .catch(() => {
+        if (live) setSubjectChoices([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [school.id, nonce]);
+
+  useEffect(() => {
+    let live = true;
+    listPeriodStructures(school.id)
+      .then((structures) =>
+        Promise.all(structures.map((structure) => listPeriods(structure.id))),
+      )
+      .then((lists) => {
+        if (!live) return;
+        // Deduplicated across schedules: an ordinal is a position within one schedule, so two
+        // campuses both having a period 1 is one choice and not two.
+        const ordinals = new Set<number>();
+        for (const periods of lists) {
+          for (const period of periods) ordinals.add(period.ordinal);
+        }
+        setPeriodChoices(
+          [...ordinals]
+            .sort((left, right) => left - right)
+            .map((ordinal) => ({ value: String(ordinal), label: `Period ${ordinal}` })),
+        );
+      })
+      .catch(() => {
+        if (live) setPeriodChoices([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [school.id, nonce]);
+
   const confirmDelete = useCallback(() => {
     if (pendingDelete === null || busy) return;
     const row = pendingDelete.instance;
@@ -225,6 +294,12 @@ function Area(props: { school: School }) {
 
   /** The rules, in the registry's order, grouped by the family each declares. */
   const families = useMemo(() => grouped(overview?.rules ?? []), [overview]);
+
+  /** The lists a schema-declared array parameter is chosen from. */
+  const choiceSources = useMemo<ChoiceSources>(
+    () => ({ subjects: subjectChoices, periodOrdinals: periodChoices }),
+    [subjectChoices, periodChoices],
+  );
 
   return (
     <div className="constraintArea">
@@ -351,6 +426,7 @@ function Area(props: { school: School }) {
           rule={editing.rule}
           instance={editing.instance}
           terms={terms}
+          choiceSources={choiceSources}
           onCancel={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);

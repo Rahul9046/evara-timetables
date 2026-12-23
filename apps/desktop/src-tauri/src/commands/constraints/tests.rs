@@ -207,7 +207,7 @@ fn kind_of(error: &SetupError) -> &'static str {
 #[test]
 fn every_registered_type_is_exposed_with_the_registrys_own_answers() {
     let exposed = registered_types();
-    assert_eq!(exposed.len(), 13, "all thirteen, and nothing invented");
+    assert_eq!(exposed.len(), 22, "all twenty-two, and nothing invented");
 
     for (view, kind) in exposed.iter().zip(Registry::types()) {
         assert_eq!(view.key, kind.key(), "order follows evaluation order");
@@ -265,7 +265,7 @@ fn an_unconfigured_school_runs_the_mandatory_rules_and_no_optional_one() {
     let harness = Harness::new();
     let overview = harness.overview();
 
-    assert_eq!(overview.rules.len(), 13);
+    assert_eq!(overview.rules.len(), 22);
     assert!(overview.refusal.is_none());
     assert!(overview.unsupported.is_empty());
 
@@ -303,10 +303,10 @@ fn an_unconfigured_school_runs_the_mandatory_rules_and_no_optional_one() {
             );
         }
     }
-    // Nine mandatory in force with no row, four optional and visibly off. Stage 3 moved
-    // the second figure and nothing else: an optional type is added to the inactive side or
-    // it is a decision somebody has to defend.
-    assert_eq!((running, inactive), (9, 4));
+    // Nine mandatory in force with no row, thirteen optional and visibly off. Stages 3 and 5
+    // moved the second figure and nothing else: an optional type is added to the inactive side
+    // or it is a decision somebody has to defend.
+    assert_eq!((running, inactive), (9, 13));
 }
 
 #[test]
@@ -354,7 +354,7 @@ fn turning_an_optional_rule_on_and_off_is_two_distinguishable_states() {
 }
 
 #[test]
-fn the_twelve_group_into_the_four_families_the_catalogue_names() {
+fn the_twenty_two_group_into_the_five_families_the_catalogue_names() {
     let mut seen: Vec<&str> = registered_types()
         .iter()
         .map(|view| view.family.key())
@@ -367,6 +367,10 @@ fn the_twelve_group_into_the_four_families_the_catalogue_names() {
             "availability-and-time",
             "clashes-and-capacity",
             "frequency-and-distribution",
+            // M14 Stage 5's `group-min-gaps` is the first implemented occupant of
+            // `CONSTRAINTS.md` §3's "Students and requests" heading, so the heading stops
+            // being an empty one.
+            "students-and-requests",
             "teacher-workload-and-comfort"
         ]
     );
@@ -1213,7 +1217,8 @@ fn a_school_that_entered_nothing_is_told_nothing() {
 #[test]
 fn an_unreadable_row_puts_every_rule_in_the_not_compiled_state() {
     // Compilation is all-or-nothing, so one bad row is not one bad rule. The screen showing
-    // twelve shipped defaults here would be describing an engine that is not running.
+    // the full catalogue of shipped defaults here would be describing an engine that is
+    // not running.
     let harness = Harness::with_unsupported(&["a-rule-from-the-future"]);
     let overview = harness.overview();
     assert!(overview.refusal.is_some());

@@ -13,22 +13,38 @@
  *
  * # This is the *implemented* set, not the specified one
  *
- * [`CONSTRAINTS.md`](../../../../docs/CONSTRAINTS.md) §3 specifies about sixty types. Nine
- * are implemented, and only those appear here: a variant with no evaluator would violate
- * `CLAUDE.md` §4's rule that no type is supported until all five of its artefacts exist, and
- * a registered key that never fires *"tells the user their rooms are being checked"* when
- * they are not.
+ * [`CONSTRAINTS.md`](../../../../docs/CONSTRAINTS.md) §3 specifies about sixty types.
+ * **Twenty-two** are implemented, and only those appear here: a variant with no evaluator
+ * would violate `CLAUDE.md` §4's rule that no type is supported until all seven of its
+ * artefacts exist, and a registered key that never fires *"tells the user their rooms are
+ * being checked"* when they are not.
  *
  * So a stored row naming anything else is an **unknown type**, reported as such. That is the
  * honest answer while the set is small, and the enum grows one variant per type as the
  * evaluators land.
  *
- * # `activity-fixed` arrived with locks, and the hard set is now eight of the nine
+ * # `activity-fixed` arrived with locks, and the hard set is now eight of the mandatory nine
  *
  * `SCHEDULING-ARCHITECTURE-DECISIONS.md` §6's hard set is seven of these plus `activity-fixed`
  * *"once locks exist"*. They exist: `timetable_entry.is_locked` is written by M9A's editor and
  * read into [`Problem::pinned`](super::Problem) by the caller that opened the timetable, so the
  * rule has something to fire on. A lock is a property of a **placement** rather than of the
  * demand, which is why the column is on the entry and not on `activity` — ADR 0045.
+ *
+ * # Nine mandatory, thirteen optional, and not one of the thirteen runs unconfigured
+ *
+ * M14 added thirteen optional types across Stages 2, 3 and 5 — two workload ceilings, a course
+ * target, the availability preferences, and Stage 5's nine distribution and comfort rules. The
+ * division that matters to a reader of this enum is not which milestone added which:
+ *
+ * | | |
+ * | --- | --- |
+ * | [`ConstraintType::is_mandatory`] | no stored row can disable or weaken it — **nine** |
+ * | [`ConstraintType::runs_unconfigured`] | it runs with no row at all — **nine**, the same nine |
+ * | the other thirteen | registered, implemented, and **off until a school asks** |
+ *
+ * That last row is the promise `POST-M12-FUNCTIONAL-GAP-ANALYSIS.md` §8.2's risk was about:
+ * installing a build that reshapes every existing project's timetable is the same broken
+ * promise as a rule that cannot be switched off.
  */
-export type ConstraintType = "teacher-clash" | "student-clash" | "room-clash" | "room-type-required" | "entity-unavailable" | "duration-contiguous" | "no-teaching-in-period" | "activity-fixed" | "activity-scheduled" | "teacher-max-per-day" | "teacher-max-per-cycle" | "periods-per-cycle" | "preferred-time";
+export type ConstraintType = "teacher-clash" | "student-clash" | "room-clash" | "room-type-required" | "entity-unavailable" | "duration-contiguous" | "no-teaching-in-period" | "activity-fixed" | "activity-scheduled" | "teacher-max-per-day" | "teacher-max-per-cycle" | "periods-per-cycle" | "preferred-time" | "subject-time-window" | "spread-across-days" | "max-per-day" | "teacher-max-consecutive" | "teacher-min-gaps" | "group-min-gaps" | "teacher-room-stability" | "teacher-free-day" | "free-block";

@@ -91,9 +91,9 @@ pub use cancel::{Cancel, NeverCancel};
 pub use cell::{CellKey, CellKind, Dependency};
 pub use clock::{DurationPeriods, TimeInterval, TimeOfDay};
 pub use constraints::{
-    AffectedSet, CompiledConstraint, ConstraintError, ConstraintFamily, ConstraintLevel,
-    ConstraintOptions, ConstraintScope, ConstraintType, Explanation, ScopeRef, ScoreBound,
-    StoredConstraint, Violation, ViolationKey, ViolationSink,
+    AffectedSet, BlockScope, CompiledConstraint, ConstraintError, ConstraintFamily,
+    ConstraintLevel, ConstraintOptions, ConstraintScope, ConstraintType, Explanation, ScopeRef,
+    ScoreBound, StoredConstraint, Violation, ViolationKey, ViolationSink, WindowSense,
 };
 pub use context::{
     BellScheduleFact, BellScheduleResolution, CampusFact, CycleDayFact, CycleFact, CycleKind,
@@ -106,7 +106,7 @@ pub use display::{LabelSet, RoomLabel, SectionLabel, StudentLabel};
 pub use hierarchy::{Hierarchy, MAX_GROUP_DEPTH};
 pub use index::{
     ActivityIx, BellScheduleIx, CampusIx, CycleDayIx, GroupIx, PeriodIx, RoomIx, RoomTypeIx,
-    SectionIx, StudentIx, TeacherIx, TimeslotIx,
+    SectionIx, StudentIx, SubjectIx, TeacherIx, TimeslotIx,
 };
 pub use outcome::{
     HardViolationCount, ProblemIdentity, Score, SearchTermination, Seed, SolveOutcome,
@@ -123,7 +123,7 @@ pub use population::{
 };
 pub use problem::{
     ActivityFact, GroupFact, GroupKind, IntegrityError, OtherSchool, Problem, RoomFact,
-    RoomTypeFact, SectionFact, TeacherFact, TimeslotFact,
+    RoomTypeFact, SectionFact, SubjectFact, TeacherFact, TimeslotFact,
 };
 pub use repair::{
     FrozenMismatch, MovableSet, MovableSetError, RepairScope, ScopeError, derive_movable,

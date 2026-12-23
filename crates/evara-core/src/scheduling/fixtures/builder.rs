@@ -40,7 +40,7 @@ use crate::scheduling::context::{
 };
 use crate::scheduling::index::{
     ActivityIx, BellScheduleIx, CampusIx, CycleDayIx, GroupIx, PeriodIx, RoomIx, RoomTypeIx,
-    SectionIx, TeacherIx, TimeslotIx,
+    SectionIx, SubjectIx, TeacherIx, TimeslotIx,
 };
 use crate::scheduling::population::{
     AttendanceFloor, DisjointnessDeclaration, ExpectedAttendance, GroupMask, Overlap,
@@ -48,7 +48,7 @@ use crate::scheduling::population::{
 };
 use crate::scheduling::problem::{
     ActivityFact, GroupFact, GroupKind, OtherSchool, Problem, RoomFact, RoomTypeFact, SectionFact,
-    TeacherFact, TimeslotFact,
+    SubjectFact, TeacherFact, TimeslotFact,
 };
 use crate::scheduling::rng::Rng;
 
@@ -179,6 +179,7 @@ pub struct SectionSpec {
     attendance_floor: AttendanceFloor,
     individually_enrolled: i64,
     declared_periods_per_cycle: Option<i64>,
+    subject: Option<SubjectIx>,
 }
 
 impl SectionSpec {
@@ -196,7 +197,21 @@ impl SectionSpec {
             attendance_floor: AttendanceFloor { at_least: 0 },
             individually_enrolled: 0,
             declared_periods_per_cycle: None,
+            subject: None,
         }
+    }
+
+    /// States which subject the section's course belongs to.
+    ///
+    /// Left unset, [`SchoolBuilder::add_section`] gives the section a subject **named after
+    /// it**, which is the shape of a school where every section is its own subject. That is a
+    /// deliberate default rather than a guess: a `class_section` always has one, so there is
+    /// no "no subject" state to model, and inventing one per section is the choice that makes
+    /// the fewest sections share a cell. A fixture that is *about* subject identity says so.
+    #[must_use]
+    pub const fn of_subject(mut self, subject: SubjectIx) -> Self {
+        self.subject = Some(subject);
+        self
     }
 
     /// Says which campus it is taught at.
@@ -287,6 +302,7 @@ pub struct SchoolBuilder {
     bell_schedules: Vec<BellScheduleFact>,
     periods: Vec<PeriodFact>,
     timeslots: Vec<TimeslotFact>,
+    subjects: Vec<SubjectFact>,
     room_types: Vec<RoomTypeFact>,
     rooms: Vec<RoomFact>,
     teachers: Vec<TeacherFact>,
@@ -466,6 +482,7 @@ impl SchoolBuilder {
             bell_schedules: Vec::new(),
             periods: Vec::new(),
             timeslots: Vec::new(),
+            subjects: Vec::new(),
             room_types: Vec::new(),
             rooms: Vec::new(),
             teachers: Vec::new(),
@@ -605,6 +622,24 @@ impl SchoolBuilder {
         created
     }
 
+    /// Adds a subject, or returns the index one of that name already has.
+    ///
+    /// Interning by name rather than appending is what lets a fixture put **two sections of
+    /// one subject** in front of `max-per-day` without threading an index through every
+    /// helper: `subject("Mathematics")` twice is one subject, which is the shape of a real
+    /// school and the only shape in which that rule's cells are worth checking.
+    pub fn add_subject(&mut self, name: &str) -> SubjectIx {
+        if let Some(at) = self.subjects.iter().position(|held| held.name == name) {
+            return SubjectIx::new(u32::try_from(at).unwrap_or(u32::MAX));
+        }
+        let id = self.ids.next_id();
+        self.subjects.push(SubjectFact {
+            id,
+            name: name.to_owned(),
+        });
+        SubjectIx::new(last_index(self.subjects.len()))
+    }
+
     /// Adds a kind of room.
     pub fn add_room_type(&mut self, name: &str) -> RoomTypeIx {
         let id = self.ids.next_id();
@@ -692,10 +727,15 @@ impl SchoolBuilder {
         });
 
         let room_candidates = self.candidate_rooms(spec.campus, spec.required_room_type);
+        let subject = match spec.subject {
+            Some(named) => named,
+            None => self.add_subject(&spec.name),
+        };
         let id = self.ids.next_id();
         self.sections.push(SectionFact {
             id,
             name: spec.name,
+            subject,
             campus: spec.campus,
             bell_schedule: resolution,
             teachers: spec.teachers,
@@ -846,6 +886,7 @@ impl SchoolBuilder {
                 periods: self.periods,
             },
             timeslots: self.timeslots,
+            subjects: self.subjects,
             room_types: self.room_types,
             rooms: self.rooms,
             teachers: self.teachers,

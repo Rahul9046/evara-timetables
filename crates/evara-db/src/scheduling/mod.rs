@@ -381,7 +381,7 @@ fn assemble(conn: &Connection, selection: &SchedulingSelection) -> Result<Assemb
     let room_types = facilities::room_types(conn, selection, &mut index)?;
     let rooms = facilities::rooms(conn, selection, &mut index)?;
 
-    let section_rows = lessons::section_rows(conn, selection, &mut index)?;
+    let (section_rows, subjects) = lessons::section_rows(conn, selection, &mut index)?;
     let teachers = population::teachers(conn, selection, &mut index)?;
     let (mut groups, mut members, students) = population::groups(conn, selection, &mut index)?;
     let staffing = lessons::staffing(conn, selection, &index)?;
@@ -400,6 +400,7 @@ fn assemble(conn: &Connection, selection: &SchedulingSelection) -> Result<Assemb
     let mut problem = Problem {
         context,
         timeslots,
+        subjects,
         room_types,
         rooms,
         teachers: teachers.facts,

@@ -1355,7 +1355,7 @@ its conclusion, not a second version of its reasoning.
 | | Milestone | Scope in one line | Migration | Complexity |
 | --- | --- | --- | --- | --- |
 | **M13** | ✅ Constraint configuration surface | the screens Phase 4 owed — severity, weight, term, parameters from each type's JSON Schema. Nine commands, no migration. [adr/0069](adr/0069-the-configuration-surface-reads-the-registry.md) | — | **S** |
-| **M14** | **Soft constraints *and* local search** — ◐ **Stages 1–4 of 6 done** | **thirteen** soft/medium types (the catalogue's count, not the eleven this row used to carry), LAHC behind the existing `SolverEngine` seam, and `evara bench` with committed baselines (**R2**). [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) | — | **XL** |
+| **M14** | **Soft constraints *and* local search** — ◐ **Stages 1–5 of 6 done** | **thirteen** soft/medium types (the catalogue's count, not the eleven this row used to carry), LAHC behind the existing `SolverEngine` seam, and `evara bench` with committed baselines (**R2**). [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) | — | **XL** |
 | **M15** | Relationships, resources, non-lesson activities, multi-campus | `line` + `same-period`, `activity_link`, `resource-clash`, room candidates, `activity.kind` for assemblies and duties, campus travel, the first narrowable type | `V19` | **L** |
 | **M16** | Individual student sectioning and course requests | `course_request`, a sectioning solver, elective-line generation, request reports | `V20` | **XL** |
 | **M17** | Solver intelligence | alternatives by multi-start, relaxation-based suggestions (SOLVER.md §8 Layer 3), conflicting-pair identification, scale | — | **L** |
@@ -1376,7 +1376,7 @@ and `max_periods_per_week` — and discards all three, because no soft constrain
 and nothing optimises. M13 makes a soft level *configurable*; it does not make one *mean*
 anything, and nothing in this repository should say otherwise until M14 lands.
 
-### M14 — six stages, the first three done
+### M14 — six stages, the first five done
 
 [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) is the
 plan and the evidence.
@@ -1387,8 +1387,26 @@ plan and the evidence.
 | 2 | `periods-per-cycle`, the two teacher ceilings, and the optional-rule plumbing | ✅ **done** — **D50 resolved**, **R13 closed** |
 | 3 | `preferred-time` | ✅ **done** — **D52 resolved** |
 | 4 | LAHC local search and the move set | ✅ **done** — **D39's optimisation requirement satisfied**, **D53 raised** |
-| 5 | The remaining nine distribution and comfort rules | **next**; unblocked by **D50**, `spread-across-days` still blocked on **D51** |
-| 6 | `evara bench`, committed baselines, the score breakdown by family | after 3–5 |
+| 5 | The remaining nine distribution and comfort rules | ✅ **done** — **D51 resolved**, **D40 resolved** |
+| 6 | `evara bench`, committed baselines, the score breakdown by family | **next**, and the last |
+
+**Stage 5 took the registry to twenty-two implemented types** — nine mandatory and **thirteen**
+optional, every optional one still off until a row turns it on, so installing this build changes
+no existing project's timetable. The nine it added are A-05 to A-13 of the gap analysis, which
+that document names as inputs *"collected and ignored"*: `subject-time-window`,
+`spread-across-days`, `max-per-day`, `teacher-max-consecutive`, `teacher-min-gaps`,
+`group-min-gaps`, `teacher-room-stability`, `teacher-free-day` and `free-block`.
+
+**D51 is resolved** as pair semantics — `k(k−1)/2` for `k` occurrences of a section on one day —
+which is both the reading a timetabler means and the only one of the two that is local.
+**D40 is resolved**: ADR 0070 §3.3's criterion has been applied to all twenty-two rules with the
+verdict asserted rather than argued, thirteen local and nine partitioned, and
+`EXEMPT_FROM_COVERAGE` is still empty.
+[adr/0073](adr/0073-a-comfort-rule-measures-the-shape-of-a-day.md) is the record of the six
+decisions Stage 5 had to make rather than derive — including the one that narrowed a Stage 4
+optimisation: three of the nine can be **relieved** by where a lesson is placed, which invalidates
+the construction's early-exit certificate while any of them is in force. The narrowing was
+necessary and is demonstrated rather than argued, over 1 323 counterexamples.
 
 **Stage 3 took the registry to thirteen implemented types** — nine mandatory and **four**
 optional, every optional one off until a row turns it on — and gave the `SOFT` level its first

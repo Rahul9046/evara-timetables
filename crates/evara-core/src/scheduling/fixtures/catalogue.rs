@@ -107,6 +107,24 @@ pub enum FixtureKind {
     WorkloadAndTargets,
     /// Preferred and discouraged availability over every entity kind — Stage 3's inputs.
     DiscouragedAfternoons,
+    /// A science section required out of period 1 — Stage 5's `subject-time-window`.
+    SubjectWindows,
+    /// A section with four occurrences and five days to put them on.
+    FourACycleOneDay,
+    /// One group meeting one subject through two sections, piled into one day.
+    CrowdedSubjectDay,
+    /// A teacher whose day is one long unbroken run of teaching.
+    LongTeachingRuns,
+    /// A teacher with lessons at either end of a day and nothing in between.
+    ScatteredDays,
+    /// A group whose day is split by a long idle stretch.
+    ScatteredGroupDay,
+    /// A teacher timetabled into three rooms on one cycle day.
+    RoomHopping,
+    /// A teacher with a lesson on every day the cycle runs.
+    NoDayOff,
+    /// A day with no unbroken free run long enough to be a block.
+    NoFreeBlock,
 }
 
 impl FixtureKind {
@@ -140,6 +158,15 @@ impl FixtureKind {
             Self::CustomRotatingCycle,
             Self::WorkloadAndTargets,
             Self::DiscouragedAfternoons,
+            Self::SubjectWindows,
+            Self::FourACycleOneDay,
+            Self::CrowdedSubjectDay,
+            Self::LongTeachingRuns,
+            Self::ScatteredDays,
+            Self::ScatteredGroupDay,
+            Self::RoomHopping,
+            Self::NoDayOff,
+            Self::NoFreeBlock,
         ]
     }
 
@@ -173,6 +200,15 @@ impl FixtureKind {
             Self::CustomRotatingCycle => "custom-rotating-cycle",
             Self::WorkloadAndTargets => "workload-and-targets",
             Self::DiscouragedAfternoons => "discouraged-afternoons",
+            Self::SubjectWindows => "subject-windows",
+            Self::FourACycleOneDay => "four-a-cycle-one-day",
+            Self::CrowdedSubjectDay => "crowded-subject-day",
+            Self::LongTeachingRuns => "long-teaching-runs",
+            Self::ScatteredDays => "scattered-days",
+            Self::ScatteredGroupDay => "scattered-group-day",
+            Self::RoomHopping => "room-hopping",
+            Self::NoDayOff => "no-day-off",
+            Self::NoFreeBlock => "no-free-block",
         }
     }
 
@@ -220,6 +256,15 @@ impl FixtureKind {
             Self::CustomRotatingCycle => custom_rotating_cycle(seed),
             Self::WorkloadAndTargets => workload_and_targets(seed),
             Self::DiscouragedAfternoons => discouraged_afternoons(seed),
+            Self::SubjectWindows => subject_windows(seed),
+            Self::FourACycleOneDay => four_a_cycle_one_day(seed),
+            Self::CrowdedSubjectDay => crowded_subject_day(seed),
+            Self::LongTeachingRuns => long_teaching_runs(seed),
+            Self::ScatteredDays => scattered_days(seed),
+            Self::ScatteredGroupDay => scattered_group_day(seed),
+            Self::RoomHopping => room_hopping(seed),
+            Self::NoDayOff => no_day_off(seed),
+            Self::NoFreeBlock => no_free_block(seed),
         }
     }
 
@@ -373,6 +418,60 @@ const PURPOSES: &[(&str, &str)] = &[
         "Two stored teacher ceilings, a teacher with none, \
                  and three courses declaring more, exactly, and nothing. M14 Stage 2's three \
                  inputs, which no rule reads until one is configured on.",
+    ),
+    (
+        "subject-windows",
+        "Two subjects over three sections, so a window naming one \
+                 must charge its sections and leave the other alone. M14 Stage 5's \
+                 `subject-time-window` fixture, and the first that reads `SectionFact::subject`.",
+    ),
+    (
+        "four-a-cycle-one-day",
+        "A section with four occurrences and five days to \
+                 spread them over, so the pair table runs 0, 1, 3, 6. D51's fixture for \
+                 `spread-across-days`.",
+    ),
+    (
+        "crowded-subject-day",
+        "One group meeting one subject through two sections, \
+                 which is what tells subject identity from section identity. A-06's fixture for \
+                 `max-per-day`.",
+    ),
+    (
+        "long-teaching-runs",
+        "Four teaching periods, a break, four more, and a \
+                 co-taught section long enough to fill a run. A-07's fixture for \
+                 `teacher-max-consecutive`, and where a break ending a run is visible.",
+    ),
+    (
+        "scattered-days",
+        "A teacher with three single periods over an eight-period \
+                 day, so the gap penalty can go both ways. A-08's fixture for \
+                 `teacher-min-gaps`, and the non-monotonic case the HARD audit turns on.",
+    ),
+    (
+        "scattered-group-day",
+        "Two sections taught to one group by different \
+                 teachers, so the group's day can be broken while no teacher's is. A-09's \
+                 fixture for `group-min-gaps`.",
+    ),
+    (
+        "room-hopping",
+        "Three single periods and three interchangeable rooms, so \
+                 every distinct-room count is reachable by a room-only move. A-10's fixture for \
+                 `teacher-room-stability`.",
+    ),
+    (
+        "no-day-off",
+        "Five occurrences over five cycle days, so withdrawing one \
+                 lesson is the difference between no free day and one. A-12's fixture for \
+                 `teacher-free-day`.",
+    ),
+    (
+        "no-free-block",
+        "Six single periods over a nine-period day, so the free \
+                 periods can be scattered or gathered. A-12 and A-13's fixture for \
+                 `free-block`, and where splitting a run *improves* the cell.",
     ),
 ];
 
@@ -3631,6 +3730,650 @@ where
         Expectations {
             overlaps,
             notes,
+            ..Expectations::default()
+        },
+    )
+}
+
+// =======================================================================================
+// M14 Stage 5 — distribution and comfort
+// =======================================================================================
+
+/// Eight teaching periods in one unbroken run, with a break in the middle of the day.
+///
+/// The schedule Stage 5's comfort fixtures are built on, and every figure in their notes is
+/// stated against it: **periods 1–4, a break, then periods 5–8**, so the longest unbroken run of
+/// *teaching* periods is four and the longest run of *free* periods on an empty day is nine
+/// (the break is free time like any other period a lesson cannot be in — A-13's whole point).
+///
+/// Long enough that a gap, a run and a free block are each expressible, and short enough that a
+/// reader can count the whole day by hand.
+fn eight_period_day() -> Vec<PeriodSpec> {
+    vec![
+        PeriodSpec::teaching("P1", "08:30", "09:15"),
+        PeriodSpec::teaching("P2", "09:20", "10:05"),
+        PeriodSpec::teaching("P3", "10:10", "10:55"),
+        PeriodSpec::teaching("P4", "11:00", "11:45"),
+        PeriodSpec::non_teaching("Lunch", "11:45", "12:30", PeriodKind::Break),
+        PeriodSpec::teaching("P5", "12:30", "13:15"),
+        PeriodSpec::teaching("P6", "13:20", "14:05"),
+        PeriodSpec::teaching("P7", "14:10", "14:55"),
+        PeriodSpec::teaching("P8", "15:00", "15:45"),
+    ]
+}
+
+/// A one-campus school on [`eight_period_day`], with two general rooms and a five-day week.
+///
+/// The common half of six Stage 5 fixtures, so each of them is only the part that is about its
+/// own rule. Returns the builder, the campus, the materialised slots and the two rooms.
+fn comfort_school(
+    seed: u64,
+    rooms: usize,
+) -> (
+    SchoolBuilder,
+    CampusIx,
+    BellScheduleIx,
+    Vec<TimeslotIx>,
+    Vec<RoomIx>,
+) {
+    let mut builder = SchoolBuilder::new(
+        seed,
+        school_name(seed, 0),
+        "Standard week",
+        CycleKind::Weekly,
+    );
+    builder.term("Autumn");
+    let campus = builder.add_campus("Main Campus");
+    builder.add_cycle_days(WEEKDAYS, 5);
+    let schedule = builder.add_bell_schedule("Standard Day", Some(campus), &eight_period_day());
+    let slots = builder.materialise(schedule);
+
+    let general = builder.add_room_type("General Classroom");
+    let made: Vec<RoomIx> = (0..rooms)
+        .map(|n| {
+            builder.add_room(
+                RoomFactSpec::new(&format!("Room {}", n + 1), 30)
+                    .on_campus(campus)
+                    .of_type(general),
+            )
+        })
+        .collect();
+    (builder, campus, schedule, slots, made)
+}
+
+/// `subject-windows`: a subject a school keeps out of period 1, and one it does not.
+///
+/// Two subjects and three sections, so the rule's **narrowing** is exercised as well as its
+/// arithmetic: a window naming Science must charge the two science sections and leave
+/// mathematics alone, and a gate whose window named every section would not notice an evaluator
+/// that ignored [`SectionFact::subject`] altogether.
+///
+/// One science section is **co-taught** and taught to **two groups**, which is also the shape
+/// that makes `teacher-min-gaps` and `group-min-gaps` have something to find here.
+fn subject_windows(seed: u64) -> SchedulingFixture {
+    let (mut builder, campus, schedule, _slots, rooms) = comfort_school(seed, 2);
+
+    let science = builder.add_subject("Science");
+    let mathematics = builder.add_subject("Mathematics");
+
+    let lead = builder.add_teacher(TeacherFactSpec::new(&teacher_name(0)));
+    let second = builder.add_teacher(TeacherFactSpec::new(&teacher_name(1)));
+
+    let nine_a = builder.add_group(GroupSpec::new("9A", GroupKind::Class).sized(26));
+    let nine_b = builder.add_group(GroupSpec::new("9B", GroupKind::Class).sized(24));
+    builder.declare_overlap(nine_a, nine_b, Overlap::Disjoint);
+
+    // Co-taught, two groups, and a double period: the widest shape the window has to charge
+    // per occupied period rather than per occurrence.
+    let physics = builder.add_section(
+        SectionSpec::new("Science 9AB")
+            .at(campus)
+            .of_subject(science)
+            .schedule(resolved(schedule))
+            .taught_by(lead)
+            .taught_by(second)
+            .taught_to(nine_a)
+            .taught_to(nine_b)
+            .declares_periods(3),
+    );
+    builder.add_activities(physics, &[2, 1]);
+
+    // A second section of the **same** subject, so a window applies to both and `max-per-day`
+    // has two sections to add into one cell.
+    let biology = builder.add_section(
+        SectionSpec::new("Science 9A")
+            .at(campus)
+            .of_subject(science)
+            .schedule(resolved(schedule))
+            .taught_by(lead)
+            .taught_to(nine_a)
+            .declares_periods(2),
+    );
+    builder.add_activities(biology, &[1, 1]);
+
+    // The control: a different subject, which the window must leave alone.
+    let maths = builder.add_section(
+        SectionSpec::new("Mathematics 9B")
+            .at(campus)
+            .of_subject(mathematics)
+            .schedule(resolved(schedule))
+            .taught_by(second)
+            .taught_to(nine_b)
+            .declares_periods(2),
+    );
+    builder.add_activities(maths, &[1, 1]);
+    let _ = rooms;
+
+    one_problem(
+        FixtureKind::SubjectWindows,
+        seed,
+        builder.finish(),
+        Expectations {
+            notes: vec![
+                "Two subjects, three sections, and eight periods a day. A \
+                 `subject-time-window` naming Science must charge the two science sections and \
+                 leave Mathematics 9B untouched, which is what makes it a test of \
+                 `SectionFact::subject` and not only of the window arithmetic. The science \
+                 double is co-taught and taught to two groups, so the comfort rules have the \
+                 widest entity shape to work over as well. The rule is optional and off, so \
+                 this fixture's findings are empty until a configuration turns it on, and a \
+                 legal arrangement avoiding period 1 entirely exists — finding it is the \
+                 optimiser's job and not this fixture's."
+                    .to_owned(),
+            ],
+            ..Expectations::default()
+        },
+    )
+}
+
+/// `four-a-cycle-one-day`: a section with four occurrences and five days to spread them over.
+///
+/// D51's fixture. Four occurrences give **six** same-day pairs when they share a day, three when
+/// three of them do, and one when two do — the whole of the pair table in one section — and five
+/// cycle days means a legal arrangement with **nought** pairs exists.
+///
+/// A second section of two occurrences is the control: its pairs must be counted separately, so
+/// an evaluator that pooled every occurrence of the problem would be caught.
+fn four_a_cycle_one_day(seed: u64) -> SchedulingFixture {
+    let (mut builder, campus, schedule, _slots, _rooms) = comfort_school(seed, 2);
+    let mathematics = builder.add_subject("Mathematics");
+    let english = builder.add_subject("English");
+
+    let teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(0)));
+    let nine_a = builder.add_group(GroupSpec::new("9A", GroupKind::Class).sized(28));
+
+    let maths = builder.add_section(
+        SectionSpec::new("Mathematics 9A")
+            .at(campus)
+            .of_subject(mathematics)
+            .schedule(resolved(schedule))
+            .taught_by(teacher)
+            .taught_to(nine_a)
+            .declares_periods(4),
+    );
+    builder.add_activities(maths, &[1, 1, 1, 1]);
+
+    let reading = builder.add_section(
+        SectionSpec::new("English 9A")
+            .at(campus)
+            .of_subject(english)
+            .schedule(resolved(schedule))
+            .taught_by(teacher)
+            .taught_to(nine_a)
+            .declares_periods(2),
+    );
+    builder.add_activities(reading, &[1, 1]);
+
+    one_problem(
+        FixtureKind::FourACycleOneDay,
+        seed,
+        builder.finish(),
+        Expectations {
+            notes: vec![
+                "D51's fixture. Four occurrences of Mathematics 9A and five cycle days, so \
+                 `spread-across-days` charges nought pairs when they are spread, one when two \
+                 share a day, three when three do and six when all four do — the whole pair \
+                 table in one section. English 9A's two occurrences are the control: their \
+                 pairs are counted separately, so an evaluator pooling every occurrence of the \
+                 problem would be caught. A legal arrangement with no same-day pair exists."
+                    .to_owned(),
+            ],
+            ..Expectations::default()
+        },
+    )
+}
+
+/// `crowded-subject-day`: one group meeting one subject through two sections.
+///
+/// A-06's fixture, and the one that distinguishes **subject** identity from **section**
+/// identity: 9A attends two sections of mathematics, so three mathematics lessons on one day is
+/// three in one *(group, subject, day)* cell whichever sections they came from. A rule keyed on
+/// the section would find at most two and would never fire here at `max = 2`.
+///
+/// 9B attends only one of them, so the two groups' cells diverge — which is what a footprint
+/// that forgot a second audience group would break.
+fn crowded_subject_day(seed: u64) -> SchedulingFixture {
+    let (mut builder, campus, schedule, _slots, _rooms) = comfort_school(seed, 2);
+    let mathematics = builder.add_subject("Mathematics");
+
+    let first = builder.add_teacher(TeacherFactSpec::new(&teacher_name(0)));
+    let second = builder.add_teacher(TeacherFactSpec::new(&teacher_name(1)));
+
+    let nine_a = builder.add_group(GroupSpec::new("9A", GroupKind::Class).sized(27));
+    let nine_b = builder.add_group(GroupSpec::new("9B", GroupKind::Class).sized(25));
+    builder.declare_overlap(nine_a, nine_b, Overlap::Disjoint);
+
+    // Both groups, so one occurrence lands in two cells.
+    let core = builder.add_section(
+        SectionSpec::new("Mathematics Core")
+            .at(campus)
+            .of_subject(mathematics)
+            .schedule(resolved(schedule))
+            .taught_by(first)
+            .taught_to(nine_a)
+            .taught_to(nine_b)
+            .declares_periods(3),
+    );
+    builder.add_activities(core, &[1, 1, 1]);
+
+    // 9A only, and the **same subject**: its occurrences add into 9A's mathematics cell beside
+    // the core section's and into no cell of 9B's.
+    let extension = builder.add_section(
+        SectionSpec::new("Mathematics Extension")
+            .at(campus)
+            .of_subject(mathematics)
+            .schedule(resolved(schedule))
+            .taught_by(second)
+            .taught_to(nine_a)
+            .declares_periods(2),
+    );
+    builder.add_activities(extension, &[2]);
+
+    one_problem(
+        FixtureKind::CrowdedSubjectDay,
+        seed,
+        builder.finish(),
+        Expectations {
+            notes: vec![
+                "A-06's fixture, built to tell subject identity from section identity. 9A \
+                 attends two sections of Mathematics and 9B attends one, so three mathematics \
+                 lessons for 9A on one day are three in a single (group, subject, day) cell \
+                 whichever section they came from — a rule keyed on the section would find at \
+                 most two and would never fire at a limit of two. The extension section's \
+                 occurrence is a **double period**, which `max-per-day` counts as one lesson \
+                 and the teacher ceilings count as two periods: the two rules measure different \
+                 quantities and this fixture is where that is visible."
+                    .to_owned(),
+            ],
+            ..Expectations::default()
+        },
+    )
+}
+
+/// `long-teaching-runs`: enough lessons for one teacher to fill a whole morning run.
+///
+/// A-07's fixture. The day is **four teaching periods, a break, four more**, so the longest
+/// unbroken run is four and a limit of two is breached by any three adjacent lessons — while the
+/// break makes *"eight in a row"* unreachable however the lessons are arranged, which is the
+/// property that says a break really does end a run.
+///
+/// Co-taught throughout, so one occurrence over the limit charges **two** cells, one per
+/// teacher, and a partition that merged them would be caught by property A.
+fn long_teaching_runs(seed: u64) -> SchedulingFixture {
+    let (mut builder, campus, schedule, _slots, _rooms) = comfort_school(seed, 3);
+    let humanities = builder.add_subject("Humanities");
+
+    let lead = builder.add_teacher(TeacherFactSpec::new(&teacher_name(2)));
+    let partner = builder.add_teacher(TeacherFactSpec::new(&teacher_name(3)));
+
+    let ten_a = builder.add_group(GroupSpec::new("10A", GroupKind::Class).sized(24));
+    let ten_b = builder.add_group(GroupSpec::new("10B", GroupKind::Class).sized(22));
+    builder.declare_overlap(ten_a, ten_b, Overlap::Disjoint);
+
+    let seminar = builder.add_section(
+        SectionSpec::new("Humanities 10A")
+            .at(campus)
+            .of_subject(humanities)
+            .schedule(resolved(schedule))
+            .taught_by(lead)
+            .taught_by(partner)
+            .taught_to(ten_a)
+            .declares_periods(4),
+    );
+    builder.add_activities(seminar, &[2, 1, 1]);
+
+    let workshop = builder.add_section(
+        SectionSpec::new("Humanities 10B")
+            .at(campus)
+            .of_subject(humanities)
+            .schedule(resolved(schedule))
+            .taught_by(lead)
+            .taught_to(ten_b)
+            .declares_periods(2),
+    );
+    builder.add_activities(workshop, &[1, 1]);
+
+    one_problem(
+        FixtureKind::LongTeachingRuns,
+        seed,
+        builder.finish(),
+        Expectations {
+            notes: vec![
+                "A-07's fixture. Four teaching periods, a break, then four more: the longest \
+                 unbroken run is four, so a limit of two is breached by any three adjacent \
+                 lessons and 'eight in a row' is unreachable however they are arranged — which \
+                 is the property that says a break really does end a run. The seminar is \
+                 co-taught, so an occurrence over the limit charges two cells, one per teacher; \
+                 a partition that merged them fails property A. Its first occurrence is a \
+                 double period, which contributes two adjacent occupied periods from one \
+                 placement."
+                    .to_owned(),
+            ],
+            ..Expectations::default()
+        },
+    )
+}
+
+/// `scattered-days`: one teacher with lessons at either end of a day and nothing between.
+///
+/// A-08's fixture, and the **non-monotonic** case Stage 5's partial-arrangement audit turns on:
+/// placing a lesson in the middle of this teacher's day *lowers* the gap penalty, and placing
+/// one beyond either end *raises* it. Three single-period occurrences over eight periods make
+/// both directions reachable without any other rule interfering.
+///
+/// The second teacher has a single lesson a day and can never have a gap at all, which is the
+/// control: a rule charging periods before a first lesson or after a last would fire on them.
+fn scattered_days(seed: u64) -> SchedulingFixture {
+    let (mut builder, campus, schedule, _slots, _rooms) = comfort_school(seed, 2);
+    let arts = builder.add_subject("Creative Arts");
+
+    let scattered = builder.add_teacher(TeacherFactSpec::new(&teacher_name(4)));
+    let punctual = builder.add_teacher(TeacherFactSpec::new(&teacher_name(5)));
+
+    let eleven = builder.add_group(GroupSpec::new("11A", GroupKind::Class).sized(20));
+    let twelve = builder.add_group(GroupSpec::new("12A", GroupKind::Class).sized(18));
+    builder.declare_overlap(eleven, twelve, Overlap::Disjoint);
+
+    let studio = builder.add_section(
+        SectionSpec::new("Creative Arts 11A")
+            .at(campus)
+            .of_subject(arts)
+            .schedule(resolved(schedule))
+            .taught_by(scattered)
+            .taught_to(eleven)
+            .declares_periods(3),
+    );
+    builder.add_activities(studio, &[1, 1, 1]);
+
+    let recital = builder.add_section(
+        SectionSpec::new("Creative Arts 12A")
+            .at(campus)
+            .of_subject(arts)
+            .schedule(resolved(schedule))
+            .taught_by(punctual)
+            .taught_to(twelve)
+            .declares_periods(1),
+    );
+    builder.add_activities(recital, &[1]);
+
+    one_problem(
+        FixtureKind::ScatteredDays,
+        seed,
+        builder.finish(),
+        Expectations {
+            notes: vec![
+                "A-08's fixture, and the non-monotonic case the partial-arrangement audit turns \
+                 on. Three single periods over an eight-period day let the gap penalty go both \
+                 ways: a lesson placed between two others lowers it, and one placed beyond \
+                 either end raises it. The second teacher holds a single lesson and can never \
+                 have a gap, which is the control — a rule charging the periods before a first \
+                 lesson or after a last would fire on them and must not. A gap-free arrangement \
+                 exists."
+                    .to_owned(),
+            ],
+            ..Expectations::default()
+        },
+    )
+}
+
+/// `scattered-group-day`: the same shape, measured over a **group** instead of a teacher.
+///
+/// A-09's fixture. Two sections taught to one group by **different** teachers, so the group's
+/// day can be broken while no single teacher's is — which is what makes this a test of the group
+/// cell rather than a second copy of the teacher one. One of the sections also names a second
+/// group, so a move changes **two** group cells and a footprint that returned only the first
+/// would be caught by property B.
+fn scattered_group_day(seed: u64) -> SchedulingFixture {
+    let (mut builder, campus, schedule, _slots, _rooms) = comfort_school(seed, 3);
+    let english = builder.add_subject("English");
+    let science = builder.add_subject("Science");
+
+    let first = builder.add_teacher(TeacherFactSpec::new(&teacher_name(6)));
+    let second = builder.add_teacher(TeacherFactSpec::new(&teacher_name(7)));
+    let third = builder.add_teacher(TeacherFactSpec::new(&teacher_name(8)));
+
+    let eight_a = builder.add_group(GroupSpec::new("8A", GroupKind::Class).sized(29));
+    let eight_b = builder.add_group(GroupSpec::new("8B", GroupKind::Class).sized(27));
+    builder.declare_overlap(eight_a, eight_b, Overlap::Disjoint);
+
+    let reading = builder.add_section(
+        SectionSpec::new("English 8A")
+            .at(campus)
+            .of_subject(english)
+            .schedule(resolved(schedule))
+            .taught_by(first)
+            .taught_to(eight_a)
+            .declares_periods(2),
+    );
+    builder.add_activities(reading, &[1, 1]);
+
+    // Two groups: one occurrence, two group cells.
+    let laboratory = builder.add_section(
+        SectionSpec::new("Science 8AB")
+            .at(campus)
+            .of_subject(science)
+            .schedule(resolved(schedule))
+            .taught_by(second)
+            .taught_to(eight_a)
+            .taught_to(eight_b)
+            .declares_periods(2),
+    );
+    builder.add_activities(laboratory, &[2]);
+
+    let tutorial = builder.add_section(
+        SectionSpec::new("English 8B")
+            .at(campus)
+            .of_subject(english)
+            .schedule(resolved(schedule))
+            .taught_by(third)
+            .taught_to(eight_b)
+            .declares_periods(1),
+    );
+    builder.add_activities(tutorial, &[1]);
+
+    one_problem(
+        FixtureKind::ScatteredGroupDay,
+        seed,
+        builder.finish(),
+        Expectations {
+            notes: vec![
+                "A-09's fixture. Two sections taught to 8A by different teachers, so the \
+                 group's day can be broken while no single teacher's is — which is what makes \
+                 this a test of the group cell rather than a second copy of the teacher one. \
+                 Science 8AB names two groups, so one occurrence sits in two group cells and a \
+                 footprint returning only the first fails property B. The group measure is an \
+                 occupied-period **union**, so two overlapping lessons for one group occupy one \
+                 period and not two; a ceiling would count them twice and is measuring a \
+                 different thing."
+                    .to_owned(),
+            ],
+            ..Expectations::default()
+        },
+    )
+}
+
+/// `room-hopping`: three rooms, one teacher, one day.
+///
+/// A-10's fixture. Three single-period occurrences and three interchangeable rooms make every
+/// distinct-room count from one to three reachable by **room-only** moves — the move that
+/// changes nothing about when a lesson runs, which is the one a rule reading only the day's
+/// periods would score as free.
+///
+/// A → B → A is deliberately reachable and is **one** change, not two: the measure is distinct
+/// rooms and not chronological transitions.
+fn room_hopping(seed: u64) -> SchedulingFixture {
+    let (mut builder, campus, schedule, _slots, rooms) = comfort_school(seed, 3);
+    let science = builder.add_subject("Science");
+
+    let hopper = builder.add_teacher(TeacherFactSpec::new(&teacher_name(9)));
+    let seven = builder.add_group(GroupSpec::new("7A", GroupKind::Class).sized(30));
+
+    let section = builder.add_section(
+        SectionSpec::new("Science 7A")
+            .at(campus)
+            .of_subject(science)
+            .schedule(resolved(schedule))
+            .taught_by(hopper)
+            .taught_to(seven)
+            .declares_periods(3),
+    );
+    builder.add_activities(section, &[1, 1, 1]);
+    assert_eq!(rooms.len(), 3, "three interchangeable rooms");
+
+    one_problem(
+        FixtureKind::RoomHopping,
+        seed,
+        builder.finish(),
+        Expectations {
+            notes: vec![
+                "A-10's fixture. Three single periods and three interchangeable general rooms, \
+                 so every distinct-room count from one to three is reachable by a **room-only** \
+                 move — the move that changes nothing about when a lesson runs, and the one a \
+                 rule reading only the day's periods would score as free. A to B and back to A \
+                 is reachable and is **one** change, not two: the measure is distinct rooms and \
+                 not chronological transitions, which also means it needs no order and is \
+                 well-defined when two lessons share a slot. An arrangement using one room all \
+                 day exists."
+                    .to_owned(),
+            ],
+            ..Expectations::default()
+        },
+    )
+}
+
+/// `no-day-off`: five occurrences, five days, one teacher.
+///
+/// A-12's fixture, and it is about the **transition**: with one occurrence a day the teacher has
+/// no free day at all, and withdrawing any single one gives them exactly one. That is the
+/// nought-to-one boundary the cell has to notice, and it is reachable by withdrawing a lesson
+/// rather than by constructing a second arrangement.
+///
+/// The co-teacher holds the same five occurrences, so the rule charges two cells; the part-time
+/// teacher holds one, so they have four free days and are never charged — the control that a
+/// rule crediting days nobody works would fail.
+fn no_day_off(seed: u64) -> SchedulingFixture {
+    let (mut builder, campus, schedule, _slots, _rooms) = comfort_school(seed, 2);
+    let mathematics = builder.add_subject("Mathematics");
+
+    let full_time = builder.add_teacher(TeacherFactSpec::new(&teacher_name(10)));
+    let co_teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(11)));
+    let part_time = builder.add_teacher(TeacherFactSpec::new(&teacher_name(12)));
+
+    let nine = builder.add_group(GroupSpec::new("9C", GroupKind::Class).sized(26));
+    let ten = builder.add_group(GroupSpec::new("10C", GroupKind::Class).sized(23));
+    builder.declare_overlap(nine, ten, Overlap::Disjoint);
+
+    let daily = builder.add_section(
+        SectionSpec::new("Mathematics 9C")
+            .at(campus)
+            .of_subject(mathematics)
+            .schedule(resolved(schedule))
+            .taught_by(full_time)
+            .taught_by(co_teacher)
+            .taught_to(nine)
+            .declares_periods(5),
+    );
+    builder.add_activities(daily, &[1, 1, 1, 1, 1]);
+
+    let occasional = builder.add_section(
+        SectionSpec::new("Mathematics 10C")
+            .at(campus)
+            .of_subject(mathematics)
+            .schedule(resolved(schedule))
+            .taught_by(part_time)
+            .taught_to(ten)
+            .declares_periods(1),
+    );
+    builder.add_activities(occasional, &[1]);
+
+    one_problem(
+        FixtureKind::NoDayOff,
+        seed,
+        builder.finish(),
+        Expectations {
+            notes: vec![
+                "A-12's fixture, and it is about the transition. Five occurrences and five \
+                 cycle days mean a teacher with one a day has no free day at all, and \
+                 withdrawing any single one gives them exactly one — the nought-to-one boundary \
+                 the cell has to notice, reachable by a withdrawal rather than by a second \
+                 arrangement. The section is co-taught, so the rule charges two cells. The \
+                 part-time teacher holds one lesson and therefore four free days and is never \
+                 charged: the control a rule crediting days nobody works would fail."
+                    .to_owned(),
+            ],
+            ..Expectations::default()
+        },
+    )
+}
+
+/// `no-free-block`: a day with nowhere left to put an unbroken free run.
+///
+/// A-12's free afternoon and A-13's unbroken break, which are one shape. Six single-period
+/// occurrences for one teacher over a nine-period day — eight teaching periods and a break — so
+/// the free periods can be left **scattered** (no run of three anywhere) or **gathered** (a run
+/// of four in the afternoon), and the rule distinguishes the two while a count of free periods
+/// alone would not.
+///
+/// It is also where `free-block`'s **non-monotonicity** is reachable: at `periods = 3, count = 2`
+/// one unbroken run of eight is a single qualifying run, and placing a lesson in the middle of it
+/// splits it into two — so a placement *improves* the cell. That is the counterexample Stage 4's
+/// construction early exit had to be narrowed for.
+fn no_free_block(seed: u64) -> SchedulingFixture {
+    let (mut builder, campus, schedule, _slots, _rooms) = comfort_school(seed, 2);
+    let humanities = builder.add_subject("Humanities");
+
+    let busy = builder.add_teacher(TeacherFactSpec::new(&teacher_name(13)));
+    let group = builder.add_group(GroupSpec::new("13A", GroupKind::Class).sized(21));
+
+    let section = builder.add_section(
+        SectionSpec::new("Humanities 13A")
+            .at(campus)
+            .of_subject(humanities)
+            .schedule(resolved(schedule))
+            .taught_by(busy)
+            .taught_to(group)
+            .declares_periods(6),
+    );
+    builder.add_activities(section, &[1, 1, 1, 1, 1, 1]);
+
+    one_problem(
+        FixtureKind::NoFreeBlock,
+        seed,
+        builder.finish(),
+        Expectations {
+            notes: vec![
+                "A-12's free afternoon and A-13's unbroken break, which are one shape. Six \
+                 single periods over a nine-period day — eight teaching periods and a break — so \
+                 the free periods can be left scattered, with no run of three anywhere, or \
+                 gathered into a run of four; the rule distinguishes the two while a count of \
+                 free periods alone would not. The break counts towards a run, because a period \
+                 no lesson may be placed in is free time like any other. It is also where the \
+                 rule's non-monotonicity is reachable: at three periods and a count of two, one \
+                 unbroken run of eight is a single qualifying run and placing a lesson in the \
+                 middle of it splits the run in two, so the placement improves the cell. That is \
+                 the counterexample Stage 4's construction early exit had to be narrowed for."
+                    .to_owned(),
+            ],
             ..Expectations::default()
         },
     )

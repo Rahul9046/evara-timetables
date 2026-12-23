@@ -243,6 +243,34 @@ impl<'p> IncrementalScorer<'p> {
         self.score
     }
 
+    /// Whether the relief from placing an **unplaced** occurrence is the same wherever it goes,
+    /// for every rule in force.
+    ///
+    /// # What this is for
+    ///
+    /// M14 Stage 4's construction and its `PlaceUnplaced` move both stop walking candidates at
+    /// one that introduces no violation at all, on the argument that an unplaced occurrence's
+    /// delta decomposes as `R - cost(c)` with `R` candidate-independent and `cost(c)` at least
+    /// nought — so a candidate costing nothing attains the maximum. The premise is that no rule
+    /// can be *improved* by **where** the occurrence goes rather than by whether it goes
+    /// anywhere, and Stage 5 broke it for three rules: a gap a placement can fill, and a free
+    /// run a placement can split in two.
+    /// [`ConstraintType::relief_depends_on_placement`](evara_core::scheduling::ConstraintType::relief_depends_on_placement)
+    /// carries the worked counterexamples.
+    ///
+    /// Answered here rather than in the solver because the rule set is what decides it, and the
+    /// scorer is what holds the rule set. Computed from
+    /// [`CompiledConstraint::constraint_type`] alone, so it is a property of the configuration
+    /// and not of the arrangement — which is why the search may read it once and trust it for
+    /// the whole run.
+    #[must_use]
+    pub fn relief_is_candidate_independent(&self) -> bool {
+        !self
+            .constraints
+            .iter()
+            .any(|constraint| constraint.constraint_type.relief_depends_on_placement())
+    }
+
     /// Whether the current arrangement breaks no hard rule.
     ///
     /// Deliberately not `is_feasible` or `is_valid`, for `CONSTRAINT-ENGINE.md` §6's reason: a

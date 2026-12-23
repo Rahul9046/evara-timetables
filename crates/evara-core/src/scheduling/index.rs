@@ -140,6 +140,17 @@ dense_index!(
     "student"
 );
 dense_index!(
+    /// A subject of the school being solved.
+    ///
+    /// The head of the `subject -> course -> class_section -> activity` chain, and a
+    /// **scheduling** input since M14 Stage 5: `subject-time-window` asks which subject a
+    /// section teaches, and `max-per-day` partitions its cells by it. ADR 0037 §2 permits the
+    /// widening because an evaluator reads it; the *label* a report prints stays in
+    /// [`display`](super::display), which is a different question with a different owner.
+    SubjectIx,
+    "subject"
+);
+dense_index!(
     /// A class section: the thing that has teachers, an audience and a room requirement.
     SectionIx,
     "section"

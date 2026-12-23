@@ -81,17 +81,21 @@ fn the_serialised_name_matches_the_key() {
 
 #[test]
 fn an_unimplemented_key_is_unknown_rather_than_guessed_at() {
-    // `CONSTRAINTS.md` specifies about sixty types and thirteen are implemented. A stored
+    // `CONSTRAINTS.md` specifies about sixty types and twenty-two are implemented. A stored
     // row naming one of the other forty-odd must be reported, not approximated.
     //
-    // `preferred-time` left this list in M14 Stage 3, which is the whole point of the list:
-    // the keys here are a statement about *this build*, and a type graduating off it is a
-    // visible line in a reviewed diff rather than a test that quietly kept passing.
+    // `preferred-time` left this list in M14 Stage 3 and nine more left it in Stage 5, which
+    // is the whole point of the list: the keys here are a statement about *this build*, and a
+    // type graduating off it is a visible line in a reviewed diff rather than a test that
+    // quietly kept passing.
     for key in [
         "room-capacity",
         "resource-clash",
-        "spread-across-days",
-        "subject-time-window",
+        "same-period",
+        "different-day",
+        "campus-travel-time",
+        "group-day-bounds",
+        "teacher-balanced-load",
         "",
         "Teacher-Clash",
     ] {
@@ -108,14 +112,17 @@ fn an_unimplemented_key_is_unknown_rather_than_guessed_at() {
 // =======================================================================================
 
 #[test]
-fn ten_types_are_hard_and_two_are_medium() {
+fn ten_types_are_hard_two_are_medium_and_ten_are_soft() {
     // `SCHEDULING-ARCHITECTURE-DECISIONS.md` §6's split, asserted rather than assumed. The
     // original M5 brief called `activity-scheduled` hard; the accepted record makes it MEDIUM,
     // and this is the test that stops it drifting back.
     //
     // M14 Stage 2 added two HARD ceilings — the roadmap's choice, and safe during
     // construction because a load only ever moves *towards* a limit — and `periods-per-cycle`
-    // at MEDIUM, which is `SOLVER.md` §3's own example of what that level is for.
+    // at MEDIUM, which is `SOLVER.md` §3's own example of what that level is for. Stage 5
+    // added **nine SOFT** ones and nothing else: every one of them is a preference about the
+    // shape of a timetable rather than a statement about whether it is usable, so the hard and
+    // medium counts are unchanged and that is asserted rather than assumed.
     let hard: Vec<&str> = ConstraintType::all()
         .iter()
         .filter(|k| k.default_level() == ConstraintLevel::Hard)
@@ -143,8 +150,7 @@ fn ten_types_are_hard_and_two_are_medium() {
     );
     // **The MVP's "nothing is soft" is over, and deliberately so.** It held for nine
     // milestones and `POST-M12-FUNCTIONAL-GAP-ANALYSIS.md` named it as the gap M14 exists to
-    // close; asserting exactly one soft type keeps the next one a decision rather than a
-    // drift.
+    // close; listing the soft types by name keeps the next one a decision rather than a drift.
     let soft: Vec<&str> = ConstraintType::all()
         .iter()
         .filter(|k| k.default_level() == ConstraintLevel::Soft)
@@ -152,9 +158,48 @@ fn ten_types_are_hard_and_two_are_medium() {
         .collect();
     assert_eq!(
         soft,
-        vec!["preferred-time"],
-        "exactly one soft type, and it is Stage 3's"
+        vec![
+            "preferred-time",
+            "subject-time-window",
+            "spread-across-days",
+            "max-per-day",
+            "teacher-max-consecutive",
+            "teacher-min-gaps",
+            "group-min-gaps",
+            "teacher-room-stability",
+            "teacher-free-day",
+            "free-block",
+        ],
+        "Stage 3's one and Stage 5's nine, in catalogue order"
     );
+}
+
+#[test]
+fn only_the_three_non_monotonic_rules_say_their_relief_depends_on_placement() {
+    // Stage 4's construction early exit rests on the relief from placing an occurrence being
+    // the **same wherever it goes**. Three of Stage 5's rules break that, each with a worked
+    // counterexample in `ConstraintType::relief_depends_on_placement`'s own documentation, and
+    // the certificate is narrowed over exactly those three rather than removed.
+    //
+    // Listing them by name is what stops the next counting rule inheriting `false` silently —
+    // the same failure mode `dependency()` was made a trait member to prevent.
+    let relieved: Vec<&str> = ConstraintType::all()
+        .iter()
+        .filter(|k| k.relief_depends_on_placement())
+        .map(|k| k.key())
+        .collect();
+    assert_eq!(
+        relieved,
+        vec!["teacher-min-gaps", "group-min-gaps", "free-block"],
+        "a gap a placement can fill, and a free run a placement can split"
+    );
+
+    // And the two that most look as though they belong on that list and do not: a run can only
+    // lengthen and a distinct-room set can only grow, so placing a lesson can never *reduce*
+    // either penalty and the early exit stays sound with them in force.
+    assert!(!ConstraintType::TeacherMaxConsecutive.relief_depends_on_placement());
+    assert!(!ConstraintType::TeacherRoomStability.relief_depends_on_placement());
+    assert!(!ConstraintType::TeacherFreeDay.relief_depends_on_placement());
 }
 
 #[test]
@@ -208,7 +253,7 @@ fn a_penalty_lands_only_in_its_own_level() {
 // =======================================================================================
 
 #[test]
-fn nine_types_are_mandatory_three_are_optional_and_none_is_narrowable() {
+fn nine_types_are_mandatory_thirteen_are_optional_and_none_is_narrowable() {
     // The answer to the brief's §8: the MVP set is mandatory in the registry, not stored as
     // rows, so there is no row whose deletion could disable a safety rule.
     //
@@ -235,9 +280,18 @@ fn nine_types_are_mandatory_three_are_optional_and_none_is_narrowable() {
             "teacher-max-per-day",
             "teacher-max-per-cycle",
             "periods-per-cycle",
-            "preferred-time"
+            "preferred-time",
+            "subject-time-window",
+            "spread-across-days",
+            "max-per-day",
+            "teacher-max-consecutive",
+            "teacher-min-gaps",
+            "group-min-gaps",
+            "teacher-room-stability",
+            "teacher-free-day",
+            "free-block",
         ],
-        "M14 Stage 2's three and Stage 3's one, and nothing else"
+        "M14 Stage 2's three, Stage 3's one and Stage 5's nine, and nothing else"
     );
 
     for kind in ConstraintType::all() {
@@ -325,7 +379,7 @@ fn every_type_belongs_to_a_family_and_every_family_has_a_member() {
         assert_ne!(family.label().trim(), "");
     }
     let keys: Vec<&str> = ConstraintFamily::all().iter().map(|f| f.key()).collect();
-    assert_eq!(keys.len(), 4, "four families hold the twelve types");
+    assert_eq!(keys.len(), 5, "five families hold the twenty-two types");
     for key in &keys {
         assert_eq!(*key, key.to_lowercase(), "{key} must be kebab-case");
         assert_eq!(keys.iter().filter(|other| *other == key).count(), 1);
@@ -392,7 +446,7 @@ fn the_three_levels_are_listed_strongest_first() {
 }
 
 #[test]
-fn exactly_four_types_read_options() {
+fn exactly_eleven_types_read_options() {
     // Drives `takes_parameters` on the configuration screen, which is how a form says
     // "nothing to configure" rather than rendering an empty box.
     let readers: Vec<&str> = ConstraintType::all()
@@ -406,8 +460,25 @@ fn exactly_four_types_read_options() {
             "duration-contiguous",
             "teacher-max-per-day",
             "teacher-max-per-cycle",
-            "preferred-time"
+            "preferred-time",
+            "subject-time-window",
+            "max-per-day",
+            "teacher-max-consecutive",
+            "teacher-min-gaps",
+            "group-min-gaps",
+            "teacher-free-day",
+            "free-block",
         ]
+    );
+    // Stage 5's two parameterless rules, which must stay off that list: a form offering an
+    // empty box is worse than one saying there is nothing to configure.
+    assert!(
+        !ConstraintType::SpreadAcrossDays.reads_options(),
+        "the pair penalty is the whole rule — D51 left it with nothing to tune"
+    );
+    assert!(
+        !ConstraintType::TeacherRoomStability.reads_options(),
+        "one room a day is the target and there is no second number to state"
     );
     assert!(
         !ConstraintType::PeriodsPerCycle.reads_options(),

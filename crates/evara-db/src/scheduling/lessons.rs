@@ -33,7 +33,7 @@
 use evara_core::scheduling::{
     ActivityFact, AttendanceFloor, DurationPeriods, ExpectedAttendance, GroupFact, GroupIx,
     GroupMask, MaterialisedGrid, OverlapRelation, RoomFact, SchedulingContext, SectionFact,
-    TeacherIx,
+    SubjectFact, TeacherIx,
 };
 use rusqlite::Connection;
 use uuid::Uuid;
@@ -69,6 +69,13 @@ pub(super) struct SectionRow {
     pub(super) name: String,
     /// The campus it is taught at, when the school has said.
     pub(super) campus: Option<evara_core::scheduling::CampusIx>,
+    /// The subject its course belongs to.
+    ///
+    /// Interned from the same `subject` row `SECTION_CHAIN` already joins — one more column on
+    /// one query, no second read and no migration. Read by `subject-time-window` and by
+    /// `max-per-day`'s cell key; [`SubjectFact`](evara_core::scheduling::SubjectFact) is where
+    /// the decision to make it a scheduling input rather than a display label is recorded.
+    pub(super) subject: evara_core::scheduling::SubjectIx,
     /// The room type its course requires.
     pub(super) required_room_type: Option<evara_core::scheduling::RoomTypeIx>,
     /// What the course declared it needs per cycle.
@@ -82,10 +89,11 @@ pub(super) fn section_rows(
     conn: &Connection,
     selection: &SchedulingSelection,
     index: &mut ProblemIndex,
-) -> Result<Vec<SectionRow>> {
+) -> Result<(Vec<SectionRow>, Vec<SubjectFact>)> {
     let mut stmt = conn.prepare(&format!(
         "SELECT cs.id, cs.name, cs.campus_id, co.required_room_type_id, co.periods_per_cycle,
-                (SELECT COUNT(*) FROM class_enrolment ce WHERE ce.class_section_id = cs.id)
+                (SELECT COUNT(*) FROM class_enrolment ce WHERE ce.class_section_id = cs.id),
+                su.id, su.name
          FROM class_section cs
          {SECTION_CHAIN}
          WHERE su.school_id = ?1 AND {IN_SCOPE_TERM}
@@ -101,14 +109,24 @@ pub(super) fn section_rows(
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, Option<i64>>(4)?,
                 row.get::<_, i64>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
             ))
         },
     )?;
 
     let mut out = Vec::new();
+    let mut subjects: Vec<(evara_core::scheduling::SubjectIx, Uuid, String)> = Vec::new();
     for row in rows {
-        let (raw, name, raw_campus, raw_type, declared, enrolled) = row?;
+        let (raw, name, raw_campus, raw_type, declared, enrolled, raw_subject, subject_name) = row?;
         let id = parse_id_text("class_section.id", &raw)?;
+        // Interned here rather than in a pass of its own, so a subject's index is its first
+        // appearance in `SECTION_ORDER` -- which orders by subject name first, making the
+        // subject table's order the order a reader of the Lessons screen sees. Interning is
+        // idempotent, so the second section of one subject reuses the index.
+        let subject_id = parse_id_text("subject.id", &raw_subject)?;
+        let subject = index.subjects.intern(subject_id);
+        subjects.push((subject, subject_id, subject_name));
         let campus = raw_campus
             .map(|raw| parse_id_text("class_section.campus_id", &raw))
             .transpose()?
@@ -123,13 +141,25 @@ pub(super) fn section_rows(
         out.push(SectionRow {
             id,
             name,
+            subject,
             campus,
             required_room_type,
             declared_periods_per_cycle: declared,
             individually_enrolled: enrolled,
         });
     }
-    Ok(out)
+
+    // One fact per interned subject, in index order. Built from what was interned rather than
+    // from a second query, so the table and the indices cannot disagree about either their
+    // membership or their order -- the property `ProblemIndex::counts` asserts for every other
+    // table.
+    let mut facts: Vec<Option<SubjectFact>> = vec![None; index.subjects.len()];
+    for (at, id, name) in subjects {
+        if let Some(slot) = facts.get_mut(at.get()) {
+            *slot = Some(SubjectFact { id, name });
+        }
+    }
+    Ok((out, facts.into_iter().flatten().collect()))
 }
 
 /// Who teaches each in-scope section, by section index.
@@ -301,6 +331,7 @@ pub(super) fn sections(
             SectionFact {
                 id: row.id,
                 name: row.name,
+                subject: row.subject,
                 campus: row.campus,
                 bell_schedule: grid.resolve(context, row.campus),
                 teachers,

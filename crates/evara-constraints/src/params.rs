@@ -28,7 +28,10 @@
 //! [`parse`] is where the second factor is enforced. A schema that declared the field and
 //! omitted the bound would leave the arithmetic resting on nothing.
 
-use evara_core::scheduling::{ConstraintError, ConstraintOptions, ConstraintType};
+use evara_core::scheduling::{
+    BlockScope, ConstraintError, ConstraintOptions, ConstraintType, WindowSense,
+};
+use uuid::Uuid;
 
 /// The schema for a type that takes nothing.
 const NO_PARAMETERS: &str = r#"{
@@ -103,6 +106,160 @@ const PREFERRED_TIME: &str = r#"{
   "additionalProperties": false
 }"#;
 
+/// The schema for `subject-time-window`.
+///
+/// **The first schema with an array in it**, and the reason the generated form needed a
+/// (small) extension. Two things it declares that nothing before it did:
+///
+/// - `required`, because there is no window and no sense that is right by default. A rule
+///   configured with no subjects would apply to nothing, and one with no sense would mean the
+///   opposite of what half of its configurers intended.
+/// - `x-evara-choices`, a vendor keyword naming **where the choices come from**. An unknown
+///   keyword is ignored by any JSON Schema validator, so the document stays valid; the form
+///   reads it to draw a subject picker off this school's own subjects rather than a free-text
+///   box somebody would paste a UUID into. `minItems` is what makes "nonempty" a schema fact
+///   and not only a parser one.
+const SUBJECT_TIME_WINDOW: &str = r#"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "When a subject is taught",
+  "type": "object",
+  "properties": {
+    "subjects": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1000,
+      "items": { "type": "string" },
+      "x-evara-choices": "subjects",
+      "title": "Subjects this applies to",
+      "description": "Choose the subjects whose lessons this rule is about. A subject you later remove is reported in the findings rather than silently ignored."
+    },
+    "periodOrdinals": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1000,
+      "items": { "type": "integer", "minimum": 1, "maximum": 10000 },
+      "x-evara-choices": "periodOrdinals",
+      "title": "Periods",
+      "description": "Periods are counted by their position in the bell schedule a lesson runs under, so at a school with two schedules period 1 means each schedule's own first period."
+    },
+    "sense": {
+      "type": "string",
+      "enum": ["PREFER", "AVOID"],
+      "title": "Teach in these periods, or keep out of them",
+      "description": "Prefer charges every period the lesson occupies outside the chosen set; avoid charges every period it occupies inside it. There is no default, because the two are opposites."
+    }
+  },
+  "required": ["subjects", "periodOrdinals", "sense"],
+  "additionalProperties": false
+}"#;
+
+/// The schema for `max-per-day`.
+const MAX_PER_DAY: &str = r#"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Lessons of one subject a day",
+  "type": "object",
+  "properties": {
+    "max": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000,
+      "title": "Lessons of one subject a group may have in a day",
+      "description": "Lessons are counted, not periods, so a double period counts once. Every section of that subject the group attends counts towards the same total. Zero means the group should not meet the subject on any single day at all."
+    }
+  },
+  "required": ["max"],
+  "additionalProperties": false
+}"#;
+
+/// The schema for `teacher-max-consecutive`.
+const TEACHER_MAX_CONSECUTIVE: &str = r#"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Teaching periods in a row",
+  "type": "object",
+  "properties": {
+    "max": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000,
+      "title": "Periods a teacher may teach in an unbroken run",
+      "description": "A break, a free period and a lesson at another campus all end a run. Each period beyond the limit, in each run, costs once."
+    }
+  },
+  "required": ["max"],
+  "additionalProperties": false
+}"#;
+
+/// The schema the two gap rules share.
+///
+/// One schema for `teacher-min-gaps` and `group-min-gaps` because the parameter means the same
+/// thing to both — which is the test this codebase applies before two rules may share a field.
+const MIN_GAPS: &str = r#"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Gaps in a day",
+  "type": "object",
+  "properties": {
+    "maxGapsPerDay": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000,
+      "title": "Idle periods allowed in one day",
+      "description": "Leave this empty to count every idle period between the first and last lesson of a day. Set it to allow that many before anything is charged. Periods before the first lesson and after the last are never counted."
+    }
+  },
+  "additionalProperties": false
+}"#;
+
+/// The schema for `teacher-free-day`.
+const TEACHER_FREE_DAY: &str = r#"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Whole days free for a teacher",
+  "type": "object",
+  "properties": {
+    "days": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000,
+      "default": 1,
+      "title": "Cycle days a teacher should have no teaching on",
+      "description": "Only days one of the teacher's own bell schedules runs on are counted, so a teacher who cannot work a day is not credited with having it off. Each day short of the number asked for costs once."
+    }
+  },
+  "additionalProperties": false
+}"#;
+
+/// The schema for `free-block`.
+const FREE_BLOCK: &str = r#"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Unbroken free time",
+  "type": "object",
+  "properties": {
+    "periods": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000,
+      "title": "How many periods in a row make a block",
+      "description": "A free afternoon is usually three or four periods; a real break is one or two. There is no default, because a block means different lengths at different schools."
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000,
+      "default": 1,
+      "title": "How many such blocks are wanted",
+      "description": "Each block short of this costs once. Blocks are counted whole: one long free run is one block, not several overlapping ones."
+    },
+    "scope": {
+      "type": "string",
+      "enum": ["DAY", "CYCLE"],
+      "default": "DAY",
+      "title": "Wanted every day, or once across the cycle",
+      "description": "Day asks for the blocks on every day the person or group actually works. Cycle asks for them once in total, wherever they fall. A block never spans two days either way."
+    }
+  },
+  "required": ["periods"],
+  "additionalProperties": false
+}"#;
+
 /// The JSON Schema for one constraint type's parameters.
 #[must_use]
 pub fn schema_of(constraint_type: ConstraintType) -> &'static str {
@@ -110,6 +267,12 @@ pub fn schema_of(constraint_type: ConstraintType) -> &'static str {
         ConstraintType::DurationContiguous => DURATION_CONTIGUOUS,
         ConstraintType::TeacherMaxPerDay | ConstraintType::TeacherMaxPerCycle => TEACHER_CEILING,
         ConstraintType::PreferredTime => PREFERRED_TIME,
+        ConstraintType::SubjectTimeWindow => SUBJECT_TIME_WINDOW,
+        ConstraintType::MaxPerDay => MAX_PER_DAY,
+        ConstraintType::TeacherMaxConsecutive => TEACHER_MAX_CONSECUTIVE,
+        ConstraintType::TeacherMinGaps | ConstraintType::GroupMinGaps => MIN_GAPS,
+        ConstraintType::TeacherFreeDay => TEACHER_FREE_DAY,
+        ConstraintType::FreeBlock => FREE_BLOCK,
         ConstraintType::TeacherClash
         | ConstraintType::StudentClash
         | ConstraintType::RoomClash
@@ -118,7 +281,9 @@ pub fn schema_of(constraint_type: ConstraintType) -> &'static str {
         | ConstraintType::NoTeachingInPeriod
         | ConstraintType::ActivityFixed
         | ConstraintType::ActivityScheduled
-        | ConstraintType::PeriodsPerCycle => NO_PARAMETERS,
+        | ConstraintType::PeriodsPerCycle
+        | ConstraintType::SpreadAcrossDays
+        | ConstraintType::TeacherRoomStability => NO_PARAMETERS,
     }
 }
 
@@ -199,6 +364,7 @@ pub(crate) fn parse(
                 options.unpreferred_weight =
                     preference_weight(held, "unpreferredWeight", &invalid)?;
             }
+            _ if stage_five(constraint_type, field, held, &mut options, &invalid)? => {}
             _ => {
                 return Err(invalid(format!(
                     "`{field}` is not a parameter of this rule"
@@ -206,7 +372,244 @@ pub(crate) fn parse(
             }
         }
     }
+    missing(constraint_type, object, &invalid)?;
     Ok(options)
+}
+
+/// Reads one of M14 Stage 5's eleven parameter fields, or says it was none of them.
+///
+/// Lifted out of [`parse`] rather than inlined, because nine new rules would otherwise have made
+/// one function the whole of this module. The split is by **stage** rather than by rule, which
+/// keeps each arm beside the ones it was reviewed with and leaves the dispatch in `parse` one
+/// readable match.
+///
+/// Returns `Ok(false)` when `field` is none of this stage's, which is what lets `parse` fall
+/// through to its own refusal — so an unknown field is still an error naming the field, and
+/// never a silently ignored setting.
+///
+/// # Errors
+///
+/// [`ConstraintError::InvalidParams`] for a value of the wrong kind, one out of range, or — for
+/// the two enumerations — one that is not a value the rule names.
+fn stage_five(
+    constraint_type: ConstraintType,
+    field: &str,
+    held: &serde_json::Value,
+    options: &mut ConstraintOptions,
+    invalid: &impl Fn(String) -> ConstraintError,
+) -> Result<bool, ConstraintError> {
+    match (constraint_type, field) {
+        (ConstraintType::SubjectTimeWindow, "subjects") => {
+            options.window_subjects = subject_list(held, invalid)?;
+        }
+        (ConstraintType::SubjectTimeWindow, "periodOrdinals") => {
+            options.window_periods = ordinal_list(held, invalid)?;
+        }
+        (ConstraintType::SubjectTimeWindow, "sense") => {
+            options.window_sense = held
+                .as_str()
+                .and_then(WindowSense::from_stored)
+                .ok_or_else(|| {
+                    invalid(String::from(
+                        "`sense` must be either \"PREFER\" or \"AVOID\"",
+                    ))
+                })?;
+        }
+        (ConstraintType::MaxPerDay, "max") => {
+            options.max_per_day = counted(held, "max", 0, invalid)?;
+        }
+        (ConstraintType::TeacherMaxConsecutive, "max") => {
+            options.max_consecutive = counted(held, "max", 0, invalid)?;
+        }
+        (ConstraintType::TeacherMinGaps | ConstraintType::GroupMinGaps, "maxGapsPerDay") => {
+            // `null` is the explicit "no allowance", which is the field's absence written out --
+            // the same three-state reading `maxPeriods` has, and a form that clears the box
+            // sends it.
+            options.max_gaps_per_day = if held.is_null() {
+                None
+            } else {
+                Some(counted(held, "maxGapsPerDay", 0, invalid)?)
+            };
+        }
+        (ConstraintType::TeacherFreeDay, "days") => {
+            options.free_days = counted(held, "days", 0, invalid)?;
+        }
+        (ConstraintType::FreeBlock, "periods") => {
+            options.block_periods = counted(held, "periods", 1, invalid)?;
+        }
+        (ConstraintType::FreeBlock, "count") => {
+            options.block_count = counted(held, "count", 0, invalid)?;
+        }
+        (ConstraintType::FreeBlock, "scope") => {
+            options.block_scope =
+                held.as_str()
+                    .and_then(BlockScope::from_stored)
+                    .ok_or_else(|| {
+                        invalid(String::from("`scope` must be either \"DAY\" or \"CYCLE\""))
+                    })?;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Refuses a stored row that omits a parameter its rule has no default for.
+///
+/// **Three rules require something**, and each for the same kind of reason: there is no value
+/// that is right by default. A window with no subjects applies to nothing; a sense has two
+/// opposite readings; a block length means three periods at one school and one at another; and
+/// a `max` nobody stated is a limit nobody set.
+///
+/// Read from the schema's own `required` list rather than from a second list here, so the form
+/// that marks a field required and the parser that refuses it missing cannot drift — which is
+/// the drift ADR 0005 calls *"a real defect class"*.
+fn missing(
+    constraint_type: ConstraintType,
+    object: &serde_json::Map<String, serde_json::Value>,
+    invalid: &impl Fn(String) -> ConstraintError,
+) -> Result<(), ConstraintError> {
+    let schema: serde_json::Value = serde_json::from_str(schema_of(constraint_type))
+        .map_err(|error| invalid(format!("this rule's own schema does not parse ({error})")))?;
+    let Some(required) = schema["required"].as_array() else {
+        return Ok(());
+    };
+    for field in required.iter().filter_map(serde_json::Value::as_str) {
+        if !object.contains_key(field) {
+            return Err(invalid(format!(
+                "`{field}` is required by this rule and was not given"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A non-negative whole number with a floor and the shared ceiling, refused rather than clamped.
+///
+/// Six of Stage 5's parameters are counts with identical validation, so they share it — the
+/// alternative is six copies and the place two of the bounds eventually differ. **Refused and
+/// never clamped**, because silently lowering a number a school typed would make its timetable
+/// score differently from the configuration it can see.
+fn counted(
+    held: &serde_json::Value,
+    field: &str,
+    floor: i64,
+    invalid: &impl Fn(String) -> ConstraintError,
+) -> Result<i64, ConstraintError> {
+    let value = held
+        .as_i64()
+        .ok_or_else(|| invalid(format!("`{field}` must be a whole number")))?;
+    if value < floor {
+        return Err(invalid(format!("`{field}` cannot be less than {floor}")));
+    }
+    if value > ConstraintOptions::MAX_PERIODS {
+        return Err(invalid(format!(
+            "`{field}` must be {} or less",
+            ConstraintOptions::MAX_PERIODS
+        )));
+    }
+    Ok(value)
+}
+
+/// The `subjects` array: non-empty, bounded, well-formed identifiers, no repeats.
+///
+/// A malformed identifier is **refused**, not dropped: `CLAUDE.md`'s rule about a persisted
+/// identifier that will not parse is corruption rather than input. A repeat is refused too —
+/// the rule would behave identically with or without it, so accepting one would leave somebody
+/// believing they had configured something.
+///
+/// Whether the subject *exists in this school* is deliberately **not** checked here. This
+/// function has no school: `params::parse` runs in `evara-constraints`, which cannot read a
+/// database, and the registry compiles a row before any problem exists. Existence is checked at
+/// the two boundaries that can see it — the repository, through `constraintScopeOrphans`' own
+/// path, and the evaluator, which narrows and discloses the count in its finding.
+fn subject_list(
+    held: &serde_json::Value,
+    invalid: &impl Fn(String) -> ConstraintError,
+) -> Result<Vec<Uuid>, ConstraintError> {
+    let entries = held
+        .as_array()
+        .ok_or_else(|| invalid(String::from("`subjects` must be a list")))?;
+    if entries.is_empty() {
+        return Err(invalid(String::from(
+            "`subjects` must name at least one subject: a rule that applies to no subject \
+             would do nothing, which is what switching it off is for",
+        )));
+    }
+    if entries.len() > ConstraintOptions::MAX_WINDOW_ENTRIES {
+        return Err(invalid(format!(
+            "`subjects` must hold {} entries or fewer",
+            ConstraintOptions::MAX_WINDOW_ENTRIES
+        )));
+    }
+    let mut found = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let text = entry.as_str().ok_or_else(|| {
+            invalid(String::from(
+                "every entry of `subjects` must be an identifier",
+            ))
+        })?;
+        let id = Uuid::parse_str(text).map_err(|_| {
+            invalid(format!(
+                "`{text}` is not a well-formed identifier, so Evara cannot tell which subject \
+                 it was meant to name"
+            ))
+        })?;
+        if found.contains(&id) {
+            return Err(invalid(String::from(
+                "`subjects` names the same subject twice",
+            )));
+        }
+        found.push(id);
+    }
+    Ok(found)
+}
+
+/// The `periodOrdinals` array: non-empty, bounded, from 1, no repeats.
+fn ordinal_list(
+    held: &serde_json::Value,
+    invalid: &impl Fn(String) -> ConstraintError,
+) -> Result<Vec<i64>, ConstraintError> {
+    let entries = held
+        .as_array()
+        .ok_or_else(|| invalid(String::from("`periodOrdinals` must be a list")))?;
+    if entries.is_empty() {
+        return Err(invalid(String::from(
+            "`periodOrdinals` must name at least one period: a window of no periods is not a \
+             window",
+        )));
+    }
+    if entries.len() > ConstraintOptions::MAX_WINDOW_ENTRIES {
+        return Err(invalid(format!(
+            "`periodOrdinals` must hold {} entries or fewer",
+            ConstraintOptions::MAX_WINDOW_ENTRIES
+        )));
+    }
+    let mut found: Vec<i64> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let ordinal = entry.as_i64().ok_or_else(|| {
+            invalid(String::from(
+                "every entry of `periodOrdinals` must be a whole number",
+            ))
+        })?;
+        if ordinal < 1 {
+            return Err(invalid(String::from(
+                "a period ordinal counts from 1, so 0 and below name no period",
+            )));
+        }
+        if ordinal > ConstraintOptions::MAX_PERIOD_ORDINAL {
+            return Err(invalid(format!(
+                "a period ordinal must be {} or less",
+                ConstraintOptions::MAX_PERIOD_ORDINAL
+            )));
+        }
+        if found.contains(&ordinal) {
+            return Err(invalid(String::from(
+                "`periodOrdinals` names the same period twice",
+            )));
+        }
+        found.push(ordinal);
+    }
+    Ok(found)
 }
 
 /// One of `preferred-time`'s two weights, bounded and never clamped.
@@ -285,28 +688,22 @@ mod tests {
                 // A value of the type the schema declares, read **from the schema** rather
                 // than from a list here — which is the whole point of the test: a new
                 // parameter whose type nobody taught this loop about fails loudly.
-                let declared_type = schema["properties"][field]["type"]
-                    .as_str()
-                    .unwrap_or_else(|| panic!("{} declares `{field}` with no type", kind.key()));
-                let value = match declared_type {
-                    "boolean" => String::from("true"),
-                    "integer" | "number" => String::from("1"),
-                    "string" => String::from("\"x\""),
-                    other => panic!(
-                        "{} declares `{field}` as {other}, which this test does not know how                          to supply a value for",
-                        kind.key()
-                    ),
-                };
-                let json = format!("{{\"{field}\": {value}}}");
+                let value = sample_for(*kind, &schema["properties"][field], field);
+                // A rule with `required` fields refuses an object holding only one of them,
+                // which is the point of `required` -- so the field is offered inside a
+                // *complete* object and the assertion is still "the parser accepts it".
+                let json = complete_object(*kind, &schema, field, &value);
                 assert!(
                     parse(*kind, &json).is_ok(),
-                    "{} declares `{field}` and the parser rejected it",
-                    kind.key()
+                    "{} declares `{field}` and the parser rejected {json}: {:?}",
+                    kind.key(),
+                    parse(*kind, &json).err()
                 );
             }
 
+            let intrusive = complete_object(*kind, &schema, "notAField", "true");
             assert!(
-                parse(*kind, "{\"notAField\": true}").is_err(),
+                parse(*kind, &intrusive).is_err(),
                 "{} accepted a field it does not declare",
                 kind.key()
             );
@@ -314,13 +711,268 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_object_gives_the_defaults() {
+    fn an_empty_object_gives_the_defaults_unless_the_rule_requires_something() {
+        // **Two-sided since Stage 5**, which is a strengthening rather than a relaxation. Three
+        // rules have a parameter with no sensible default -- a window with no subjects applies
+        // to nothing, a sense has two opposite readings, a block length means three periods at
+        // one school and one at another -- so for those an empty object is *refused* and the
+        // error names the field. For every other rule it still yields exactly the defaults.
         for kind in ConstraintType::all() {
-            assert_eq!(
-                parse(*kind, "{}").expect("an empty object is always valid"),
-                ConstraintOptions::default()
+            let schema: serde_json::Value =
+                serde_json::from_str(schema_of(*kind)).expect("the schema parses");
+            let required: Vec<&str> = schema["required"]
+                .as_array()
+                .map(|list| list.iter().filter_map(serde_json::Value::as_str).collect())
+                .unwrap_or_default();
+
+            match parse(*kind, "{}") {
+                Ok(options) => {
+                    assert!(
+                        required.is_empty(),
+                        "{} requires {required:?} and accepted an empty object",
+                        kind.key()
+                    );
+                    assert_eq!(options, ConstraintOptions::default(), "{}", kind.key());
+                }
+                Err(error) => {
+                    let first = required.first().unwrap_or_else(|| {
+                        panic!(
+                            "{} requires nothing and refused an empty object",
+                            kind.key()
+                        )
+                    });
+                    let message = error.to_string();
+                    assert!(
+                        message.contains(first),
+                        "{}'s refusal must name the missing field: {message}",
+                        kind.key()
+                    );
+                }
+            }
+        }
+    }
+
+    /// A value of the kind one declared property takes, read **from the schema**.
+    ///
+    /// Read rather than listed, which is the whole point of the drift test around it: a new
+    /// parameter whose kind nobody taught this loop about fails loudly instead of being skipped.
+    fn sample_for(kind: ConstraintType, property: &serde_json::Value, field: &str) -> String {
+        if let Some(choices) = property["enum"].as_array()
+            && let Some(first) = choices.first()
+        {
+            return first.to_string();
+        }
+        let declared = property["type"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{} declares `{field}` with no type", kind.key()));
+        match declared {
+            "boolean" => String::from("true"),
+            "integer" | "number" => String::from("1"),
+            "string" => String::from("\"x\""),
+            // An array's sample comes from its `items`, recursively, so the subject list gets
+            // an identifier and the ordinal list gets a number without this test knowing which
+            // field is which.
+            "array" => {
+                let item = sample_for(kind, &property["items"], field);
+                let item = if property["x-evara-choices"] == "subjects" {
+                    String::from("\"00000000-0000-7000-8000-000000000001\"")
+                } else {
+                    item
+                };
+                format!("[{item}]")
+            }
+            other => panic!(
+                "{} declares `{field}` as {other}, which this test does not know how to supply \
+                 a value for",
+                kind.key()
+            ),
+        }
+    }
+
+    /// An object carrying every required field, plus `field` set to `value`.
+    ///
+    /// `field` may be one the schema does not declare, which is how the undeclared-field
+    /// assertion stays meaningful for a rule that requires something: the object is otherwise
+    /// valid, so the only thing left to refuse is the intruder.
+    fn complete_object(
+        kind: ConstraintType,
+        schema: &serde_json::Value,
+        field: &str,
+        value: &str,
+    ) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(required) = schema["required"].as_array() {
+            for name in required.iter().filter_map(serde_json::Value::as_str) {
+                if name == field {
+                    continue;
+                }
+                let sample = sample_for(kind, &schema["properties"][name], name);
+                parts.push(format!("\"{name}\": {sample}"));
+            }
+        }
+        parts.push(format!("\"{field}\": {value}"));
+        format!("{{{}}}", parts.join(", "))
+    }
+
+    #[test]
+    fn the_stage_five_parameters_are_read_and_their_edges_refused() {
+        use evara_core::scheduling::WindowSense;
+
+        let window = ConstraintType::SubjectTimeWindow;
+        let good = r#"{"subjects": ["00000000-0000-7000-8000-000000000001"],
+                       "periodOrdinals": [1, 2], "sense": "PREFER"}"#;
+        let options = parse(window, good).expect("a complete window is valid");
+        assert_eq!(options.window_periods, vec![1, 2]);
+        assert_eq!(options.window_sense, WindowSense::Prefer);
+        assert_eq!(options.window_subjects.len(), 1);
+
+        for (params, expected) in [
+            (
+                r#"{"subjects": [], "periodOrdinals": [1], "sense": "AVOID"}"#,
+                "at least one subject",
+            ),
+            (
+                r#"{"subjects": ["x"], "periodOrdinals": [1], "sense": "AVOID"}"#,
+                "not a well-formed identifier",
+            ),
+            (
+                r#"{"subjects": ["00000000-0000-7000-8000-000000000001",
+                                 "00000000-0000-7000-8000-000000000001"],
+                    "periodOrdinals": [1], "sense": "AVOID"}"#,
+                "same subject twice",
+            ),
+            (
+                r#"{"subjects": ["00000000-0000-7000-8000-000000000001"],
+                    "periodOrdinals": [], "sense": "AVOID"}"#,
+                "at least one period",
+            ),
+            (
+                r#"{"subjects": ["00000000-0000-7000-8000-000000000001"],
+                    "periodOrdinals": [0], "sense": "AVOID"}"#,
+                "counts from 1",
+            ),
+            (
+                r#"{"subjects": ["00000000-0000-7000-8000-000000000001"],
+                    "periodOrdinals": [1, 1], "sense": "AVOID"}"#,
+                "same period twice",
+            ),
+            (
+                r#"{"subjects": ["00000000-0000-7000-8000-000000000001"],
+                    "periodOrdinals": [99999], "sense": "AVOID"}"#,
+                "10000 or less",
+            ),
+            (
+                r#"{"subjects": ["00000000-0000-7000-8000-000000000001"],
+                    "periodOrdinals": [1], "sense": "MAYBE"}"#,
+                "PREFER",
+            ),
+            (
+                r#"{"periodOrdinals": [1], "sense": "AVOID"}"#,
+                "`subjects` is required",
+            ),
+        ] {
+            let error = parse(window, params).expect_err("must be refused");
+            assert!(
+                error.to_string().contains(expected),
+                "expected {expected:?} in {:?}",
+                error.to_string()
             );
         }
+    }
+
+    #[test]
+    fn the_stage_five_counts_and_scopes_are_read_and_their_edges_refused() {
+        use evara_core::scheduling::BlockScope;
+
+        // The two counts that share one body, and the three states of the gap allowance.
+        assert_eq!(
+            parse(ConstraintType::MaxPerDay, r#"{"max": 2}"#)
+                .expect("valid")
+                .max_per_day,
+            2
+        );
+        assert_eq!(
+            parse(ConstraintType::TeacherMaxConsecutive, r#"{"max": 4}"#)
+                .expect("valid")
+                .max_consecutive,
+            4
+        );
+        assert_eq!(
+            parse(ConstraintType::TeacherMinGaps, "{}")
+                .expect("valid")
+                .max_gaps_per_day,
+            None,
+            "no allowance stated means every gap costs"
+        );
+        assert_eq!(
+            parse(ConstraintType::TeacherMinGaps, r#"{"maxGapsPerDay": null}"#)
+                .expect("valid")
+                .max_gaps_per_day,
+            None,
+            "and an explicit null is the same answer, which is what clearing the box sends"
+        );
+        assert_eq!(
+            parse(ConstraintType::GroupMinGaps, r#"{"maxGapsPerDay": 0}"#)
+                .expect("valid")
+                .max_gaps_per_day,
+            Some(0),
+            "a stated nought is a different statement with the same penalty"
+        );
+
+        // `free-block`, whose `periods` is required and whose floor is 1 rather than 0.
+        let block = parse(
+            ConstraintType::FreeBlock,
+            r#"{"periods": 3, "count": 2, "scope": "CYCLE"}"#,
+        )
+        .expect("valid");
+        assert_eq!(block.block_periods, 3);
+        assert_eq!(block.block_count, 2);
+        assert_eq!(block.block_scope, BlockScope::Cycle);
+        assert!(
+            parse(ConstraintType::FreeBlock, r#"{"periods": 0}"#)
+                .expect_err("a block of no periods is not a block")
+                .to_string()
+                .contains("cannot be less than 1")
+        );
+        assert!(
+            parse(
+                ConstraintType::FreeBlock,
+                r#"{"periods": 2, "scope": "WEEK"}"#
+            )
+            .expect_err("refused")
+            .to_string()
+            .contains("DAY")
+        );
+        assert_eq!(
+            parse(ConstraintType::TeacherFreeDay, "{}")
+                .expect("valid")
+                .free_days,
+            1,
+            "A-12's own wording: one whole day"
+        );
+    }
+
+    #[test]
+    fn a_rule_that_shares_a_parameter_name_does_not_share_its_meaning() {
+        // The threshold `ConstraintOptions`' header names for splitting into an enum: two types
+        // needing a field of the same name with a different meaning. `max-per-day` and
+        // `teacher-max-consecutive` both spell it `max` in JSON and mean different things, so
+        // they are **different fields** in Rust and neither reads the other's.
+        let per_day = parse(ConstraintType::MaxPerDay, r#"{"max": 7}"#).expect("valid");
+        assert_eq!(per_day.max_per_day, 7);
+        assert_eq!(
+            per_day.max_consecutive,
+            ConstraintOptions::default().max_consecutive,
+            "max-per-day must not write the run limit"
+        );
+
+        let run = parse(ConstraintType::TeacherMaxConsecutive, r#"{"max": 7}"#).expect("valid");
+        assert_eq!(run.max_consecutive, 7);
+        assert_eq!(
+            run.max_per_day,
+            ConstraintOptions::default().max_per_day,
+            "the run limit must not write max-per-day"
+        );
     }
 
     #[test]

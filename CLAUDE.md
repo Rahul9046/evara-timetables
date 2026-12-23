@@ -272,6 +272,14 @@ disagree about whether a placement is legal, the product is broken.
   running shows **no** severity and **no** weight, because a level printed beside an inactive
   rule reads as the level it is being enforced at.
   [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](docs/M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §11.
+  Stage 5 taught the generated form **one** construct and no more: an `array` whose `items` is a
+  single scalar schema **and** which names where its choices come from with `x-evara-choices`,
+  drawn as a searchable multi-select the Constraints area supplies the options for. A schema
+  cannot know a school's subjects and a free-text box somebody pastes a UUID into is not a subject
+  picker, so the schema says *which list* and the caller resolves it; an array in any other shape
+  stays the same named refusal it always was. A stored subject the school no longer holds is
+  **kept and labelled**, never dropped — the engine takes the same view, narrowing the rule and
+  disclosing the count — and neither a generic JSON editor nor a schema-form redesign was taken.
 - **A clash is overlapping minutes, and an occupancy is resolved once.** Every clash rule
   compares `[start, end)` intervals on a cycle day, never a `timeslot_id` — two campuses on
   two bell schedules hold different slots over the same minutes, so the obvious
@@ -571,7 +579,7 @@ milestones. Arity stays asserted, as necessary and not sufficient; never weaken 
 [adr/0070](docs/adr/0070-the-incremental-identity-requires-non-interference.md),
 [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](docs/M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §3.
 
-**Nine of M14's thirteen rules cannot satisfy locality in any phrasing** — the criterion is a
+**Nine of the twenty-two rules cannot satisfy locality in any phrasing** — the criterion is a
 multilinear degree and it is decidable — so **a rule that cannot declares what it *is*
 determined by.** `ConstraintEvaluator::dependency` returns `Dependency::Local` or the
 aggregation **cells** the contribution partitions into; `footprint` says which of them one
@@ -589,12 +597,16 @@ cache**, because a cache plus an invalidation rule is a hand-written delta weari
 hat. `Dependency::nothing()` is a third shape, not `Local`: cells exist and this occurrence is
 in none, which is how `periods-per-cycle` derives a zero delta rather than special-casing one.
 [adr/0071](docs/adr/0071-a-cell-rule-declares-what-it-depends-on.md), **D50 resolved**.
-**D40 is not closed by it** — each future counting rule owes cell closure and footprint
-completeness on its own evidence.
+**D40 was not closed by it** and is closed now, by M14 Stage 5: the criterion has been applied to
+every implemented rule and the verdict is asserted rather than argued — thirteen local, nine
+partitioned, properties A and B green over both, `EXEMPT_FROM_COVERAGE` still empty. That is **not
+a claim about future rules**: cell closure and footprint completeness remain obligations a rule
+takes on one at a time, so each new counting rule still owes its own evidence. What has changed is
+that the backlog of rules owing it is empty.
 
 **An optional rule ships off, and `mandatory()` is not `defaults()`.** `Registry::mandatory()`
 is what is always evaluated; `Registry::defaults()` is what an unconfigured project runs, and
-M14's three optional types are absent from both because they ship **off**. A row with
+M14's **thirteen** optional types are absent from both because every one of them ships **off**. A row with
 `enabled = 0` is **omitted from the compiled set** rather than compiled to a constraint with
 nowhere to record that it is off, so a disabled rule contributes to no score, rejects no
 candidate and appears in no finding — and its parameters are kept so switching it on restores
@@ -685,6 +697,40 @@ configuration, and no per-slot weight is added.
   optimisation figures as *not recorded*, never as zero (**D53**, `V19` in M15).
   [adr/0072](docs/adr/0072-a-move-is-a-target-state-and-the-best-is-not-the-last.md),
   [SOLVER.md](docs/SOLVER.md) §5.
+- **A comfort rule measures the shape of a day, and the shape is not the load.** M14 Stage 5 built
+  the remaining nine of proposal §5.2, taking the registry to **22 types — nine mandatory,
+  thirteen optional, and not one of the thirteen runs unconfigured**, so installing it changes no
+  existing project's timetable. **D51 is resolved as pair semantics**: `k` occurrences of a
+  section on one cycle day cost `k(k−1)/2`, one violation per unordered pair naming both of its
+  occurrences — which is both the reading a timetabler means and the **only one of the two that
+  is local**, since the excess reading is a set function of degree above two. Two measures run
+  over one occupancy and must stay apart: a **ceiling** sums each occurrence's periods and does
+  **not** deduplicate, because a double-booked teacher really is being asked to be in two places;
+  a **day shape** is a *set*, because a day has one shape and a clash does not lengthen a run or
+  fill a gap. `max-per-day` counts **lessons** and the ceilings count **periods**, deliberately.
+  *Consecutive* is ordinal adjacency **within one bell schedule's lane** — a break, a free period
+  and a lesson at another campus each end a run, lanes are never joined, and there is no
+  wall-clock adjacency rule because ADR 0033 forbids inferring one; the cross-campus
+  under-report is recorded rather than hidden. A **gap** is `span − occupied` between the first
+  and last occupied period and never the periods before or after; `maxGapsPerDay` is an
+  *allowance* and empty means nought, so `null` and `0` are the same penalty and different
+  statements. A **free run** is **maximal** — one free stretch of eight is one run, never several
+  overlapping ones — never crosses a day boundary, and a scheduled break counts towards it
+  (A-13). An entity that names no section has **no cell**, because a timetable that asks nothing
+  of somebody owes them nothing. `SectionFact::subject` is a **scheduling input** read by two
+  evaluators, which is ADR 0037 §2's rule applied in the permitting direction; the loader interns
+  the `subject` rows the lesson chain already joins, with **no migration**. Three of the
+  twenty-two — `teacher-min-gaps`, `group-min-gaps` and `free-block` — can be **relieved** by
+  *where* a lesson goes, which invalidates Stage 4's construction early exit while one of them is
+  in force: `relief_depends_on_placement` declares it, `moves::unbeatable` declines the exit, and
+  the narrowing is demonstrated over **1 323 counterexamples** rather than argued. The same three
+  are **not monotonic** under a partial construction, so running one at `HARD` can leave
+  occurrences unplaced — a **completeness** limit reported truthfully as
+  `BlockedByPlacements` and **never** as impossibility, with no weakening of `PlacementVerdict`
+  or of the final verification. `ViolationKey` gained the **cycle day**, because the gate found a
+  day-partitioned rule whose two findings merged and made the score wrong.
+  [adr/0073](docs/adr/0073-a-comfort-rule-measures-the-shape-of-a-day.md),
+  [CONSTRAINTS.md](docs/CONSTRAINTS.md) §3.3–§3.7. **D51 and D40 resolved; no migration.**
 
 ## 5. Process
 
@@ -723,6 +769,7 @@ configuration, and no per-slot weight is added.
 | `cargo run -p evara-cli -- generate tiny --seed 42` | **Construct and then improve** a timetable over a fixture; exits 1 if partial, 3 if refused |
 | `cargo run -p evara-cli -- generate tiny --max-moves 0` | The same, **construction only** — Stage 3's behaviour exactly, for comparing against the optimiser |
 | `cargo test -p evara-solver --release --lib stage4_budget -- --ignored --nocapture` | What the optimisation phase costs: first-feasible construction, best-candidate construction, and construction plus search, at two budgets |
+| `cargo test -p evara-solver --release --lib stage5_budget -- --ignored --nocapture` | What each of Stage 5's nine rules costs to evaluate, what the optimiser does with them, and what it improves from a deliberately bad start |
 | `cargo run -p evara-cli -- generate --project <path> --school <id> --cycle <id>` | Construct a timetable for a **real project**, read-only — migrates nothing, writes nothing, persists no timetable |
 | `cargo run -p evara-cli -- save --project <path> --school <id> --cycle <id>` | Generate **and save** a timetable. The one command that writes one; never overwrites an existing timetable |
 | `cargo run -p evara-cli -- save --project <path> --revalidate <id>` | Re-score a stored timetable and replace its current findings, leaving the generation record alone |

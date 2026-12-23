@@ -446,6 +446,12 @@ enum Attempt {
 /// actually minimising. The argument is asserted over the catalogue by
 /// `an_unbeatable_candidate_really_is_unbeatable`, not trusted.
 ///
+/// **M14 Stage 5 narrowed the certificate.** Three of its rules can be *improved* by where an
+/// occurrence goes — a gap a placement fills, a free run a placement splits — which breaks the
+/// premise that `R` is candidate-independent. `moves::unbeatable` now asks the scorer whether
+/// any rule in force is one of those and declines the exit if so, so the optimisation survives
+/// for every configuration it is still valid over and for no other.
+///
 /// # Running out of budget mid-walk
 ///
 /// The best candidate **already examined is committed**, rather than the occurrence being
@@ -570,7 +576,7 @@ fn place_one(
         if best.is_none_or(|(_, held)| verdict.delta > held) {
             best = Some((placement, verdict.delta));
         }
-        if moves::unbeatable(&verdict) {
+        if moves::unbeatable(scorer, &verdict) {
             break;
         }
     }
@@ -652,7 +658,35 @@ fn cause_of(verdict: &PlacementVerdict) -> UnplacedCause {
             // room for it. An eighth cause would say it better and is deliberately not added
             // — ADR 0050 keeps `V18` additive by not widening this enum, and a stage that
             // scores preferences is not the stage to change what a stored run record means.
-            ConstraintType::PreferredTime => {
+            //
+            // Stage 5's nine join it in that arm because they share its answer. Every
+            // one of them is a property of **this arrangement** — a same-day pair, a day's
+            // fourth lesson of a subject, a run that got too long, a gap, a room change, a day
+            // that stopped being free, a free run that got split — and in each case another
+            // lesson moving elsewhere would free the candidate. So `BlockedByPlacements`,
+            // which claims nothing, and **never** one of the three causes
+            // `UnplacedCause::is_impossible` answers `true` for.
+            //
+            // `subject-time-window` is the one that most looks like availability filtering and
+            // most firmly is not: `AllCandidatesUnavailable`'s contract is *"every slot that
+            // would fit is one a stored rule marks `UNAVAILABLE`"*, and a window is a
+            // configured preference at a severity the school chose and can lower, not a stored
+            // availability row. Reporting it there would both misdescribe the data and phrase
+            // as impossible something that is not. The same reasoning `preferred-time` records
+            // above, applied nine more times.
+            //
+            // **Still no eighth cause**: ADR 0050 keeps `V18` additive by not widening this
+            // enum, and Stage 5's own scope restriction forbids a persisted-format change.
+            ConstraintType::PreferredTime
+            | ConstraintType::SubjectTimeWindow
+            | ConstraintType::SpreadAcrossDays
+            | ConstraintType::MaxPerDay
+            | ConstraintType::TeacherMaxConsecutive
+            | ConstraintType::TeacherMinGaps
+            | ConstraintType::GroupMinGaps
+            | ConstraintType::TeacherRoomStability
+            | ConstraintType::TeacherFreeDay
+            | ConstraintType::FreeBlock => {
                 cause = UnplacedCause::BlockedByPlacements;
             }
         }

@@ -12,12 +12,32 @@
  *
  * ## It is not a JSON Schema framework
  *
- * It implements the constructs the nine published schemas actually use, plus the small
+ * It implements the constructs the published schemas actually use, plus the small
  * neighbourhood a parameterised rule is going to reach for next — enumerations, bounds,
  * strings, numbers. Anything else is an **explicit refusal**, named, not a silently dropped
  * field: {@link readSchema} returns `unsupported` and the screen says the rule cannot be
  * configured in this build. Dropping a construct would mean saving a `params` object missing
  * whatever it could not draw, which is data loss dressed as a working form.
+ *
+ * ## Arrays, added for M14 Stage 5 and deliberately narrow
+ *
+ * `subject-time-window` is the first rule whose parameters are **lists** — the subjects it
+ * applies to, and the period ordinals that make up its window — so this file learned one new
+ * construct and no more. An `array` is drawn when, and only when:
+ *
+ * - its `items` is a single scalar schema (`string` or `integer`), and
+ * - it names where its choices come from with `x-evara-choices`.
+ *
+ * The second is the part worth defending. A free-text box somebody pastes a UUID into is not a
+ * subject picker, and a schema cannot know a school's subjects — so the schema says *which
+ * list* and the caller supplies it. `x-` is the conventional vendor prefix: an unknown keyword
+ * is ignored by any JSON Schema validator, so the published document stays valid. An array
+ * whose items are an object, a tuple, or whose choices are unnamed, stays **unsupported** —
+ * which is the same refusal as before and not a new hole.
+ *
+ * There is no generic JSON editor here and no schema-form redesign, both of which were
+ * considered and refused: the first saves whatever somebody typed with no validation at all,
+ * and the second is a rewrite the catalogue has not earned.
  *
  * ## What "round-trips" means here
  *
@@ -43,16 +63,38 @@
  * registry refuses the same objects, from the same schemas, and its message is what gets
  * shown when the two ever disagree.
  */
-import type { FieldSpec } from "../ui/Field";
+import type { Choice, FieldSpec } from "../ui/Field";
 import { type Draft, type Problems, required, wholeNumber } from "../validation";
 
 /** The scalar kinds a generated form can draw. */
 type ScalarType = "boolean" | "integer" | "number" | "string";
 
+/** The kinds a declared property may be: a scalar, or a list of one. */
+type PropertyType = ScalarType | "array";
+
+/**
+ * Where a list's choices come from.
+ *
+ * Named by the schema's `x-evara-choices` and resolved by the caller, because a schema cannot
+ * know a school's subjects and a form must not ask somebody to type an identifier.
+ */
+export type ChoiceSource = "subjects" | "periodOrdinals";
+
+/** The lists a caller can supply, keyed by {@link ChoiceSource}. */
+export type ChoiceSources = Partial<Record<ChoiceSource, readonly Choice[]>>;
+
 /** One declared parameter, as the form and the writer both need it. */
 export interface ParamProperty {
   readonly key: string;
-  readonly type: ScalarType;
+  readonly type: PropertyType;
+  /** For an array, the kind of its items; `null` for a scalar. */
+  readonly itemType: ScalarType | null;
+  /** For an array, where its choices come from; `null` for a scalar. */
+  readonly choiceSource: ChoiceSource | null;
+  /** The schema's `minItems`, for an array that must not be empty. */
+  readonly minItems: number | null;
+  /** The schema's `maxItems`. */
+  readonly maxItems: number | null;
   readonly label: string;
   readonly description: string | null;
   readonly required: boolean;
@@ -88,7 +130,6 @@ const UNDRAWABLE = [
   "anyOf",
   "allOf",
   "not",
-  "items",
   "properties",
   "patternProperties",
   "additionalProperties",
@@ -103,7 +144,7 @@ const UNDRAWABLE = [
  * Never throws: a schema that cannot be drawn is an answer, not an exception, because the
  * screen has to show the rule either way.
  */
-export function readSchema(text: string): SchemaReading {
+export function readSchema(text: string, sources: ChoiceSources = {}): SchemaReading {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -153,7 +194,11 @@ export function readSchema(text: string): SchemaReading {
     properties.push(property);
   }
 
-  return { kind: "supported", properties, fields: properties.map(fieldFor) };
+  return {
+    kind: "supported",
+    properties,
+    fields: properties.map((property) => fieldFor(property, sources)),
+  };
 }
 
 /** Reads one declared property, or says why it cannot be drawn. */
@@ -180,12 +225,55 @@ function readProperty(
     type !== "boolean" &&
     type !== "integer" &&
     type !== "number" &&
-    type !== "string"
+    type !== "string" &&
+    type !== "array"
   ) {
     return {
       reason:
         `This rule's “${key}” setting is a kind of value this version of Evara cannot ` +
         `show a control for.`,
+    };
+  }
+
+  // An array is drawn only in the one shape described in this module's header: scalar items,
+  // and a named source for its choices. Anything else is refused by name rather than drawn
+  // approximately, because approximating a list control loses entries on save.
+  let itemType: ScalarType | null = null;
+  let choiceSource: ChoiceSource | null = null;
+  if (type === "array") {
+    const items = raw["items"];
+    if (!isRecord(items)) {
+      return {
+        reason:
+          `This rule's “${key}” setting is a list whose entries this version of Evara ` +
+          `cannot show a control for.`,
+      };
+    }
+    const kind = items["type"];
+    if (kind !== "string" && kind !== "integer") {
+      return {
+        reason:
+          `This rule's “${key}” setting is a list of a kind of value this version of ` +
+          `Evara cannot show a control for.`,
+      };
+    }
+    itemType = kind;
+    const named = raw["x-evara-choices"];
+    if (named !== "subjects" && named !== "periodOrdinals") {
+      return {
+        reason:
+          `This rule's “${key}” setting is a list with no stated source for its choices, ` +
+          `which Evara cannot show a control for.`,
+      };
+    }
+    choiceSource = named;
+  } else if (raw["items"] !== undefined) {
+    // `items` on a non-array is a schema this reader does not understand, and ignoring it
+    // would be exactly the silent approximation the refusals above exist to avoid.
+    return {
+      reason:
+        `This rule's “${key}” setting uses items, which this version of Evara cannot show ` +
+        `a control for.`,
     };
   }
 
@@ -202,6 +290,10 @@ function readProperty(
   return {
     key,
     type,
+    itemType,
+    choiceSource,
+    minItems: typeof raw["minItems"] === "number" ? raw["minItems"] : null,
+    maxItems: typeof raw["maxItems"] === "number" ? raw["maxItems"] : null,
     label: typeof raw["title"] === "string" ? raw["title"] : key,
     description: typeof raw["description"] === "string" ? raw["description"] : null,
     required: isRequired,
@@ -215,10 +307,21 @@ function readProperty(
 }
 
 /** The control one declared property is drawn as. */
-function fieldFor(property: ParamProperty): FieldSpec {
+function fieldFor(property: ParamProperty, sources: ChoiceSources): FieldSpec {
   const hint = hintFor(property);
   const key = fieldKey(property.key);
 
+  if (property.type === "array") {
+    return {
+      kind: "multicombobox",
+      key,
+      label: property.label,
+      hint,
+      noneLabel: "None chosen",
+      emptyLabel: "Nothing matches",
+      choices: (property.choiceSource && sources[property.choiceSource]) ?? [],
+    };
+  }
   if (property.choices) {
     return {
       kind: "select",
@@ -257,6 +360,18 @@ function fieldFor(property: ParamProperty): FieldSpec {
 function hintFor(property: ParamProperty): string | undefined {
   const parts: string[] = [];
   if (property.description) parts.push(property.description);
+  if (property.type === "array") {
+    // A list has no "leave blank" story: an empty one is either required to be non-empty, in
+    // which case saying so is the useful thing, or it is the absence of the key.
+    if (property.minItems !== null && property.minItems > 0) {
+      parts.push(
+        property.minItems === 1
+          ? "Choose at least one."
+          : `Choose at least ${property.minItems}.`,
+      );
+    }
+    return parts.length > 0 ? parts.join(" ") : undefined;
+  }
   if (!property.required && property.type !== "boolean") {
     parts.push(
       property.fallback === null
@@ -348,7 +463,24 @@ export function readParams(
 }
 
 /** The draft value for a stored one, or `null` when the kinds disagree. */
-function draftValue(property: ParamProperty, held: unknown): string | boolean | null {
+function draftValue(
+  property: ParamProperty,
+  held: unknown,
+): string | boolean | string[] | null {
+  if (property.type === "array") {
+    if (!Array.isArray(held)) return null;
+    const entries: string[] = [];
+    for (const entry of held) {
+      if (property.itemType === "integer") {
+        if (typeof entry !== "number" || !Number.isInteger(entry)) return null;
+        entries.push(String(entry));
+      } else {
+        if (typeof entry !== "string") return null;
+        entries.push(entry);
+      }
+    }
+    return entries;
+  }
   if (property.type === "boolean") return typeof held === "boolean" ? held : null;
   if (property.type === "integer") {
     return typeof held === "number" && Number.isInteger(held) ? String(held) : null;
@@ -358,7 +490,8 @@ function draftValue(property: ParamProperty, held: unknown): string | boolean | 
 }
 
 /** What an absent value looks like in the draft. */
-function emptyFor(property: ParamProperty): string | boolean {
+function emptyFor(property: ParamProperty): string | boolean | string[] {
+  if (property.type === "array") return [];
   if (property.type === "boolean") {
     return property.fallback === true;
   }
@@ -375,6 +508,28 @@ export function validateParams(
     const key = fieldKey(property.key);
     const raw = draft[key];
     if (property.type === "boolean") continue;
+
+    if (property.type === "array") {
+      const chosen = Array.isArray(raw) ? raw : [];
+      const distinct = new Set(chosen);
+      if (distinct.size !== chosen.length) {
+        // The engine refuses a repeat rather than ignoring it, so the form says so first.
+        found[key] = `${property.label} lists the same entry twice.`;
+      } else if (property.minItems !== null && chosen.length < property.minItems) {
+        found[key] =
+          property.minItems === 1
+            ? `${property.label} must have at least one entry: a rule that applies to nothing would do nothing.`
+            : `${property.label} must have at least ${property.minItems} entries.`;
+      } else if (property.maxItems !== null && chosen.length > property.maxItems) {
+        found[key] = `${property.label} cannot have more than ${property.maxItems} entries.`;
+      } else if (property.itemType === "integer") {
+        const bad = chosen.find((entry) => !Number.isInteger(Number(entry)));
+        if (bad !== undefined) {
+          found[key] = `${property.label} includes “${bad}”, which is not a whole number.`;
+        }
+      }
+      continue;
+    }
 
     const typed = typeof raw === "string" ? raw.trim() : "";
     if (typed === "") {
@@ -437,9 +592,21 @@ export function writeParams(
   draft: Draft,
   present: ReadonlySet<string>,
 ): string {
-  const out: Record<string, boolean | number | string> = {};
+  const out: Record<string, boolean | number | string | (number | string)[]> = {};
   for (const property of properties) {
     const raw = draft[fieldKey(property.key)];
+
+    if (property.type === "array") {
+      const chosen = Array.isArray(raw) ? raw : [];
+      // A list is emitted when the stored object held it, when the schema requires it, or when
+      // anything is chosen. An empty list for an optional key is the key's absence, which is the
+      // same reading a blank text box gets.
+      if (present.has(property.key) || property.required || chosen.length > 0) {
+        out[property.key] =
+          property.itemType === "integer" ? chosen.map(Number) : [...chosen];
+      }
+      continue;
+    }
 
     if (property.type === "boolean") {
       const value = raw === true;

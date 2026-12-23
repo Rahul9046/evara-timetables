@@ -56,6 +56,7 @@ import {
   readSchema,
   validateParams,
   writeParams,
+  type ChoiceSources,
   type ParamProperty,
 } from "./schemaForm";
 
@@ -73,6 +74,16 @@ export function ConstraintEditor(props: {
   instance: ConstraintInstance | null;
   /** Every term this school has, for the applicability selector. */
   terms: readonly Term[];
+  /**
+   * The lists a schema-declared array can be chosen from.
+   *
+   * Handed down rather than fetched here, for `ConstraintArea`'s reason: the school is the
+   * shell's, and a form that issued its own reads would be a second place a stale response
+   * could land. A source this form needs and is not given draws an **empty** picker, which is
+   * honest — there is nothing to choose — rather than a text box somebody pastes an identifier
+   * into.
+   */
+  choiceSources: ChoiceSources;
   onCancel: () => void;
   onSaved: () => void;
   /**
@@ -84,10 +95,22 @@ export function ConstraintEditor(props: {
    */
   onReload: () => void;
 }) {
-  const { schoolId, rule, instance, terms, onCancel, onSaved, onReload } = props;
+  const { schoolId, rule, instance, terms, choiceSources, onCancel, onSaved, onReload } = props;
   const meta = rule.meta;
 
-  const schema = useMemo(() => readSchema(meta.paramSchema), [meta.paramSchema]);
+  // **Any stored entry the school no longer holds is kept as a choice of its own**, labelled so
+  // the reader can see what happened. Dropping it would silently rewrite somebody's
+  // configuration on the next save; refusing to open the form would make a renamed subject
+  // unfixable. The engine takes the same view — it narrows the rule and discloses the count in
+  // its findings — so the form and the engine agree about what a stale reference is.
+  const sources = useMemo<ChoiceSources>(
+    () => withStoredEntries(choiceSources, instance?.params ?? "{}"),
+    [choiceSources, instance?.params],
+  );
+  const schema = useMemo(
+    () => readSchema(meta.paramSchema, sources),
+    [meta.paramSchema, sources],
+  );
   const properties: readonly ParamProperty[] =
     schema.kind === "supported" ? schema.properties : [];
 
@@ -273,4 +296,44 @@ export function ConstraintEditor(props: {
       )}
     </div>
   );
+}
+
+
+/**
+ * The caller's choice lists, widened to include any entry the stored parameters already hold.
+ *
+ * A school that renames or removes a subject leaves a `subject-time-window` row pointing at an
+ * identifier the picker cannot offer. Three things could happen to it and only one of them is
+ * acceptable:
+ *
+ * | | |
+ * | --- | --- |
+ * | dropped from the picker | the next save rewrites somebody's configuration without saying so |
+ * | the form refuses to open | a renamed subject becomes unfixable from the interface |
+ * | **kept, and labelled** | the value survives, the reader is told, and a save is still possible |
+ *
+ * So the stored entries are added as choices of their own. An entry the caller *did* supply
+ * keeps the caller's label, which is why the merge is ordered that way round.
+ */
+function withStoredEntries(sources: ChoiceSources, params: string): ChoiceSources {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(params === "" ? "{}" : params);
+  } catch {
+    return sources;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return sources;
+
+  const held = (parsed as Record<string, unknown>)["subjects"];
+  if (!Array.isArray(held)) return sources;
+
+  const known = new Set((sources.subjects ?? []).map((choice) => choice.value));
+  const extra = held
+    .filter((entry): entry is string => typeof entry === "string" && !known.has(entry))
+    .map((entry) => ({
+      value: entry,
+      label: `${entry} — no longer in this school`,
+    }));
+  if (extra.length === 0) return sources;
+  return { ...sources, subjects: [...(sources.subjects ?? []), ...extra] };
 }
