@@ -229,6 +229,11 @@ pub struct RepairProgressEvent {
     pub total: usize,
     /// Attempts made.
     pub steps: u64,
+    /// The optimisation phase's figures, once it has started. `null` while constructing.
+    ///
+    /// A repair optimises over its **movable set alone**, so these figures describe work done
+    /// strictly inside the authorised scope.
+    pub optimisation: Option<super::solve::OptimisationEvent>,
 }
 
 /// Emitted once, when the worker returns.
@@ -632,6 +637,14 @@ fn spawn_worker(
                             placed: progress.placed,
                             total: progress.total,
                             steps: progress.steps,
+                            optimisation: progress.search.map(|search| {
+                                super::solve::OptimisationEvent {
+                                    moves: search.moves,
+                                    best_hard: search.best.hard,
+                                    best_medium: search.best.medium,
+                                    best_soft: search.best.soft,
+                                }
+                            }),
                         },
                     );
                 },

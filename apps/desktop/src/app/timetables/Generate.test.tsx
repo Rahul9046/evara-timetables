@@ -77,6 +77,10 @@ function aResult(over: Partial<GenerateResult> = {}): GenerateResult {
       placed: 6,
       required: 6,
       hardViolations: 0,
+      // `null` is "no optimisation phase ran at all", which is how a result from a
+      // construction-only engine or a refused run reports — not the same fact as a phase
+      // that ran and committed nothing.
+      optimisation: null,
       unscheduled: [],
       unverified: {
         indeterminateStudentPairs: 0,
@@ -254,6 +258,40 @@ describe("while a run is going", () => {
     const bar = screen.getByRole("progressbar");
     expect(bar.getAttribute("aria-valuenow")).toBe("3");
     expect(bar.getAttribute("aria-valuemax")).toBe("6");
+    expect(screen.getByRole("heading", { name: "Placing lessons" })).toBeTruthy();
+  });
+
+  it("reports the optimisation phase separately, and the best score rather than the current", async () => {
+    // Two phases, and a reader has to be able to tell them apart: construction fills in
+    // `placed` of `total`, and the optimisation phase reports moves and a best score. The
+    // heading changing is what says the run has moved on, rather than a placement bar sitting
+    // apparently frozen for the whole of the search.
+    const user = userEvent.setup();
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    await waitFor(() => expect(onSolverProgress).toHaveBeenCalled());
+    const [, handler] = onSolverProgress.mock.calls.at(-1)!;
+    (handler as (event: unknown) => void)({
+      runId: "run-1",
+      epoch: 1,
+      placed: 6,
+      total: 6,
+      steps: 6,
+      elapsedMs: 80,
+      optimisation: { moves: 1200, bestHard: 0, bestMedium: 0, bestSoft: -14 },
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: "Improving the timetable" }),
+    ).toBeTruthy();
+    const said = await screen.findByText(/moves tried/);
+    expect(said.textContent).toContain("1,200 moves tried");
+    expect(said.textContent).toContain("best so far 0, 0, -14");
+    expect(said.getAttribute("aria-live")).toBe("polite");
+    // The placement figures stay true and keep being shown: optimisation never unplaces
+    // anything, so a bar that reset would read as work being lost.
+    expect(screen.getByText(/6 of 6 lessons placed/)).toBeTruthy();
   });
 
   it("offers Stop, and reports that stopping is under way", async () => {

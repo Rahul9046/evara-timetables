@@ -458,6 +458,18 @@ pub struct SolveOutcome {
     pub preflight: DiagnosticReport,
     /// What the run did, counted. Deterministic — see [`SolveStatistics`].
     pub statistics: SolveStatistics,
+    /// Why the optimisation phase stopped, where one ran.
+    ///
+    /// `None` means **no optimisation phase ran**, which is not the same fact as one that ran
+    /// and committed nothing: a `ConstructionSolver` run, a run refused before solving, and a
+    /// result read back from a stored `solve_run` all report `None`, and
+    /// [`SolveStatistics::moves_evaluated`] of zero is what says *"it ran and measured
+    /// nothing"*. Keeping the two apart is why this is an `Option` and not an eighth variant.
+    ///
+    /// Carried on the result and **not** persisted — see [`SearchTermination`] for why, and
+    /// `OPEN-DECISIONS.md` D53 for when.
+    #[serde(default)]
+    pub search_termination: Option<SearchTermination>,
 }
 
 impl SolveOutcome {
@@ -517,6 +529,127 @@ pub struct ProblemIdentity {
     pub cycle: Uuid,
     /// The term, or `None` for the grid that applies all year.
     pub term: Option<Uuid>,
+}
+
+/// Why the **optimisation** phase stopped, beside [`Termination`]'s *why placement stopped*.
+///
+/// # A separate enum, and the reason is the database
+///
+/// M14 Stage 4 added Late Acceptance Hill Climbing over the construction's result, and the
+/// proposal's §10.4 asked for two new [`Termination`] variants. `solve_run.termination` is a
+/// `STRICT` column with a `CHECK` over exactly [`Termination::key`]'s eight values (`V17:270`),
+/// SQLite cannot `ALTER` a `CHECK`, and widening one is ADR 0020's twelve-step table rebuild —
+/// which Stage 4 is not authorised to perform. `V18`'s own header records the workspace meeting
+/// this wall twice and resolving it the same way both times: **the new axis goes somewhere new,
+/// never into a widened `CHECK`.**
+///
+/// So this is that somewhere. [`Termination`] keeps its eight variants and its exact meaning —
+/// *why did the engine stop looking for places to put lessons* — and this answers *why did it
+/// stop trying to make the arrangement better*. The two are genuinely different questions: a run
+/// can place every occurrence ([`Termination::Complete`]) and then spend its whole move budget
+/// failing to improve the result ([`SearchTermination::MoveLimitReached`]), and a reader needs
+/// both sentences.
+///
+/// # Not persisted, and that is disclosed rather than hidden
+///
+/// Nothing writes this to `solve_run`, because there is no column for it and no migration is
+/// authorised. A stored run therefore records the placement termination only, and a caller
+/// reading one back must report the optimisation figures as **not recorded** — never as zero.
+/// `None` on [`SolveOutcome::search_termination`] is what carries that distinction: it means
+/// *no optimisation phase ran, or this result did not come from one*, which is a different
+/// fact from *it ran and committed nothing*. Persisting it is a `V19` task recorded in
+/// `OPEN-DECISIONS.md` as D53.
+///
+/// # Reproducible on the same terms as [`Termination`]
+///
+/// Every limit here is a count — moves, unimproved moves, candidate evaluations — so the same
+/// problem, seed and limits stop in the same place on every machine.
+/// [`SearchTermination::Cancelled`] is the one exception, for exactly the reason
+/// [`Termination::Cancelled`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchTermination {
+    /// The arrangement already scored [`Score::PERFECT`], so there was nothing to improve.
+    ///
+    /// Reported rather than treated as a budget outcome: a search that spent its whole budget
+    /// confirming a perfect score would be burning a school's time to learn nothing, and a
+    /// reader seeing `MoveLimitReached` on a perfect timetable would reasonably wonder what was
+    /// left unfinished. The answer is *nothing*, and this says so.
+    ///
+    /// **Not a claim of optimality.** `Score::PERFECT` means no configured rule found anything
+    /// to charge for; it says nothing about rules this build does not implement, and
+    /// `CLAUDE.md`'s refusal to claim global optimality is unaffected.
+    PerfectScore,
+    /// `max_moves` was zero, so no move was ever evaluated.
+    ///
+    /// A deliberate configuration rather than a failure: it is how a caller asks for Stage 3's
+    /// behaviour exactly, and how the measurement harness isolates construction cost.
+    NoBudget,
+    /// No occurrence was allowed to move.
+    ///
+    /// Every occurrence is pinned, or a repair's movable set is empty. Distinct from
+    /// [`SearchTermination::NoBudget`]: the budget was there and the neighbourhood was not.
+    NothingMovable,
+    /// The cap on move evaluations was reached.
+    ///
+    /// A larger budget might improve the result; it is **not** evidence that none exists.
+    MoveLimitReached,
+    /// `max_unimproved_moves` consecutive evaluations passed without improving the best score.
+    ///
+    /// Also *"a bigger budget might help"* — a stall is a property of this neighbourhood walk,
+    /// not a proof that the arrangement cannot be bettered.
+    NoImprovement,
+    /// The shared candidate-evaluation budget ran out during the search.
+    ///
+    /// The same counter construction spends, which is why it can be reached here: the budget is
+    /// declared over the whole generation pipeline so the two phases together cannot exceed it.
+    CandidateLimitReached,
+    /// The caller stopped it. The one outcome here that is not reproducible.
+    Cancelled,
+}
+
+impl SearchTermination {
+    /// Whether a larger budget could plausibly have improved the result.
+    ///
+    /// `true` for the three budgets and for a cancellation, and deliberately **false** for
+    /// [`SearchTermination::PerfectScore`] — there was nothing a bigger budget could have
+    /// bought. `NoBudget` and `NothingMovable` are also `false`: the remedy for either is a
+    /// different *request*, not a larger one.
+    #[must_use]
+    pub const fn was_cut_short(self) -> bool {
+        matches!(
+            self,
+            Self::MoveLimitReached
+                | Self::NoImprovement
+                | Self::CandidateLimitReached
+                | Self::Cancelled
+        )
+    }
+
+    /// Whether the same problem, configuration and seed reproduce this exactly.
+    #[must_use]
+    pub const fn is_reproducible(self) -> bool {
+        !matches!(self, Self::Cancelled)
+    }
+
+    /// The stable key, for a structured report.
+    ///
+    /// Deliberately **not** overlapping [`Termination::key`]'s eight values even where the
+    /// words would: `search-candidate-limit-reached` rather than `candidate-limit-reached`, so
+    /// that a key read out of a log or a JSON payload says which phase it came from and no
+    /// reader can mistake one vocabulary for the other.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::PerfectScore => "search-perfect-score",
+            Self::NoBudget => "search-no-budget",
+            Self::NothingMovable => "search-nothing-movable",
+            Self::MoveLimitReached => "search-move-limit-reached",
+            Self::NoImprovement => "search-no-improvement",
+            Self::CandidateLimitReached => "search-candidate-limit-reached",
+            Self::Cancelled => "search-cancelled",
+        }
+    }
 }
 
 /// Why a run stopped, beside *what it ended up with*.
@@ -650,6 +783,78 @@ pub struct SolveStatistics {
     pub construction_steps: u64,
     /// Sweeps over the unplaced occurrences, including the first.
     pub passes: u32,
+    /// Moves the optimisation phase evaluated.
+    ///
+    /// One per **complete** move actually probed — a swap is one, not two, and a chain is one
+    /// however many displacements it needed. A search iteration that could generate no move at
+    /// all spends a unit of `max_moves` and is **not** counted here, so this figure is *"moves
+    /// the engine actually measured"* rather than *"times round the loop"*.
+    ///
+    /// Zero is truthful for a run whose optimisation phase evaluated nothing — including one
+    /// that never ran. *"Did it run at all?"* is [`SolveOutcome::search_termination`]'s
+    /// question, because a counter cannot tell *none* from *not applicable*.
+    #[serde(default)]
+    pub moves_evaluated: u64,
+    /// Moves the optimisation phase committed.
+    ///
+    /// Counts an accepted move once. A move that was applied, measured and **rolled back** is
+    /// not committed and is not counted — which is what makes this comparable with
+    /// `moves_evaluated` rather than a count of occupancy mutations.
+    #[serde(default)]
+    pub moves_committed: u64,
+    /// Times the best arrangement was replaced by a strictly better one.
+    ///
+    /// Bounded by `moves_committed` and usually far below it, because Late Acceptance Hill
+    /// Climbing commits worsening moves by design. The gap between the two is the measure of
+    /// how much exploring the search did.
+    #[serde(default)]
+    pub best_improvements: u64,
+}
+
+impl SolveStatistics {
+    /// Adds another run's counters to these, saturating.
+    ///
+    /// # How a pipeline's counters are actually accumulated
+    ///
+    /// **In place, through one shared record.** `evara_solver`'s construction, Phase B and Phase
+    /// C all advance the *same* `SolveStatistics`, so `candidate_evaluations` is a running total
+    /// over the whole generation — which is what lets one budget bound both phases and is why a
+    /// compound move cannot evade it. No addition of two records happens on that path.
+    ///
+    /// This exists for the caller that measures the phases **separately** and reports one total:
+    /// the measurement harness, and any caller that runs a construction engine and a search over
+    /// the same problem. Saturating rather than checked because these are counts of work done,
+    /// bounded by limits that are themselves `u64`, so a saturated counter is unreachable from
+    /// any accepted configuration — and it saturates rather than wraps so the pathological case
+    /// reads as *an enormous number* rather than as *none*. It is a method rather than a `+` at
+    /// each call site so the one arithmetic operation performed on statistics has one
+    /// implementation.
+    #[must_use]
+    pub const fn plus(self, other: Self) -> Self {
+        Self {
+            candidate_evaluations: self
+                .candidate_evaluations
+                .saturating_add(other.candidate_evaluations),
+            candidates_rejected: self
+                .candidates_rejected
+                .saturating_add(other.candidates_rejected),
+            placements_committed: self
+                .placements_committed
+                .saturating_add(other.placements_committed),
+            placements_withdrawn: self
+                .placements_withdrawn
+                .saturating_add(other.placements_withdrawn),
+            construction_steps: self
+                .construction_steps
+                .saturating_add(other.construction_steps),
+            passes: self.passes.saturating_add(other.passes),
+            moves_evaluated: self.moves_evaluated.saturating_add(other.moves_evaluated),
+            moves_committed: self.moves_committed.saturating_add(other.moves_committed),
+            best_improvements: self
+                .best_improvements
+                .saturating_add(other.best_improvements),
+        }
+    }
 }
 
 /// Why one occurrence was not placed, as a cause rather than a sentence.

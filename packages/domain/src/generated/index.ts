@@ -136,6 +136,8 @@ export type { MovedParts } from "./MovedParts";
 export type { NonWorkingInstructionalDay } from "./NonWorkingInstructionalDay";
 export type { OccurrenceChange } from "./OccurrenceChange";
 export type { OnConflict } from "./OnConflict";
+export type { OptimisationEvent } from "./OptimisationEvent";
+export type { OptimisationView } from "./OptimisationView";
 export type { Orientation } from "./Orientation";
 export type { OutcomeView } from "./OutcomeView";
 export type { OutputCell } from "./OutputCell";

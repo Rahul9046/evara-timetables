@@ -34,6 +34,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   GenerateResult,
+  OptimisationEvent,
   ProjectionScope,
   ScopeKind,
   TimetableSummary,
@@ -78,7 +79,15 @@ export function Generate(props: {
 
   const [runId, setRunId] = useState<string | null>(null);
   const [stage, setStage] = useState<Stage>("idle");
-  const [progress, setProgress] = useState({ placed: 0, total: 0, elapsedMs: 0 });
+  // `optimisation` is `null` until the optimisation phase starts, which is what tells this
+  // screen the run has moved from placing lessons to improving them. Carried rather than
+  // inferred from the placement figures, because a complete placement is not the same event.
+  const [progress, setProgress] = useState<{
+    placed: number;
+    total: number;
+    elapsedMs: number;
+    optimisation: OptimisationEvent | null;
+  }>({ placed: 0, total: 0, elapsedMs: 0, optimisation: null });
   const [cancelling, setCancelling] = useState(false);
   const [result, setResult] = useState<GenerateResult | null>(null);
   const [name, setName] = useState("");
@@ -131,6 +140,10 @@ export function Generate(props: {
             placed: event.placed,
             total: event.total,
             elapsedMs: event.elapsedMs,
+            // `?? null` rather than passed straight through: the Rust payload always carries
+            // the key, but normalising here means one place decides what "no optimisation
+            // phase" looks like, and the render below has one case to test rather than two.
+            optimisation: event.optimisation ?? null,
           });
         }),
         await onSolverFinished(runId, (event) => {
@@ -169,13 +182,18 @@ export function Generate(props: {
     setInputsMoved(false);
     setResult(null);
     setSaved(null);
-    setProgress({ placed: 0, total: validation?.occurrences ?? 0, elapsedMs: 0 });
+    setProgress({
+      placed: 0,
+      total: validation?.occurrences ?? 0,
+      elapsedMs: 0,
+      optimisation: null,
+    });
     setCancelling(false);
     try {
       const started = await startGeneration(selection);
       setRunId(started.runId);
       setStage("running");
-      setProgress({ placed: 0, total: started.total, elapsedMs: 0 });
+      setProgress({ placed: 0, total: started.total, elapsedMs: 0, optimisation: null });
     } catch (e: unknown) {
       setError(describeTimetableError(e));
     }
@@ -355,7 +373,9 @@ export function Generate(props: {
 
       {stage === "running" ? (
         <section className="ttPanel" aria-labelledby="ttProgress">
-          <h3 id="ttProgress">Working</h3>
+          <h3 id="ttProgress">
+            {progress.optimisation === null ? "Placing lessons" : "Improving the timetable"}
+          </h3>
           <div
             className="ttProgress"
             role="progressbar"
@@ -380,6 +400,16 @@ export function Generate(props: {
             {progress.placed} of {progress.total} lessons placed
             {cancelling ? " — stopping after the current step" : ""}.
           </p>
+          {/* The best score found, never the current one: the search accepts a worsening move
+              by design, so a figure driven by where the walk happens to be would go backwards
+              several times a second while the result was in fact improving. */}
+          {progress.optimisation === null ? null : (
+            <p className="ttProgressText" aria-live="polite">
+              {progress.optimisation.moves.toLocaleString()} moves tried — best so far{" "}
+              {progress.optimisation.bestHard}, {progress.optimisation.bestMedium},{" "}
+              {progress.optimisation.bestSoft}.
+            </p>
+          )}
         </section>
       ) : null}
 

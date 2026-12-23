@@ -1355,7 +1355,7 @@ its conclusion, not a second version of its reasoning.
 | | Milestone | Scope in one line | Migration | Complexity |
 | --- | --- | --- | --- | --- |
 | **M13** | ✅ Constraint configuration surface | the screens Phase 4 owed — severity, weight, term, parameters from each type's JSON Schema. Nine commands, no migration. [adr/0069](adr/0069-the-configuration-surface-reads-the-registry.md) | — | **S** |
-| **M14** | **Soft constraints *and* local search** — ◐ **Stages 1–3 of 6 done** | **thirteen** soft/medium types (the catalogue's count, not the eleven this row used to carry), LAHC behind the existing `SolverEngine` seam, and `evara bench` with committed baselines (**R2**). [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) | — | **XL** |
+| **M14** | **Soft constraints *and* local search** — ◐ **Stages 1–4 of 6 done** | **thirteen** soft/medium types (the catalogue's count, not the eleven this row used to carry), LAHC behind the existing `SolverEngine` seam, and `evara bench` with committed baselines (**R2**). [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) | — | **XL** |
 | **M15** | Relationships, resources, non-lesson activities, multi-campus | `line` + `same-period`, `activity_link`, `resource-clash`, room candidates, `activity.kind` for assemblies and duties, campus travel, the first narrowable type | `V19` | **L** |
 | **M16** | Individual student sectioning and course requests | `course_request`, a sectioning solver, elective-line generation, request reports | `V20` | **XL** |
 | **M17** | Solver intelligence | alternatives by multi-start, relaxation-based suggestions (SOLVER.md §8 Layer 3), conflicting-pair identification, scale | — | **L** |
@@ -1386,8 +1386,8 @@ plan and the evidence.
 | 1 | Scoring architecture and differential verification | ✅ **done** |
 | 2 | `periods-per-cycle`, the two teacher ceilings, and the optional-rule plumbing | ✅ **done** — **D50 resolved**, **R13 closed** |
 | 3 | `preferred-time` | ✅ **done** — **D52 resolved** |
-| 4 | LAHC local search and the move set | **next**, and D39 makes it the stage M14 cannot complete without |
-| 5 | The remaining nine distribution and comfort rules | unblocked by **D50**; `spread-across-days` still blocked on **D51** |
+| 4 | LAHC local search and the move set | ✅ **done** — **D39's optimisation requirement satisfied**, **D53 raised** |
+| 5 | The remaining nine distribution and comfort rules | **next**; unblocked by **D50**, `spread-across-days` still blocked on **D51** |
 | 6 | `evara bench`, committed baselines, the score breakdown by family | after 3–5 |
 
 **Stage 3 took the registry to thirteen implemented types** — nine mandatory and **four**

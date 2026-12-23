@@ -908,3 +908,220 @@ fn a_structural_violation_passes_through_a_repair_untouched() {
         "and a legal baseline reproduced exactly scores exactly the same"
     );
 }
+
+// =======================================================================================
+// C6 — M14 Stage 4: the optimisation phase, inside a repair's scope
+// =======================================================================================
+//
+// Every test above runs with `Registry::mandatory()`, under which a complete arrangement scores
+// `Score::PERFECT` — so the optimisation phase declines to start and asserts nothing about
+// itself. These run with a soft rule configured, which is the only configuration in which a
+// repair's Phase B and Phase C do any work at all.
+//
+// What they are about is the one thing M14 Stage 4 could have broken: ADR 0048's movable set and
+// ADR 0049's scope-aware verification are a property of *what may move*, and the search has to
+// honour the same property with a larger move vocabulary.
+
+/// `preferred-time` at SOFT with both weights armed, on top of the nine.
+fn rules_with_preferences() -> Vec<CompiledConstraint> {
+    use evara_core::scheduling::StoredConstraint;
+
+    Registry::compile(
+        &[StoredConstraint {
+            id: Uuid::from_u128(6_100),
+            type_key: "preferred-time".to_owned(),
+            level: ConstraintLevel::Soft.stored().to_owned(),
+            weight: 4,
+            enabled: true,
+            params: r#"{"discouragedWeight": 3, "unpreferredWeight": 1}"#.to_owned(),
+            term: None,
+            applies_to: Vec::new(),
+        }],
+        None,
+    )
+    .expect("this module's own row is valid")
+}
+
+/// A complete arrangement to repair, over the preference fixture.
+fn preference_baseline() -> (Problem, Vec<CompiledConstraint>, Assignment) {
+    let found = FixtureKind::DiscouragedAfternoons.generate(42);
+    let problem = found.problems.first().expect("one problem").clone();
+    let constraints = rules_with_preferences();
+    let generated = crate::generate(&crate::GenerateRequest {
+        problem: &problem,
+        identity: ProblemIdentity {
+            school: problem.context.school.id,
+            cycle: problem.context.cycle.id,
+            term: None,
+        },
+        constraints: &constraints,
+        preflight: DiagnosticReport::empty(),
+        may_solve: true,
+        unenforced_restrictions: 0,
+        config: SolveConfig::seeded(7),
+    });
+    (problem, constraints, generated.assignment)
+}
+
+#[test]
+fn a_repair_that_optimises_still_disturbs_no_frozen_placement() {
+    // ADR 0048's contract with the search in. And the implementation makes a stronger statement
+    // than "V0 catches it": a frozen occurrence is absent from `Subjects`, so no generator can
+    // draw it and no chain can displace it — `frozen_differences` has nothing to find rather
+    // than finding nothing this time.
+    let (problem, constraints, baseline) = preference_baseline();
+    assert!(baseline.scheduled_count() >= 3, "need a few to freeze");
+
+    for movable_indices in [vec![at(0)], vec![at(0), at(1)], vec![at(1), at(3)]] {
+        let movable = MovableSet::new(problem.activities.len(), &movable_indices).expect("valid");
+        let outcome = repair(&ask(&problem, &constraints, &baseline, &movable));
+
+        assert!(
+            outcome.defect.is_none(),
+            "a repair that optimised reported a defect: {:?}",
+            outcome.defect
+        );
+        assert!(outcome.applyable, "and must still be applyable");
+        assert!(
+            frozen_differences(&baseline, &outcome.outcome.assignment, &movable).is_empty(),
+            "a frozen placement moved during the optimisation phase"
+        );
+        assert_eq!(
+            outcome.frozen_placed,
+            movable.frozen_count(),
+            "and every frozen occurrence is still placed"
+        );
+    }
+}
+
+#[test]
+fn a_repair_never_becomes_an_unrestricted_regeneration() {
+    // The failure mode section 21 names. With every occurrence frozen but one, a repair that had
+    // quietly widened its scope would show up as the other occurrences moving — and with a soft
+    // rule on, the search has a reason to want to move them.
+    let (problem, constraints, baseline) = preference_baseline();
+    let movable = MovableSet::new(problem.activities.len(), &[at(0)]).expect("valid");
+    let outcome = repair(&ask(&problem, &constraints, &baseline, &movable));
+
+    let changed: Vec<ActivityIx> = problem
+        .activity_indices()
+        .filter(|a| baseline.placement(*a) != outcome.outcome.assignment.placement(*a))
+        .collect();
+    assert!(
+        changed.iter().all(|a| *a == at(0)),
+        "a repair over a one-occurrence scope changed {changed:?}"
+    );
+    assert_eq!(
+        outcome.movable_count, 1,
+        "and the scope itself was never widened"
+    );
+}
+
+#[test]
+fn a_repair_whose_whole_scope_is_locked_optimises_nothing() {
+    // The boundary: nothing may move, so the search reports `NothingMovable` and the
+    // arrangement comes back identical. A search that had treated an empty subject list as
+    // "everything" would rewrite the whole timetable, which is the worst thing this module could
+    // permit.
+    //
+    // Reached by pinning every occurrence rather than by an empty `MovableSet`, because
+    // `MovableSet::new` refuses an empty one outright (`MovableSetError::Empty`) — so the state
+    // this guards against is *"every occurrence in the scope is locked"*, which is ordinary.
+    let (base, constraints, baseline) = preference_baseline();
+    let mut pinned = base.pinned.clone();
+    pinned.resize(base.activities.len(), None);
+    for activity in base.activity_indices() {
+        pinned[activity.get()] = baseline.placement(activity);
+    }
+    let problem = Problem {
+        pinned,
+        ..base.clone()
+    };
+    let movable = MovableSet::everything(problem.activities.len()).expect("valid");
+    let outcome = repair(&ask(&problem, &constraints, &baseline, &movable));
+
+    assert_eq!(
+        outcome.outcome.assignment, baseline,
+        "an empty scope must change nothing at all"
+    );
+    assert_eq!(
+        outcome.outcome.search_termination,
+        Some(evara_core::scheduling::SearchTermination::NothingMovable)
+    );
+    assert_eq!(outcome.outcome.statistics.moves_committed, 0);
+}
+
+#[test]
+fn a_repair_that_optimises_is_deterministic() {
+    let (problem, constraints, baseline) = preference_baseline();
+    let movable = MovableSet::new(problem.activities.len(), &[at(0), at(1), at(2)]).expect("valid");
+
+    let first = repair(&ask(&problem, &constraints, &baseline, &movable));
+    let second = repair(&ask(&problem, &constraints, &baseline, &movable));
+    assert_eq!(
+        first.outcome.assignment, second.outcome.assignment,
+        "two repairs of one timetable, scope and seed produced different arrangements"
+    );
+    assert_eq!(first.outcome.score, second.outcome.score);
+    assert_eq!(first.outcome.statistics, second.outcome.statistics);
+}
+
+#[test]
+fn a_repair_that_optimises_is_never_worse_than_the_one_that_does_not() {
+    // Monotonicity, for the repair path. The comparison is against the same repair with the move
+    // budget at nought, which is construction alone — so the only difference between the two runs
+    // is whether Phase B and Phase C ran.
+    use crate::SolveLimits;
+
+    let (problem, constraints, baseline) = preference_baseline();
+    for movable_indices in [vec![at(0), at(1)], vec![at(1), at(2), at(3)]] {
+        let movable = MovableSet::new(problem.activities.len(), &movable_indices).expect("valid");
+
+        let mut without = ask(&problem, &constraints, &baseline, &movable);
+        without.config = SolveConfig::seeded(2026).with_limits(SolveLimits::without_search());
+        let constructed = repair(&without);
+        let searched = repair(&ask(&problem, &constraints, &baseline, &movable));
+
+        assert!(
+            searched.outcome.score >= constructed.outcome.score,
+            "the optimising repair scored {:?}, worse than the construction-only {:?}",
+            searched.outcome.score,
+            constructed.outcome.score
+        );
+        assert!(
+            frozen_differences(&baseline, &searched.outcome.assignment, &movable).is_empty(),
+            "and it did not buy the improvement by moving something frozen"
+        );
+    }
+}
+
+#[test]
+fn a_locked_occurrence_inside_an_optimising_repairs_scope_is_still_never_moved() {
+    // ADR 0052's contract, with the search in. A pin is absent from `Subjects` exactly as a
+    // frozen occurrence is, so the search cannot reach it even when it is nominally movable.
+    let (base, constraints, baseline) = preference_baseline();
+    let locked = base
+        .activity_indices()
+        .find(|a| baseline.placement(*a).is_some())
+        .expect("the fixture places something");
+    let pin = baseline.placement(locked).expect("just found");
+
+    let mut pinned = base.pinned.clone();
+    pinned.resize(base.activities.len(), None);
+    pinned[locked.get()] = Some(pin);
+    let problem = Problem {
+        pinned,
+        ..base.clone()
+    };
+
+    // Deliberately inside the movable set, which is the case the lock has to survive.
+    let movable = MovableSet::everything(problem.activities.len()).expect("valid");
+    let outcome = repair(&ask(&problem, &constraints, &baseline, &movable));
+
+    assert_eq!(
+        outcome.outcome.assignment.placement(locked),
+        Some(pin),
+        "a locked occurrence inside the scope was moved by the optimisation phase"
+    );
+    assert!(outcome.defect.is_none(), "{:?}", outcome.defect);
+}

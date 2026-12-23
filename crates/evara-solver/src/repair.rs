@@ -47,8 +47,8 @@ use evara_core::scheduling::{
 };
 
 use crate::config::{Cancel, ProgressSink, SolveConfig};
-use crate::construct::{self, Repair as ConstructRepair};
-use crate::{disclose, explain, hard_counts};
+use crate::construct::{self, CandidatePolicy, Repair as ConstructRepair};
+use crate::{disclose, explain, hard_counts, moves, search};
 
 /// Everything a repair run needs that is not the problem.
 #[derive(Debug, Clone)]
@@ -207,13 +207,14 @@ pub fn repair_with(
         baseline: request.baseline,
         movable: request.movable,
     };
-    let Some(finished) = construct::construct(
+    let Some(mut finished) = construct::construct(
         request.problem,
         request.constraints,
         &request.config,
         cancel,
         progress,
         Some(&scope),
+        CandidatePolicy::BestFeasible,
     ) else {
         // `IncrementalScorer::of` refused the starting arrangement.
         return refused(
@@ -224,7 +225,8 @@ pub fn repair_with(
         );
     };
 
-    let repaired = finished.scorer.assignment();
+    let searched = optimise_scope(request, &mut finished, progress, cancel);
+    let repaired = searched.best.clone();
     let report = evaluate(request.problem, &repaired, request.constraints);
 
     let defect = verify(request, &baseline_report, &report, &repaired);
@@ -254,6 +256,7 @@ pub fn repair_with(
         unverified,
         preflight: request.preflight.clone(),
         statistics: finished.statistics,
+        search_termination: Some(searched.termination),
         assignment: repaired,
     };
 
@@ -270,6 +273,57 @@ pub fn repair_with(
         frozen_placed: finished.frozen_placed_at_start,
         defect,
     }
+}
+
+/// Phase B and Phase C, over the **movable set alone**.
+///
+/// ADR 0048's contract is unchanged and is enforced in the one place it already was: a frozen
+/// occurrence is absent from `Subjects`, so no generator can draw it as a subject and no chain
+/// can choose it as a victim. A move that would need to touch one is therefore not merely
+/// rejected -- it is never generated, which is the stronger statement and the reason
+/// [`frozen_differences`] has nothing to find. A pinned occurrence is excluded by the same list,
+/// which is ADR 0052's unexpressible-lock contract left exactly as it was.
+///
+/// ADR 0051 is untouched: baseline preference remains `place_one`'s candidate ordering, and
+/// nothing here scores a placement for being where it was. The search may move an in-scope
+/// occurrence away from its baseline position to improve the timetable, which is what a repair
+/// over that scope is for, and ADR 0051 promises no minimal disruption.
+///
+/// ADR 0049's verification runs afterwards, unchanged and unweakened: V0's placement-by-placement
+/// frozen comparison, V1, V2 and V3 all see the post-search arrangement.
+fn optimise_scope<'p>(
+    request: &RepairRequest<'p>,
+    finished: &mut construct::Construction<'p>,
+    progress: &dyn ProgressSink,
+    cancel: &dyn Cancel,
+) -> search::SearchOutcome {
+    let movable = request.movable;
+    let permits = |activity: ActivityIx| movable.contains(activity);
+    let searched = search::optimise(
+        &search::Request {
+            problem: request.problem,
+            constraints: request.constraints,
+            config: &request.config,
+            cancel,
+            progress,
+            subjects: moves::Subjects::of(request.problem, Some(&permits)),
+        },
+        &mut finished.scorer,
+        &mut finished.statistics,
+    );
+
+    // An in-scope occurrence the search placed is no longer this run's failure. Nothing is
+    // added: no move family can unplace an occurrence that was placed.
+    finished
+        .unplaced
+        .retain(|(activity, _)| searched.best.placement(*activity).is_none());
+    finished.attempted_placed = movable
+        .indices()
+        .iter()
+        .filter(|activity| searched.best.placement(**activity).is_some())
+        .count();
+
+    searched
 }
 
 /// The status of a repair, which is honest about the **arrangement** rather than about the run.
@@ -457,6 +511,8 @@ fn refused_for_arithmetic(
             unverified,
             preflight: request.preflight.clone(),
             statistics: SolveStatistics::default(),
+            // No engine ran, so there is no optimisation phase to report on.
+            search_termination: None,
             assignment,
         },
         hard_partition: ViolationPartition::default(),
@@ -506,6 +562,8 @@ fn refused(
             unverified,
             preflight: request.preflight.clone(),
             statistics: SolveStatistics::default(),
+            // No engine ran, so there is no optimisation phase to report on.
+            search_termination: None,
             assignment,
         },
         hard_partition: ViolationPartition::default(),

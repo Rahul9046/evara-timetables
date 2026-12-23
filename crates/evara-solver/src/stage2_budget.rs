@@ -58,7 +58,7 @@ use evara_core::scheduling::{
     SolveOutcome,
 };
 
-use crate::{GenerateRequest, SolveConfig, generate};
+use crate::{GenerateRequest, SolveConfig, SolveLimits, generate};
 
 /// The four fixtures Stage 1 §12 measured, so the figures line up.
 const FIXTURES: &[&str] = &[
@@ -158,6 +158,23 @@ fn identity_of(problem: &Problem) -> ProblemIdentity {
 
 /// Runs one fixture under one rule set and returns what it produced and what it cost.
 fn run(problem: &Problem, rules: &[CompiledConstraint], seed: u64) -> (Measured, u128, Assignment) {
+    run_with(problem, rules, seed, SolveLimits::DEFAULT)
+}
+
+/// [`run`], with the limits a measurement chooses.
+///
+/// `SolveLimits::without_search()` is **construction alone**, which is what every figure in
+/// this module was measured against before M14 Stage 4 existed. A comparison of two rule sets'
+/// construction cost has to hold the phases constant: with the optimisation phase in, a rule
+/// set that merely makes the score imperfect gives the search something to do and the
+/// candidate counters stop being comparable — which is a true fact about the pipeline and a
+/// useless one for the question these tests ask.
+fn run_with(
+    problem: &Problem,
+    rules: &[CompiledConstraint],
+    seed: u64,
+    limits: SolveLimits,
+) -> (Measured, u128, Assignment) {
     let preflight = evara_core::scheduling::validate(problem);
     let summary = evara_core::scheduling::ValidationSummary::of(problem, &preflight);
     let request = GenerateRequest {
@@ -167,7 +184,7 @@ fn run(problem: &Problem, rules: &[CompiledConstraint], seed: u64) -> (Measured,
         preflight,
         may_solve: summary.may_solve() && problem.integrity().is_empty(),
         unenforced_restrictions: 0,
-        config: SolveConfig::seeded(seed),
+        config: SolveConfig::seeded(seed).with_limits(limits),
     };
     let started = Instant::now();
     let outcome = generate(&request);
@@ -382,8 +399,19 @@ fn a_structural_violation_survives_a_whole_generation() {
         ConstraintType::PeriodsPerCycle,
     ));
 
-    let (with, _, _) = run(problem, &rules, 42);
-    let (without, _, _) = run(problem, &Registry::defaults(), 42);
+    // **Construction alone, on both sides.** The claim is about what a structural rule does to
+    // the *constructor*, and `periods-per-cycle` on this fixture is an unfixable shortfall —
+    // so with it on the score is never perfect, the optimisation phase has something to chase
+    // and the shared candidate counter stops measuring construction. Holding the phases
+    // constant is what keeps the two figures comparable; the search's own effect on this
+    // fixture is measured in `stage4_budget`.
+    let (with, _, _) = run_with(problem, &rules, 42, SolveLimits::without_search());
+    let (without, _, _) = run_with(
+        problem,
+        &Registry::defaults(),
+        42,
+        SolveLimits::without_search(),
+    );
 
     assert_eq!(
         with.placed, without.placed,
@@ -391,7 +419,7 @@ fn a_structural_violation_survives_a_whole_generation() {
     );
     assert_eq!(
         with.evaluations, without.evaluations,
-        "nor how many candidates were tried"
+        "nor how many candidates construction tried"
     );
 
     // And the finding itself reached the outcome, naming no occurrence.

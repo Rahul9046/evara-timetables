@@ -329,7 +329,24 @@ room from every candidate set, independent of capacity.
 | `missing-availability-context` | `V11`'s documented default — no rules means available |
 | `custom-rotating-cycle` | ADR 0033 test 14, ADR 0035 test 16 — six-day rotation, no weekday read |
 | `workload-and-targets` | M14 Stage 2 — two stored teacher ceilings, a teacher with none, and courses declaring more, exactly and nothing |
-| `discouraged-afternoons` | M14 Stage 3 — availability **preferences** over all four entity kinds: a teacher discouraged over the last two periods of each day, a teacher who marked a preference, a teacher whose only preferred slot an `UNAVAILABLE` row overrides, and a discouraged group, room and campus. A feasible alternative outside every discouraged period exists; finding it is Stage 4's job. `preferred-time` is off, so its findings are empty until a row turns the rule on |
+| `discouraged-afternoons` | M14 Stage 3 — availability **preferences** over all four entity kinds: a teacher discouraged over the last two periods of each day, a teacher who marked a preference, a teacher whose only preferred slot an `UNAVAILABLE` row overrides, and a discouraged group, room and campus. A feasible alternative outside every discouraged period exists, and **Stage 4 finds it**: with `preferred-time` on, first-feasible construction scores `0, 0, −72`, best-candidate construction `0, 0, −16`, and with all thirteen rules active the optimisation phase takes `0, −4, −28` to `0, −4, −16`. `preferred-time` is still off by default, so its findings are empty until a row turns the rule on |
+
+**This is M14 Stage 4's primary optimisation fixture**, and it earns that in three separate
+ways no other fixture in the catalogue does. It is the fixture the local-optimum escape is
+demonstrated on (`late_acceptance_escapes_a_local_optimum_that_hill_climbing_cannot`), the one
+the move-family generators are exercised over, and the one whose *deliberately worst legal
+arrangement* — every occurrence in the lowest-delta slot that is still hard-legal — the search
+takes from `0, 0, −84` to `0, 0, −16`. That last figure is the evidence M14 Stage 4 §26
+requires and the reason the harness builds a bad arrangement at all: best-candidate
+**construction** already reaches `−16` on this fixture, so a perfect construction followed by
+no search work would prove nothing about the search.
+
+Two facts about it worth knowing before using it for anything else. Its landscape is **smooth**
+under `preferred-time` alone — improving-only hill climbing and late acceptance agree at every
+seed tried, because no local optimum here needs a worsening step to leave. It becomes rugged
+only once the **teacher ceilings** are on, which is where late acceptance starts to matter (25
+seeds of 59 better, 33 equal, 1 worse). And it is **five occurrences**, which makes it cheap
+enough to run a thousand move draws over in a unit test.
 
 The edge cases are deliberately **not** piled into the medium fixture. Each focused fixture is
 small enough to read in full, which is what makes a failing assertion diagnosable.

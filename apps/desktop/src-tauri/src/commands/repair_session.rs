@@ -129,6 +129,10 @@ impl ProgressReporter for RepairLifecycle {
     fn report(&self, progress: Progress) {
         Self::report(self, progress);
     }
+
+    fn latest(&self) -> Progress {
+        Self::progress(self)
+    }
 }
 
 impl RepairLifecycle {

@@ -155,6 +155,8 @@ export type {
   NonWorkingInstructionalDay,
   OccurrenceChange,
   OnConflict,
+  OptimisationEvent,
+  OptimisationView,
   Orientation,
   OutcomeView,
   OutputCell,

@@ -24,7 +24,7 @@ Resolved items move into [adr/](adr/).
 > representability turns out to be decidable — four of M14's thirteen rules pass and nine
 > cannot, in any phrasing.
 > [adr/0070](adr/0070-the-incremental-identity-requires-non-interference.md) is the record.
-> **D50, D51 and D52** are below in their own section.
+> **D50, D51, D52 and D53** are below in their own section.
 >
 > **M14 Stage 2 resolved D50 and closed R13.** `ConstraintEvaluator` gained a declared
 > dependency footprint and a cell driver —
@@ -42,6 +42,17 @@ Resolved items move into [adr/](adr/).
 > Stage 5's `spread-across-days`; **D40 stays partly resolved** — Stage 3's rule is local and
 > owes no cell evidence, so the seven unwritten counting rules are exactly as unresolved as
 > they were.
+>
+> **M14 Stage 4 discharged D39's optimisation obligation and raised D53.** `generate` now
+> constructs *and improves*: Late Acceptance Hill Climbing over seven move families, behind the
+> existing `SolverEngine` seam —
+> [adr/0072](adr/0072-a-move-is-a-target-state-and-the-best-is-not-the-last.md). **D51 remains
+> open** and gates Stage 5; **D40 stays partly resolved**, because Stage 4 added no counting
+> rule and so no cell evidence. **D53 is new**: the optimisation phase's termination and its
+> three counters have nowhere to live in `solve_run`, because widening a `CHECK` on a `STRICT`
+> table is ADR 0020's rebuild and Stage 4 was not authorised to migrate. The facts are carried
+> on the live result and reported as **not recorded** for a stored run — unavailable is not
+> zero — and `V19` in M15 is where it is paid.
 >
 > **Two new risks, R13 and R14, both now fixed.** R14 is recorded for what it says about the
 > gate: two of the nine implemented rules had been passing every differential property
@@ -995,11 +1006,25 @@ Four of them must be recorded as **ADRs before** the migration or the code they 
 each rejects a reasonable alternative: **D43** before `V19`, **D42** before M16's solver,
 **D45** before `V21`, **D46** before any vendor adapter.
 
-### D39 — Does a soft constraint ever ship without the optimiser that reads it? ✅ RESOLVED 2026-12-20
+### D39 — Does a soft constraint ever ship without the optimiser that reads it? ✅ RESOLVED 2026-12-20 · optimiser built 2026-12-22
 
 **Resolved in M14 Stage 1. The answer is no: a soft constraint evaluator and the optimiser that
 reads its score ship in the same milestone, and M14 is not complete until both exist.** The same
 rule as R1 below, *"neither half may land without the other"*.
+
+> **M14 Stage 4 update — the obligation is discharged.** D39's condition was that *"the
+> production generation path must actually perform optimisation"*, and it now does:
+> `evara_solver::generate` uses `LocalSearch`, which constructs and then improves, and
+> `the_production_generation_path_optimises` asserts the default engine rather than a hand-picked
+> one. All three of the inputs listed below are now read by something —
+> `preferred-time` since Stage 3, the two teacher ceilings and the periods-per-cycle target since
+> Stage 2 — **and acted on** since Stage 4.
+>
+> The sentence the intermediate stages were required to carry (*"a violation of this rule is
+> found, reported and scored; nothing yet moves a lesson to avoid one"*) is **retired**, and the
+> documents that carried it say what is true instead. The other three clauses still bind:
+> **M14 is not complete** — Stages 5 and 6 remain — nothing claims a preference is *optimally*
+> satisfied because it is optimised against, and no intermediate installer is distributed.
 
 What it binds, and the intermediate states it permits, is
 [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §2.2 in
@@ -1254,12 +1279,18 @@ provenance that tells them apart.
 
 ---
 
-## Decisions raised by M14 Stage 1
+## Decisions raised by M14
 
-Three, all **open**, raised by
-[M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md). The first
-gates Stage 2 and needs an ADR before the trait it changes is changed; the other two are
-product decisions about what a rule *means*, which this repository does not invent.
+**Four.** Three were raised by
+[M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) at Stage 1:
+the first gated Stage 2 and needed an ADR before the trait it changes was changed, and the other
+two are product decisions about what a rule *means*, which this repository does not invent. The
+fourth, **D53**, was raised by Stage 4 and is a different shape from the other three — not a
+question about what a rule means, but about where a fact the engine now produces is allowed to
+be stored.
+
+**D50 ✅ resolved (Stage 2) · D51 ⏸ open, gating Stage 5 · D52 ✅ resolved (Stage 3) ·
+D53 ⏸ open, deferred to M15.**
 
 ### D50 — May `ConstraintEvaluator` gain a dependency footprint and a cell driver? ✅ RESOLVED 2026-12-21
 
@@ -1384,6 +1415,51 @@ preferences scores zero. A default of `1` would change every existing project's 
 timetable the day M14 shipped, which is a product decision and not an implementation one.
 
 </details>
+
+### D53 — Where does the optimisation phase's termination and its counters get stored? ⏸ OPEN
+
+**Raised by M14 Stage 4, and deliberately left open rather than answered with a migration.**
+
+Stage 4 produces four facts about a run that have nowhere to live in `solve_run`:
+`SearchTermination`, and the counters `moves_evaluated`, `moves_committed` and
+`best_improvements`. The proposal's §10.4 asked for the first as two new `Termination` variants
+and the other three as `SolveStatistics` fields, and the second half is fine — `SolveStatistics`
+is an in-memory type. The first half is not:
+
+- `solve_run.termination` is `TEXT NOT NULL CHECK (termination IN (…))` over exactly
+  `Termination::key`'s **eight** values (`V17:270`), on a `STRICT` table;
+- SQLite cannot `ALTER` a `CHECK`, so widening one is
+  [ADR 0020](adr/0020-in-place-table-rebuild.md)'s twelve-step in-place rebuild;
+- `solve_run` has a dedicated column per construction counter and none spare, so the three new
+  figures need three more columns on the same table;
+- **M14 Stage 4 was not authorised to perform a migration**, and `V18`'s own header records this
+  workspace meeting exactly this wall twice and resolving it both times by *not needing the new
+  stored value*.
+
+**What Stage 4 did instead**, approved before it was built:
+
+- `Termination` keeps its eight variants and its exact meaning. A separate `SearchTermination`
+  carries the optimisation phase's reason, with its own non-overlapping key vocabulary
+  (`search-move-limit-reached`, not `move-limit-reached`) so a key read out of a log says which
+  phase it came from.
+- `SolveOutcome::search_termination` is an **`Option`**, and `None` means *no optimisation phase
+  ran* — a construction-only engine, a refused run, or a result reconstructed from a stored
+  `solve_run`. That is a different fact from a phase that ran and committed nothing, which
+  reports `movesEvaluated: 0`. **Unavailable is not zero**, and the interface says which.
+- Nothing writes either to the database. A stored run records the placement termination and the
+  six construction counters, exactly as it did before Stage 4, so every existing project and
+  every existing timetable version reads back unchanged and no historical setting is
+  reinterpreted. `solve_run.settings` gains three keys additively; nothing reads that column
+  back, so an older row is read as what it is — a run from a build with no optimisation phase.
+
+**What would settle it:** a `V19` migration in **M15**, performing ADR 0020's rebuild of
+`solve_run` to widen `termination`'s `CHECK` and add `moves_evaluated`, `moves_committed` and
+`best_improvements`. It is a self-contained piece of work with a known technique and a known
+cost; what it needs is the authorisation Stage 4 did not have.
+
+**Until then, the limitation as a user would meet it:** reopening a saved timetable shows how its
+placement finished and **not** how its optimisation did. Nothing is wrong on the screen; a fact is
+absent, and it is reported as absent.
 
 ---
 

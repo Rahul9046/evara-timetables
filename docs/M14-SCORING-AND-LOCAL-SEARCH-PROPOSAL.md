@@ -1315,3 +1315,100 @@ occurrence.
 **These are measurements on one machine in one build, and no runtime figure here is or may
 become a correctness gate.** `CLAUDE.md` forbids a clock in a scheduling decision, and a
 timing threshold in CI would fail on a slower runner for no defect.
+
+---
+
+## 17. Stage 4 as built — what was taken, what was corrected, what was measured
+
+### 17.1 §10's contract, clause by clause
+
+Every clause of §10.3 was implemented as written. Four needed a decision §10 did not make, and
+[adr/0072](adr/0072-a-move-is-a-target-state-and-the-best-is-not-the-last.md) is where each is
+argued.
+
+| §10.3 clause | As built |
+| --- | --- |
+| Starting point | the construction's result, always. `LocalSearch` runs Phase A itself and hands its scorer to `optimise` |
+| Move enumeration | round-robin over a **seeded permutation of the eligible families**, which makes *"no family is starved"* a property of the arithmetic rather than of the seed. Subject and target from one `Rng` over stable index orders |
+| Moves | all six families plus *place an unplaced occurrence*. **No `LineMove`** |
+| Do / undo | **one representation for all seven**, applied in two sweeps — §10 said *"a small struct with `do`/`undo`"* and that is the clause that was **corrected**; see §17.2 |
+| Limits | `max_moves`, `max_unimproved_moves`, the existing `max_candidate_evaluations`, and `late_acceptance_history`. **No duration** |
+| Cancellation | the caller's `Cancel`, asked between steps **and inside a compound build**. A cancelled Phase B does not start a Phase C |
+| Progress | `ProgressSink::improved(best, moves)` — **required**, not defaulted, so every adapter answers it. Bounded at one report per 256 evaluations plus one per improvement |
+| Locks | a pinned occurrence is **absent from `Subjects`**, so such a move is never generated rather than rejected |
+| Hard feasibility | `after.hard >= before.hard`, read from the maintained score. On a feasible arrangement equivalent to `PlacementVerdict::allowed` for every occurrence involved, asserted over the catalogue |
+| Best versus current | tracked separately; `best` returned on every exit. The negative control demonstrates a Phase B run finishing strictly below its own best |
+| An incomplete construction | the search runs anyway, and a recovered occurrence **loses its `UnplacedCause`** — a cause left behind would be a reason given for a lesson that now has a home |
+| Phase C | soft-only, starting from Phase B's **best**, with hard and medium held **equal** rather than merely *"no worse"* |
+| Monotonicity | asserted from outside the engine, over every solvable fixture × three rule sets × three seeds |
+| Repair | unchanged. ADR 0048's set, ADR 0049's verification, ADR 0051's candidate ordering and ADR 0052's lock contract all hold, and the search honours them by **drawing from a list they are not in** |
+
+### 17.2 The four places Stage 4 departed from §10
+
+1. **A move is a target state, not a `do`/`undo` pair** (§10.3's *"Do / undo"* row). Seven
+   implementations of the same two sweeps is how a swap forgets its second half, and the failure
+   is a scorer whose arrangement has diverged from its score — a plausible wrong timetable, which
+   is the one failure a school cannot detect for itself. ADR 0072 §1.
+2. **Legality is a hard-level comparison over the finished state**, not `PlacementVerdict` per
+   intermediate placement (§10.3's *"Hard feasibility"* row, which says *"a move whose
+   `PlacementVerdict::allowed` is false is never committed"*). Read literally per step, that
+   refuses every swap. The authoritative predicate still pre-filters the single-occurrence
+   generators and is asserted equivalent on a feasible arrangement. ADR 0072 §2.
+3. **`Termination` gains no variants; `SearchTermination` is a separate enum** (§10.4's third
+   bullet). `solve_run.termination` is a `CHECK`ed column of a `STRICT` table and widening one is
+   ADR 0020's rebuild, which Stage 4 was not authorised to perform. **Approved before
+   implementation.** The three new `SolveStatistics` counters landed as §10.4 asked and are
+   likewise unpersisted. **D53.**
+4. **`place_one`'s minimisation has a proved early exit** (§10.4's fourth bullet, which says only
+   *"the walk does not change"*). A complete walk is about forty times first-feasible on `medium`;
+   the exit fires at a candidate whose delta provably cannot be beaten, which is argued rule by
+   rule over all thirteen and asserted over the catalogue. Under the nine default rules it fires
+   on the first candidate, so `medium` costs the **14 622** evaluations §12.2 measured, unchanged.
+
+### 17.3 Measured, against §12's baselines
+
+Release build, `cargo test -p evara-solver --release --lib stage4_budget -- --ignored
+--nocapture`, Windows 11, one machine. Three configurations, two seeds, two count budgets.
+
+| Fixture, rules | A. first-feasible | B. best-candidate | C. + search (default) |
+| --- | --- | --- | --- |
+| `medium`, the nine | `0,0,0` · 14 622 evals · 98 ms | `0,0,0` · 14 622 · 97 ms | `0,0,0` · 14 622 · 96 ms, `search-perfect-score` |
+| `medium`, all thirteen | `0,−528,0` · 14 622 · 117 ms | `0,−430,0` · 172 902 · 1 255 ms | `0,−430,0` · 199 666 · 1 677 ms |
+| `discouraged-afternoons`, preferences | `0,0,−72` · 8 · 0.1 ms | `0,0,−16` · 46 · 0.4 ms | `0,0,−16` · 17 103 · 332 ms |
+| `discouraged-afternoons`, all thirteen | `0,−6,−72` · 8 · 0.1 ms | `0,−4,−28` · 46 · 0.5 ms | **`0,−4,−16`** · 17 103 · 332 ms |
+| `workload-and-targets`, all thirteen | `0,−8,0` · 33 · 0.3 ms | `0,−6,0` · 145 · 0.9 ms | `0,−6,0` · 24 082 · 280 ms |
+
+What the table says, and what it does not:
+
+- **§12.2's figures are reproduced exactly where the defaults apply.** `medium` under the nine
+  costs 14 622 evaluations in all four rows. The no-regression claim is the strongest form of
+  *"optimisation is off until something asks for it"*.
+- **Best-candidate construction does most of the work**, and that must not be credited to the
+  search. On `medium` it is the whole of the medium improvement (−528 → −430); on
+  `discouraged-afternoons` the whole of the soft improvement under preferences alone (−72 → −16).
+  Running A, B and C separately is what makes that visible rather than flattering.
+- **The search's own contribution is one row**: `discouraged-afternoons` with all thirteen,
+  −28 → −16. That is the *"at least one nontrivial case where the returned result is strictly
+  better than the Stage 4 construction result"* §26 requires, and it is **one case**, honestly.
+- **Best-candidate construction costs twelve times first-feasible on `medium` with the ceilings
+  on**, 172 902 evaluations against 14 622. The early exit cannot fire when most legal candidates
+  introduce a ceiling violation, so the walk runs to the end. That is the quality/runtime
+  trade-off, and the quality it buys is real: −528 to −430.
+- **The defaults were reduced by a factor of ten because of this table.** At 200 000 moves and
+  20 000 unimproved, `discouraged-afternoons` — *five occurrences* — spent 3.5 s and `medium` 5.4 s
+  to reach **exactly the same score** 20 000 / 2 000 / 200 reaches in a tenth of the time. A budget
+  that buys nothing is not conservative because it is large.
+- **Isolated from the construction**, starting from the worst legal arrangement, the search is
+  unambiguous: `0,0,−84 → 0,0,−16` and `0,−6,−104 → 0,−4,−16` on `discouraged-afternoons`, and
+  `0,−10,0 → 0,−6,0` on `workload-and-targets`, at every seed tried.
+
+**No runtime figure here is or may become a correctness gate**, for the reason §12.5 gives.
+
+### 17.4 What Stage 4 did not do
+
+- **No `LineMove`**, no M15 relationship, no student sectioning, no alternative algorithm, no new
+  dependency, no migration and no new capability.
+- **D40 stays partly resolved.** Stage 4 added no counting rule, so no rule took on cell closure
+  or footprint completeness, and the seven unwritten ones are exactly as unresolved as they were.
+- **D51 stays open** and still gates Stage 5's `spread-across-days`.
+- **M14 is not complete.** Stages 5 and 6 remain.

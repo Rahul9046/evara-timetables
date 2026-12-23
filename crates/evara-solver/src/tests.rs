@@ -905,6 +905,8 @@ fn progress_is_reported_once_per_attempt() {
         fn placed(&self, placed: usize, total: usize, _steps: u64) {
             self.seen.borrow_mut().push((placed, total));
         }
+
+        fn improved(&self, _best: evara_core::scheduling::Score, _moves: u64) {}
     }
 
     let rules = rules();

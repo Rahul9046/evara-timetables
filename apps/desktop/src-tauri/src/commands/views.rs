@@ -215,6 +215,38 @@ pub struct OutcomeView {
     /// Carried separately because `Termination::Cancelled` is the one termination this
     /// workspace documents as **not reproducible**, so the screen offers no seed for it.
     pub was_cancelled: bool,
+    /// What the optimisation phase did, where one ran.
+    ///
+    /// `null` means **no optimisation phase ran** — a construction-only engine, a refused run,
+    /// or a result reconstructed from a stored `solve_run`, which records none of this. That is
+    /// a different fact from a phase that ran and committed nothing, which reports
+    /// `movesCommitted: 0`. A screen must say *"not recorded"* for the first and *"none"* for
+    /// the second, and this is the field that tells them apart.
+    pub optimisation: Option<OptimisationView>,
+}
+
+/// What the optimisation phase did, for a screen to report.
+///
+/// Every figure here is live-only: `solve_run` has columns for the six construction counters
+/// and none for these, and widening it needs a `V19` rebuild of a `STRICT` table that M14
+/// Stage 4 is not authorised to perform. See `OPEN-DECISIONS.md` D53.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct OptimisationView {
+    /// Why it stopped: `SearchTermination::key`'s seven values.
+    pub termination: String,
+    /// Whether a larger budget could plausibly have improved the result.
+    ///
+    /// Never `true` for a perfect score and never a claim that one is impossible — the
+    /// distinction `UnplacedCause::is_impossible` draws, applied to a budget.
+    pub was_cut_short: bool,
+    /// Complete moves measured.
+    pub moves_evaluated: u64,
+    /// Moves accepted. A move that was applied, measured and rolled back is not one.
+    pub moves_committed: u64,
+    /// Times the best arrangement was replaced by a strictly better one.
+    pub best_improvements: u64,
 }
 
 impl OutcomeView {
@@ -250,6 +282,13 @@ impl OutcomeView {
                 .collect(),
             unverified: outcome.unverified,
             was_cancelled: outcome.termination == Termination::Cancelled,
+            optimisation: outcome.search_termination.map(|search| OptimisationView {
+                termination: search.key().to_owned(),
+                was_cut_short: search.was_cut_short(),
+                moves_evaluated: outcome.statistics.moves_evaluated,
+                moves_committed: outcome.statistics.moves_committed,
+                best_improvements: outcome.statistics.best_improvements,
+            }),
         }
     }
 }
