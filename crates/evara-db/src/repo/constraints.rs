@@ -640,12 +640,19 @@ impl Constraints<'_> {
         rules: &[CompiledConstraint],
     ) -> Result<()> {
         let stale = self.stale_subject_selections(school_id, rules)?;
-        let Some(first) = stale.first() else {
+        if stale.is_empty() {
             return Ok(());
-        };
-        Err(DbError::Invalid {
-            message: first.sentence(),
-        })
+        }
+        // **Every** stale selection, not just the first. Each configured rule is a separate
+        // thing somebody has to fix, and naming one at a time would make correcting three of
+        // them three solve-and-refuse cycles -- with the next refusal looking, each time, like
+        // the fix had not worked.
+        let message = stale
+            .iter()
+            .map(StaleSubjectSelection::sentence)
+            .collect::<Vec<String>>()
+            .join(" ");
+        Err(DbError::Invalid { message })
     }
 
     /// Retunes a configured rule.

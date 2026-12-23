@@ -1491,4 +1491,24 @@ fn two_rules_naming_one_subject_cost_one_lookup_and_both_are_reported() {
     assert_eq!(stale.len(), 2, "one finding per configured rule");
     assert_eq!(stale[0].selection.level, ConstraintLevel::Hard);
     assert_eq!(stale[1].selection.level, ConstraintLevel::Soft);
+
+    // And the refusal names **both**, so correcting two rules is not two solve-and-refuse
+    // cycles with the second refusal looking like the first fix had not worked.
+    let error = project
+        .db()
+        .constraints()
+        .require_resolvable_subject_references(school, &rules)
+        .expect_err("refused");
+    match error {
+        DbError::Invalid { message } => {
+            assert_eq!(
+                message.matches("switched on at").count(),
+                2,
+                "both rules named: {message}"
+            );
+            assert!(message.contains("HARD"), "{message}");
+            assert!(message.contains("SOFT"), "{message}");
+        }
+        other => panic!("expected Invalid, got {other:?}"),
+    }
 }
