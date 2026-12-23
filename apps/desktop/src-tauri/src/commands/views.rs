@@ -573,6 +573,11 @@ pub(super) fn compile(
     // arithmetic gate has to cover. `generate_with`'s gate does not reach here.
     evara_constraints::check_arithmetic(&assembly.problem, &rules)
         .map_err(|error| error.to_string())?;
+    // The stale-selection gate, beside the arithmetic one: a view renders findings, so it is
+    // scored against the configured rules.
+    ws.constraints()
+        .and_then(|c| c.require_resolvable_subject_references(selection.school_id, &rules))
+        .map_err(|error| error.to_string())?;
     let report = evaluate(&assembly.problem, &arrangement.assignment, &rules);
     let findings = evara_report::explain_all(&assembly.problem, &report.violations);
 
@@ -874,6 +879,7 @@ pub fn timetable_revalidate(
     // saturated figure stored against a timetable would outlive the session that produced
     // it, so the refusal has to come before the evaluation, not before the write.
     super::constraints::gate_arithmetic(&assembly.problem, &rules)?;
+    super::constraints::gate_subject_references(&mut ws, school_id, &rules)?;
     let report = evaluate(&assembly.problem, &arrangement.assignment, &rules);
 
     let recorded = ws.timetables()?.record_revalidation(

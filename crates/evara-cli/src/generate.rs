@@ -197,6 +197,15 @@ fn generate_project(
         )
     })?;
 
+    // **Before any candidate is evaluated**, and for `check_arithmetic`'s reason: a rule whose
+    // stored subject selection the school no longer holds is a rule this solve cannot enforce,
+    // and proceeding would produce a plausible timetable checked by a narrower engine than the
+    // configuration describes. `Problem::subjects` cannot answer this -- it is interned from the
+    // lesson chain -- so the authoritative table is read here.
+    db.constraints()
+        .require_resolvable_subject_references(selection.school_id, &rules)
+        .map_err(|error| describe(path, &error))?;
+
     let assembly = db
         .scheduling()
         .load(selection)

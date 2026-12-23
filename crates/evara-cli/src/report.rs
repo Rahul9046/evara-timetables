@@ -331,6 +331,11 @@ fn current_findings(
             file_name(path)
         )
     })?;
+    // A report renders findings, so it is scored against the configured rules and the same
+    // stale-selection gate applies.
+    db.constraints()
+        .require_resolvable_subject_references(selection.school_id, &rules)
+        .map_err(|error| describe(path, &error))?;
     // R13: a report renders findings, which means scoring first.
     evara_constraints::check_arithmetic(&assembly.problem, &rules)
         .map_err(|error| format!("{} — {error}", file_name(path)))?;

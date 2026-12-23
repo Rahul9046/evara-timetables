@@ -156,15 +156,15 @@ const SUBJECT_TIME_WINDOW: &str = r#"{
 /// The schema for `max-per-day`.
 const MAX_PER_DAY: &str = r#"{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Lessons of one subject a day",
+  "title": "Periods of one subject a day",
   "type": "object",
   "properties": {
     "max": {
       "type": "integer",
       "minimum": 0,
       "maximum": 10000,
-      "title": "Lessons of one subject a group may have in a day",
-      "description": "Lessons are counted, not periods, so a double period counts once. Every section of that subject the group attends counts towards the same total. Zero means the group should not meet the subject on any single day at all."
+      "title": "Teaching periods of one subject a group may have in a day",
+      "description": "Teaching periods are counted, not lessons, so a double period counts twice. Every section of that subject the group attends counts towards the same total, and each audience group is counted separately. Two lessons timetabled in the same period still count as two, so a clash cannot hide excess demand. Zero means the group should not meet the subject on any single day at all."
     }
   },
   "required": ["max"],

@@ -19,12 +19,14 @@ use std::path::PathBuf;
 use evara_core::calendar::WorkingDays;
 use evara_core::scheduling::{
     CompiledConstraint, ConstraintLevel, ConstraintType, EntityKind, ScopeRef,
+    SubjectReferenceState,
 };
 use tempfile::TempDir;
 use uuid::Uuid;
 
 use crate::repo::Expected;
 use crate::repo::constraints::{ConstraintInstanceInput, ScopeEntity, ScopeRole};
+use crate::repo::curriculum::SubjectInput;
 use crate::repo::structure::{AcademicYearInput, SchoolInput, TermInput};
 use crate::workspace::Workspace;
 use crate::{Database, DbError, PROJECT_EXTENSION};
@@ -1146,4 +1148,347 @@ fn another_schools_values_are_not_counted_as_this_ones() {
             .teachers_with_daily_limit,
         1
     );
+}
+
+// =======================================================================================
+// Stale subject references — the configuration diagnostic a violation could not be
+// =======================================================================================
+//
+// Stage 5 shipped `subject-time-window` narrowing itself to the subjects the compiled problem
+// held and disclosing the narrowing **inside the violation's own sentence**. The defect is that
+// a rule matching nothing emits no violation, so a selection whose every subject had been
+// deleted produced an active rule — possibly a `HARD` one — that checked nothing and said
+// nothing. These tests are the boundary that can answer the question the evaluator could not:
+// the authoritative `subject` table, which distinguishes a deleted subject from one the school
+// teaches but has timetabled nothing of.
+
+/// A compiled `subject-time-window` naming `subjects`, at the level given.
+///
+/// Built directly rather than through `Registry::compile`, because `evara-db` may not depend on
+/// `evara-constraints`. What matters to this audit is only what the compiled rule *names*, and
+/// the compiled set is the active set by construction — a disabled row never reaches it.
+fn window_over(level: ConstraintLevel, subjects: &[Uuid]) -> CompiledConstraint {
+    CompiledConstraint {
+        id: Some(Uuid::from_u128(0xA11CE)),
+        level,
+        options: evara_core::scheduling::ConstraintOptions {
+            window_subjects: subjects.to_vec(),
+            window_periods: vec![1],
+            window_sense: evara_core::scheduling::WindowSense::Avoid,
+            ..CompiledConstraint::mandatory(ConstraintType::SubjectTimeWindow).options
+        },
+        ..CompiledConstraint::mandatory(ConstraintType::SubjectTimeWindow)
+    }
+}
+
+fn subject_in(project: &mut Project, school: Uuid, name: &str) -> Uuid {
+    project
+        .db()
+        .curriculum()
+        .create_subject(&SubjectInput {
+            school_id: school,
+            department_id: None,
+            name: name.to_owned(),
+            code: None,
+            description: None,
+        })
+        .expect("create subject")
+        .id
+}
+
+#[test]
+fn a_subject_the_school_holds_resolves_whether_or_not_it_is_scheduled() {
+    // **The case that must not be reported.** This subject has no course, no section and no
+    // activity — nothing is timetabled of it at all — so it is absent from `Problem::subjects`,
+    // which is interned from the lesson chain. It is nonetheless a perfectly good subject of
+    // this school and a window naming it is correctly configured.
+    //
+    // Reading the realised table instead would refuse a correct configuration every time a
+    // school added a subject before timetabling it, which is why this test comes first.
+    let mut project = Project::new();
+    let school = project.school("Northgate Secondary");
+    let maths = subject_in(&mut project, school, "Mathematics");
+
+    let classified = project
+        .db()
+        .constraints()
+        .classify_subjects(school, &[maths])
+        .expect("classify");
+    assert_eq!(classified.len(), 1);
+    assert_eq!(classified[0].state, SubjectReferenceState::Held);
+    assert_eq!(classified[0].name.as_deref(), Some("Mathematics"));
+    assert!(classified[0].state.is_resolvable());
+
+    let rules = vec![window_over(ConstraintLevel::Hard, &[maths])];
+    assert!(
+        project
+            .db()
+            .constraints()
+            .stale_subject_selections(school, &rules)
+            .expect("audit")
+            .is_empty(),
+        "a held subject with no sections is not a stale reference"
+    );
+    project
+        .db()
+        .constraints()
+        .require_resolvable_subject_references(school, &rules)
+        .expect("and the gate lets it through");
+}
+
+#[test]
+fn a_deleted_subject_is_unknown_and_names_its_own_remedy() {
+    let mut project = Project::new();
+    let school = project.school("Northgate Secondary");
+    // Never created at all, which is what a deleted subject leaves behind: `window_subjects`
+    // carries a bare `Uuid` that no foreign key covers (the parameter is JSON text).
+    let gone = Uuid::from_u128(0xDEAD);
+
+    let classified = project
+        .db()
+        .constraints()
+        .classify_subjects(school, &[gone])
+        .expect("classify");
+    assert_eq!(classified[0].state, SubjectReferenceState::Unknown);
+    assert_eq!(
+        classified[0].name, None,
+        "there is no row to read a name from"
+    );
+    assert!(
+        classified[0].state.remedy().contains("no longer exists"),
+        "{}",
+        classified[0].state.remedy()
+    );
+}
+
+#[test]
+fn a_subject_of_another_school_is_reported_as_that_and_not_as_deleted() {
+    // The distinction that stops somebody hunting for a deletion that never happened. A
+    // project holds several schools and the parameter is a bare identifier, so naming
+    // Southmoor's Mathematics on a Northgate rule is reachable — by an import, by a copied
+    // configuration, or by a build that did not scope the picker.
+    let mut project = Project::new();
+    let north = project.school("Northgate Secondary");
+    let south = project.school("Southmoor High");
+    let southern_maths = subject_in(&mut project, south, "Mathematics");
+
+    let classified = project
+        .db()
+        .constraints()
+        .classify_subjects(north, &[southern_maths])
+        .expect("classify");
+    assert_eq!(classified[0].state, SubjectReferenceState::OtherSchool);
+    assert_eq!(
+        classified[0].name.as_deref(),
+        Some("Mathematics"),
+        "the row exists, so the name is readable and worth showing"
+    );
+    assert!(
+        classified[0].state.remedy().contains("another school"),
+        "{}",
+        classified[0].state.remedy()
+    );
+
+    // And it is the same subject from the other side, so the audit is per school and not per
+    // project.
+    let from_south = project
+        .db()
+        .constraints()
+        .classify_subjects(south, &[southern_maths])
+        .expect("classify");
+    assert_eq!(from_south[0].state, SubjectReferenceState::Held);
+}
+
+#[test]
+fn a_mixture_of_valid_and_invalid_references_is_reported_as_partial() {
+    let mut project = Project::new();
+    let north = project.school("Northgate Secondary");
+    let south = project.school("Southmoor High");
+    let held = subject_in(&mut project, north, "Mathematics");
+    let elsewhere = subject_in(&mut project, south, "Geography");
+    let gone = Uuid::from_u128(0xDEAD);
+
+    let rules = vec![window_over(
+        ConstraintLevel::Medium,
+        &[held, gone, elsewhere],
+    )];
+    let stale = project
+        .db()
+        .constraints()
+        .stale_subject_selections(north, &rules)
+        .expect("audit");
+    assert_eq!(stale.len(), 1);
+    assert_eq!(
+        stale[0].references.len(),
+        3,
+        "the whole selection, not only the broken part"
+    );
+    assert_eq!(stale[0].resolvable(), 1);
+    assert!(
+        !stale[0].is_wholly_unresolvable(),
+        "one of the three still matches, so the rule is narrowed rather than silenced"
+    );
+
+    let sentence = stale[0].sentence();
+    assert!(sentence.contains("names 3 subject(s)"), "{sentence}");
+    assert!(
+        sentence.contains("2 of which this school does not hold"),
+        "{sentence}"
+    );
+    assert!(
+        sentence.contains("narrower than the configuration says"),
+        "{sentence}"
+    );
+    assert!(sentence.contains(&gone.to_string()), "{sentence}");
+    assert!(sentence.contains(&elsewhere.to_string()), "{sentence}");
+    assert!(
+        !sentence.contains(&held.to_string()),
+        "the one that resolves is not named as a problem: {sentence}"
+    );
+}
+
+#[test]
+fn an_entirely_invalid_selection_says_the_rule_can_match_nothing() {
+    // **The case Stage 5 could not report at all.** Every named subject is gone, so the
+    // evaluator matches no section, emits no violation, and the `orphan_subjects` caveat —
+    // which only ever travelled inside a violation — reaches nobody.
+    let mut project = Project::new();
+    let school = project.school("Northgate Secondary");
+    let rules = vec![window_over(
+        ConstraintLevel::Hard,
+        &[Uuid::from_u128(1), Uuid::from_u128(2)],
+    )];
+
+    let stale = project
+        .db()
+        .constraints()
+        .stale_subject_selections(school, &rules)
+        .expect("audit");
+    assert_eq!(stale.len(), 1);
+    assert_eq!(stale[0].resolvable(), 0);
+    assert!(stale[0].is_wholly_unresolvable());
+
+    let sentence = stale[0].sentence();
+    assert!(sentence.contains("switched on at HARD"), "{sentence}");
+    assert!(
+        sentence.contains("none of which this school holds"),
+        "{sentence}"
+    );
+    assert!(
+        sentence.contains("being enforced on nothing"),
+        "the silence is the point, and the sentence has to say so: {sentence}"
+    );
+}
+
+#[test]
+fn the_gate_refuses_an_active_stale_selection_and_names_the_remedy() {
+    // The refusal a solve meets **before any candidate is evaluated**. It is a `DbError` so the
+    // CLI and the desktop raise the same sentence through their own error types.
+    let mut project = Project::new();
+    let school = project.school("Northgate Secondary");
+    let rules = vec![window_over(ConstraintLevel::Hard, &[Uuid::from_u128(7)])];
+
+    let error = project
+        .db()
+        .constraints()
+        .require_resolvable_subject_references(school, &rules)
+        .expect_err("refused");
+    match error {
+        DbError::Invalid { message } => {
+            assert!(message.contains("subject-time-window"), "{message}");
+            assert!(message.contains("remove the stale entry"), "{message}");
+        }
+        other => panic!("expected Invalid, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_rule_naming_no_subject_is_never_audited() {
+    // An empty selection is not a stale reference. Whether an empty one means anything is the
+    // parameter schema's question, which lives beside the evaluator.
+    let mut project = Project::new();
+    let school = project.school("Northgate Secondary");
+    let rules = vec![window_over(ConstraintLevel::Hard, &[])];
+
+    assert_eq!(
+        project
+            .db()
+            .constraints()
+            .stale_subject_selections(school, &rules)
+            .expect("audit"),
+        Vec::new()
+    );
+    project
+        .db()
+        .constraints()
+        .require_resolvable_subject_references(school, &rules)
+        .expect("nothing to refuse");
+}
+
+#[test]
+fn a_switched_off_configuration_is_not_audited_and_stays_editable() {
+    // **Why the audit takes the compiled set rather than the stored rows.** A row with
+    // `enabled = 0` is omitted from the compiled set entirely (ADR 0039 and M14 Stage 2), so a
+    // switched-off window naming a deleted subject never reaches this gate — "active" and
+    // "compiled" are the same set by construction, not by agreement.
+    //
+    // The stored row is untouched by any of this, which is what keeps the entry visible in the
+    // editor so a person can correct or remove it. Nothing here writes.
+    let mut project = Project::new();
+    let school = project.school("Northgate Secondary");
+
+    let mut input = tuning(school, ConstraintType::SubjectTimeWindow);
+    input.enabled = false;
+    input.params = format!(
+        "{{\"subjects\": [\"{}\"], \"periodOrdinals\": [1], \"sense\": \"AVOID\"}}",
+        Uuid::from_u128(0xDEAD)
+    );
+    let created = project
+        .db()
+        .constraints()
+        .create(&input)
+        .expect("a disabled row naming a missing subject is storable");
+
+    // The compiled set a disabled row produces is empty, so the gate sees no selection.
+    project
+        .db()
+        .constraints()
+        .require_resolvable_subject_references(school, &[])
+        .expect("nothing active, nothing refused");
+
+    // And the stored identifier is still there, verbatim, for the editor to show.
+    let held = project
+        .db()
+        .constraints()
+        .instance(created.id)
+        .expect("read back")
+        .expect("still there");
+    assert!(
+        held.params.contains(&Uuid::from_u128(0xDEAD).to_string()),
+        "a stored identifier is never silently removed: {}",
+        held.params
+    );
+    assert!(!held.enabled);
+}
+
+#[test]
+fn two_rules_naming_one_subject_cost_one_lookup_and_both_are_reported() {
+    // Determinism and de-duplication of the *lookup*, not of the *findings*: each rule is
+    // audited on its own, because each is a separate configuration a person has to fix.
+    let mut project = Project::new();
+    let school = project.school("Northgate Secondary");
+    let gone = Uuid::from_u128(0xDEAD);
+
+    let mut second = window_over(ConstraintLevel::Soft, &[gone]);
+    second.id = Some(Uuid::from_u128(0xB0B));
+    let rules = vec![window_over(ConstraintLevel::Hard, &[gone]), second];
+
+    let stale = project
+        .db()
+        .constraints()
+        .stale_subject_selections(school, &rules)
+        .expect("audit");
+    assert_eq!(stale.len(), 2, "one finding per configured rule");
+    assert_eq!(stale[0].selection.level, ConstraintLevel::Hard);
+    assert_eq!(stale[1].selection.level, ConstraintLevel::Soft);
 }

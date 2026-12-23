@@ -354,6 +354,10 @@ pub fn edit_open(state: State<'_, AppState>, timetable_id: Uuid) -> SetupResult<
         // Refusing to open is the honest outcome: there is no arrangement of this timetable
         // whose score could be reported exactly.
         super::constraints::gate_arithmetic(&assembly.problem, &rules)?;
+        // And the stale-selection gate, at the same door and for the same reason: an editing
+        // session probes and scores on every command, so a rule it cannot enforce as configured
+        // would silently shape every verdict the session gives.
+        super::constraints::gate_subject_references(&mut ws, school_id, &rules)?;
         let entries = ws.timetables()?.entries(timetable_id)?;
         let stamp = ws.timetables()?.arrangement_stamp(timetable_id)?;
         let pins = ws.timetables()?.pins(timetable_id, &assembly)?;

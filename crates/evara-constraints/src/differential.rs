@@ -65,11 +65,12 @@ use evara_core::scheduling::fixtures::{all_fixtures, fixture};
 use uuid::Uuid;
 
 use evara_core::scheduling::{
-    ActivityIx, Assignment, CellKey, CompiledConstraint, ConstraintLevel, ConstraintType,
-    Placement, Problem, Rng, RoomIx, Score, StoredConstraint, TimeslotIx, Violation, ViolationKey,
-    ViolationSink, runs_on,
+    ActivityIx, Assignment, BellScheduleIx, CellKey, CellKind, CompiledConstraint, ConstraintLevel,
+    ConstraintType, Placement, Problem, Rng, RoomIx, Score, StoredConstraint, TimeslotIx,
+    Violation, ViolationKey, ViolationSink, runs_on,
 };
 
+use crate::dayshape::Lane;
 use crate::occupancy::Occupancy;
 use crate::registry::evaluator_for;
 use crate::{IncrementalScorer, Registry, evaluate};
@@ -1227,8 +1228,10 @@ fn stage_five_rows(subjects: &[String]) -> Vec<(String, String)> {
         // No parameters. Fires whenever two occurrences of one section share a cycle day, which
         // `crowded` arranges for any section with more than one occurrence.
         (String::from("spread-across-days"), String::from("{}")),
-        // **One lesson of a subject a day.** Fires the moment a group meets one subject twice on
-        // a day, which a crowded arrangement of a multi-occurrence section produces.
+        // **One teaching period of a subject a day.** Fires the moment a group has two periods
+        // of one subject on a day, which a crowded arrangement of a multi-occurrence section
+        // produces -- and fires on a **single** double-period occurrence too, which is what the
+        // corrected period semantics added and a lesson count could not reach.
         (String::from("max-per-day"), String::from(r#"{"max": 1}"#)),
         // **One period in a row.** Fires for every double period and every pair of adjacent
         // lessons, so it cannot pass vacuously on a catalogue that holds a double.
@@ -1792,4 +1795,296 @@ fn an_incorrectly_partitioned_contribution_is_detected() {
             );
         }
     }
+}
+
+// =======================================================================================
+// Targeted negative controls: proving the gate can actually fail
+// =======================================================================================
+//
+// **Reference-versus-incremental agreement cannot detect a wrong formula shared by both.** The
+// two scorers call the same `evaluate_cell` body, so if that body computes the wrong thing they
+// agree on the wrong thing and every differential property passes. Properties A and B are
+// stronger than that — they brute-force the partition and the footprint — but "stronger" is a
+// claim, and a property nobody has watched fail is a property nobody has tested.
+//
+// So each control below builds a **deliberately wrong** implementation, runs the real property
+// over it, and asserts the property **fails**; then asserts the production implementation
+// passes the same check. Nothing here mutates production code: the wrong version is a local
+// function, and `footprint_gap` takes the footprint source as a parameter rather than a
+// feature flag, so no mutation can survive into a release build.
+
+/// Which footprint a run of [`footprint_gap`] should use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FootprintUnder {
+    /// What the evaluators actually declare: the union either side of the move.
+    Production,
+    /// Every cell **except** `max-per-day`'s, which is the shape that would be lost if a
+    /// counting rule forgot to declare its *(group, subject, day)* cells at all — the mistake
+    /// a rule makes by inheriting `Dependency::Local` and scoring as though it were.
+    MissingGroupSubjectDay,
+    /// The **after** footprint only, which is the mistake of declaring where an occurrence
+    /// went and not where it came from. ADR 0071's union exists for exactly this: the cell an
+    /// occurrence *left* is the one a move away from an overloaded day is supposed to improve.
+    MissingOldDay,
+}
+
+/// The first step at which a cell changed and the chosen footprint did not declare it.
+///
+/// `None` means footprint completeness held for every step. This is property B's own body with
+/// the footprint source lifted out, so a control cannot pass by testing something weaker than
+/// the real assertion.
+fn footprint_gap(under: FootprintUnder) -> Option<String> {
+    for name in [
+        "tiny",
+        "workload-and-targets",
+        "two-campuses-different-bells",
+        "four-a-cycle-one-day",
+        "subject-windows",
+    ] {
+        let found = fixture(name, 2026).unwrap_or_else(|| panic!("{name} is in the catalogue"));
+        let problem = found.problem();
+        let rules = all_rules(problem);
+        let mut rng = Rng::new(404);
+        let mut assignment = crowded(problem, 7);
+
+        for step in 0..60 {
+            let activities: Vec<ActivityIx> = problem.activity_indices().collect();
+            let Some(activity) = rng.pick(&activities).copied() else {
+                continue;
+            };
+            let to = if rng.chance(1, 4) {
+                None
+            } else {
+                some_placement(problem, activity, &mut rng)
+            };
+
+            let before_occupancy = Occupancy::of(problem, &assignment);
+            let before = cell_census(problem, &before_occupancy, &rules);
+            let declared_before = declared_footprint(problem, &before_occupancy, &rules, activity);
+
+            let mut moved = assignment.clone();
+            moved.clear(activity);
+            if let Some(placement) = to {
+                moved.place(activity, placement);
+            }
+            let after_occupancy = Occupancy::of(problem, &moved);
+            let after = cell_census(problem, &after_occupancy, &rules);
+            let declared_after = declared_footprint(problem, &after_occupancy, &rules, activity);
+
+            let mut declared = match under {
+                FootprintUnder::Production | FootprintUnder::MissingGroupSubjectDay => {
+                    let mut both = declared_before;
+                    both.extend(declared_after);
+                    both
+                }
+                // The whole of the mutation: the day left is never declared.
+                FootprintUnder::MissingOldDay => declared_after,
+            };
+            if under == FootprintUnder::MissingGroupSubjectDay {
+                declared.retain(|cell| cell.kind != CellKind::GroupSubjectDay);
+            }
+            declared.sort_unstable();
+            declared.dedup();
+
+            for ((cell, keys_before, penalty_before), (again, keys_after, penalty_after)) in
+                before.iter().zip(after.iter())
+            {
+                assert_eq!(cell, again, "the cell walk must be deterministic");
+                if keys_before == keys_after && penalty_before == penalty_after {
+                    continue;
+                }
+                if !declared.contains(cell) {
+                    return Some(format!(
+                        "{name} step {step}: moving {activity:?} changed {cell:?} and no \
+                         footprint declared it"
+                    ));
+                }
+            }
+
+            assignment = moved;
+        }
+    }
+    None
+}
+
+#[test]
+fn the_production_footprints_leave_no_gap() {
+    // The positive control, stated through the same body the two negatives use, so "the
+    // property passes" and "the property can fail" are asserted against one implementation.
+    assert_eq!(
+        footprint_gap(FootprintUnder::Production),
+        None,
+        "footprint completeness holds for every rule over every fixture swept"
+    );
+}
+
+#[test]
+fn a_missing_group_subject_day_footprint_is_caught() {
+    // **Negative control 1.** Drop `max-per-day`'s cells from the declaration and the gate must
+    // notice. If this ever returns `None` the property has stopped covering the cell shape that
+    // Stage 5 added, and a counting rule could be registered having silently inherited
+    // `Dependency::Local`.
+    let gap = footprint_gap(FootprintUnder::MissingGroupSubjectDay);
+    assert!(
+        gap.is_some(),
+        "property B did not notice an entirely undeclared (group, subject, day) footprint, so \
+         it is not testing what it claims to test"
+    );
+}
+
+#[test]
+fn a_missing_old_day_footprint_is_caught_during_relocation() {
+    // **Negative control 2.** Declare only where the occurrence went. Every rule partitioned by
+    // day is then wrong about the cell it left, which is the defect ADR 0071's **union** exists
+    // to prevent — and the one a reference-versus-incremental comparison cannot see, because
+    // both scorers would be reading the same incomplete declaration.
+    let gap = footprint_gap(FootprintUnder::MissingOldDay);
+    assert!(
+        gap.is_some(),
+        "property B did not notice a footprint that omitted the day an occurrence left"
+    );
+}
+
+// --- Free-run counting, against an independent oracle ------------------------------------
+
+/// Maximal free runs, computed a second way and deliberately not the production way.
+///
+/// `Lane::free_runs` walks the universe once carrying a counter. This instead **collects** the
+/// free ordinals and then cuts the list wherever consecutiveness breaks. Two different shapes of
+/// algorithm agreeing is evidence; one algorithm agreeing with itself is not.
+fn maximal_free_runs_oracle(occupied: &[u16], universe: &[u16]) -> Vec<i64> {
+    let free: Vec<u16> = universe
+        .iter()
+        .copied()
+        .filter(|ordinal| !occupied.contains(ordinal))
+        .collect();
+    let mut runs = Vec::new();
+    let mut at = 0;
+    while at < free.len() {
+        let mut end = at;
+        while end + 1 < free.len() && free[end + 1] == free[end] + 1 {
+            end += 1;
+        }
+        runs.push(i64::try_from(end - at + 1).unwrap_or(0));
+        at = end + 1;
+    }
+    runs
+}
+
+/// The **wrong** counting A-13 explicitly rejects: every sliding window of the wanted length.
+///
+/// One unbroken stretch of eight free periods is *one* run. Counting windows makes it six, which
+/// satisfies a requirement for two free blocks six times over from a single free afternoon. This
+/// is the formula a reference-versus-incremental comparison could never reject, because both
+/// scorers would compute it identically.
+fn sliding_window_runs(occupied: &[u16], universe: &[u16], wanted: usize) -> Vec<i64> {
+    let free: Vec<bool> = universe
+        .iter()
+        .map(|ordinal| !occupied.contains(ordinal))
+        .collect();
+    let mut windows = Vec::new();
+    if wanted == 0 || free.len() < wanted {
+        return windows;
+    }
+    for start in 0..=free.len() - wanted {
+        if free[start..start + wanted].iter().all(|free| *free) {
+            windows.push(i64::try_from(wanted).unwrap_or(0));
+        }
+    }
+    windows
+}
+
+#[test]
+fn free_run_counting_agrees_with_an_independent_oracle_and_rejects_sliding_windows() {
+    // **Negative control 3**, and the one the brief singles out: the oracle has to distinguish
+    // **maximal runs** from **overlapping sliding windows**, because those two formulas agree on
+    // the number of *qualifying* runs in many arrangements and disagree exactly where A-13's
+    // meaning lives.
+    let universe: Vec<u16> = (1..=8).collect();
+
+    // A wholly free day: one maximal run of eight.
+    let empty: Vec<u16> = Vec::new();
+    let lane = Lane {
+        schedule: BellScheduleIx::new(0),
+        occupied: empty.clone(),
+    };
+    assert_eq!(
+        lane.free_runs(&universe),
+        vec![8],
+        "one unbroken stretch is one run"
+    );
+    assert_eq!(maximal_free_runs_oracle(&empty, &universe), vec![8]);
+    assert_eq!(
+        sliding_window_runs(&empty, &universe, 3).len(),
+        6,
+        "the wrong formula finds six overlapping windows of three in the same day"
+    );
+
+    // The qualifying counts the two formulas give, which is what `free-block` reads. One
+    // against six is the whole difference, and at `count = 2` the wrong one reports no
+    // shortfall where the right one reports a shortfall of one.
+    let qualifying_right = lane
+        .free_runs(&universe)
+        .into_iter()
+        .filter(|length| *length >= 3)
+        .count();
+    let qualifying_wrong = sliding_window_runs(&empty, &universe, 3).len();
+    assert_eq!(qualifying_right, 1);
+    assert_eq!(qualifying_wrong, 6);
+    assert_ne!(
+        qualifying_right, qualifying_wrong,
+        "if these ever agree the control has stopped controlling anything"
+    );
+
+    // And the agreement is not a one-case coincidence: over every subset of an eight-period day
+    // the production walk and the independently shaped oracle give the same answer, while the
+    // sliding-window count differs for at least one subset.
+    let mut ever_differed = false;
+    for mask in 0_u32..256 {
+        let occupied: Vec<u16> = (0..8)
+            .filter(|bit| mask & (1 << bit) != 0)
+            .map(|bit| u16::try_from(bit + 1).unwrap_or(0))
+            .collect();
+        let lane = Lane {
+            schedule: BellScheduleIx::new(0),
+            occupied: occupied.clone(),
+        };
+        assert_eq!(
+            lane.free_runs(&universe),
+            maximal_free_runs_oracle(&occupied, &universe),
+            "mask {mask:08b}: the production walk and the oracle must agree"
+        );
+        let right = lane
+            .free_runs(&universe)
+            .into_iter()
+            .filter(|length| *length >= 3)
+            .count();
+        if right != sliding_window_runs(&occupied, &universe, 3).len() {
+            ever_differed = true;
+        }
+    }
+    assert!(
+        ever_differed,
+        "the sliding-window formula agreed everywhere, so it is not a counterexample at all"
+    );
+
+    // A hole ends a run in both, which is the property that makes the measure a *run* and not a
+    // count of free periods. Universe 1..8 with 4 occupied: runs of three and four.
+    let split = vec![4_u16];
+    let lane = Lane {
+        schedule: BellScheduleIx::new(0),
+        occupied: split.clone(),
+    };
+    assert_eq!(lane.free_runs(&universe), vec![3, 4]);
+    assert_eq!(maximal_free_runs_oracle(&split, &universe), vec![3, 4]);
+
+    // A gap in the **materialised grid** also ends a run, which the oracle reproduces from the
+    // universe alone: a slot the grid does not hold is not free time anybody can be given.
+    let holey: Vec<u16> = vec![1, 2, 3, 6, 7, 8];
+    let lane = Lane {
+        schedule: BellScheduleIx::new(0),
+        occupied: Vec::new(),
+    };
+    assert_eq!(lane.free_runs(&holey), vec![3, 3]);
+    assert_eq!(maximal_free_runs_oracle(&[], &holey), vec![3, 3]);
 }

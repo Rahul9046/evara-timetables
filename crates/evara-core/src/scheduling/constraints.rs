@@ -429,7 +429,7 @@ impl ConstraintType {
             Self::PreferredTime => "Preferred and discouraged times",
             Self::SubjectTimeWindow => "When a subject is taught",
             Self::SpreadAcrossDays => "Lessons spread across the cycle",
-            Self::MaxPerDay => "Lessons of one subject a day",
+            Self::MaxPerDay => "Periods of one subject a day",
             Self::TeacherMaxConsecutive => "Teaching periods in a row",
             Self::TeacherMinGaps => "Gaps in a teacher's day",
             Self::GroupMinGaps => "Gaps in a group's day",
@@ -508,10 +508,11 @@ impl ConstraintType {
                  two do and the charge grows faster the more a class is piled into one day."
             }
             Self::MaxPerDay => {
-                "A group does not meet one subject more than a set number of times on one \
-                 cycle day. Lessons are counted, not periods, so a double period counts \
-                 once; every section of that subject the group attends counts towards the \
-                 same total."
+                "A group does not have more than a set number of teaching periods of one \
+                 subject on one cycle day. Periods are counted, not lessons, so a double \
+                 period counts twice; every section of that subject the group attends \
+                 counts towards the same total, and each audience group is counted \
+                 separately."
             }
             Self::TeacherMaxConsecutive => {
                 "A teacher does not teach more than a set number of periods in an unbroken \
@@ -944,11 +945,17 @@ pub struct ConstraintOptions {
     /// Whether [`ConstraintOptions::window_periods`] is where the subject should be or where
     /// it should not.
     pub window_sense: WindowSense,
-    /// How many lessons of one subject a group may meet on one cycle day.
+    /// How many occupied teaching periods of one subject a group may have on one cycle day.
     ///
-    /// Read by `max-per-day` and by nothing else. **A count of lessons, not of periods** — a
-    /// double period is one lesson — which is the whole of what keeps this rule and the two
-    /// teacher ceilings from measuring the same thing twice.
+    /// Read by `max-per-day` and by nothing else. **A count of periods, not of lessons** — a
+    /// double period counts two — which is A-06 as written. Corrected after Stage 5 shipped it
+    /// as a lesson count, under which a group could be given two double periods of one subject
+    /// against a limit of two and the rule stayed silent.
+    ///
+    /// This does not duplicate the teacher ceilings. `teacher-max-per-day` aggregates over a
+    /// *(teacher, day)* and measures one person's load across every subject; this aggregates
+    /// over a *(group, subject, day)* and measures how much of one class's day one subject
+    /// takes. The unit is shared; the quantity is not.
     pub max_per_day: i64,
     /// How many periods a teacher may teach in one unbroken run.
     ///

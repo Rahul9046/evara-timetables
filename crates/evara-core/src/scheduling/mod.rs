@@ -73,6 +73,7 @@ pub mod repair;
 pub mod resolve;
 pub mod rng;
 pub mod span;
+pub mod subjects;
 pub mod validate;
 
 // Fixtures are test and tooling infrastructure, not part of the shipped domain, so they are
@@ -134,4 +135,8 @@ pub use resolve::{
 };
 pub use rng::Rng;
 pub use span::{ResolvedSpan, SpanDefect, resolve_activity_span, resolve_span};
+pub use subjects::{
+    StaleSubjectSelection, SubjectReference, SubjectReferenceState, SubjectSelection,
+    stale_selections,
+};
 pub use validate::{ValidationSummary, validate};

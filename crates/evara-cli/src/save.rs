@@ -119,6 +119,13 @@ fn save_new(
         )
     })?;
 
+    // The same gate `generate` applies, for the same reason: a stale subject selection narrows
+    // a rule silently, and a score is only meaningful against the rules the school configured.
+    db.constraints()
+        .map_err(|error| describe(path, &error))?
+        .require_resolvable_subject_references(selection.school_id, &rules)
+        .map_err(|error| describe(path, &error))?;
+
     let assembly = db
         .scheduling()
         .map_err(|error| describe(path, &error))?
@@ -236,6 +243,13 @@ fn revalidate(path: &Path, timetable_id: Uuid, json: bool) -> Result<Outcome, St
             file_name(path)
         )
     })?;
+
+    // The same gate `generate` applies, for the same reason: a stale subject selection narrows
+    // a rule silently, and a score is only meaningful against the rules the school configured.
+    db.constraints()
+        .map_err(|error| describe(path, &error))?
+        .require_resolvable_subject_references(selection.school_id, &rules)
+        .map_err(|error| describe(path, &error))?;
 
     let assembly = db
         .scheduling()

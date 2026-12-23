@@ -20,9 +20,10 @@ use evara_core::scheduling::fixtures::builder::{
     GroupSpec, PeriodSpec, RoomFactSpec, SchoolBuilder, SectionSpec, TeacherFactSpec,
 };
 use evara_core::scheduling::{
-    ActivityIx, Assignment, BlockScope, CompiledConstraint, ConstraintLevel, ConstraintOptions,
-    ConstraintType, CycleDayIx, CycleKind, GroupIx, GroupKind, Overlap, PeriodKind, Placement,
-    Problem, RoomIx, SubjectIx, TeacherIx, TimeslotIx, Violation, WindowSense,
+    ActivityIx, Assignment, BellScheduleResolution, BlockScope, CompiledConstraint,
+    ConstraintLevel, ConstraintOptions, ConstraintType, CycleDayIx, CycleKind, GroupIx, GroupKind,
+    Overlap, PeriodKind, Placement, Problem, RoomIx, SubjectIx, TeacherIx, TimeslotIx, Violation,
+    WindowSense,
 };
 
 use crate::{IncrementalScorer, evaluate};
@@ -620,28 +621,180 @@ fn per_day(max: i64) -> Vec<CompiledConstraint> {
     )
 }
 
+/// A one-group, one-subject school whose section holds **two singles and two doubles**.
+///
+/// `school()` holds exactly one double period, which is enough to tell a lesson count from a
+/// period count but not enough for the expected-value table A-06's corrected semantics owes:
+/// *two doubles against a limit of two* needs two of them. One group and one subject keeps the
+/// arithmetic readable — every figure below is the whole of what the rule charges.
+///
+/// | Occurrence | Duration |
+/// | --- | --- |
+/// | 0, 1 | 1 each |
+/// | 2, 3 | **2** each |
+struct DoubleSchool {
+    problem: Problem,
+    day_one: Vec<TimeslotIx>,
+    day_two: Vec<TimeslotIx>,
+}
+
+fn double_school() -> DoubleSchool {
+    let mut builder = SchoolBuilder::new(91, "Southmoor", "Two-day cycle", CycleKind::Custom);
+    builder.term("Autumn");
+    let campus = builder.add_campus("Main");
+    builder.add_cycle_days(&["Day 1", "Day 2"], 2);
+    let schedule = builder.add_bell_schedule("Standard Day", Some(campus), &nine_period_day());
+    builder.materialise(schedule);
+
+    let general = builder.add_room_type("General Teaching");
+    builder.add_room(
+        RoomFactSpec::new("Room 1", 32)
+            .on_campus(campus)
+            .of_type(general),
+    );
+
+    let teacher = builder.add_teacher(TeacherFactSpec::new("A. Lead"));
+    let group = builder.add_group(GroupSpec::new("9A", GroupKind::Class).sized(28));
+    let maths = builder.add_subject("Mathematics");
+
+    let section = builder.add_section(
+        SectionSpec::new("Maths")
+            .at(campus)
+            .of_subject(maths)
+            .taught_by(teacher)
+            .taught_to(group)
+            .declares_periods(6),
+    );
+    builder.add_activities(section, &[1, 1, 2, 2]);
+
+    let problem = builder.finish();
+    let bell = problem.timeslots[0].bell_schedule;
+    let day_one = problem.slots_of(bell, CycleDayIx::new(0));
+    let day_two = problem.slots_of(bell, CycleDayIx::new(1));
+    DoubleSchool {
+        problem,
+        day_one,
+        day_two,
+    }
+}
+
+// --- The expected-value table, asserted independently of any other evaluator -------------
+//
+// Each figure below is worked out by hand from A-06 as written — *"at most N occupied teaching
+// periods of a subject for a group on one cycle day"* — and not from what any other rule or any
+// incremental path reports. That independence is the point: a formula shared by the reference
+// sweep and the incremental scorer agrees with itself whatever it computes, so the differential
+// gate cannot be the evidence that the formula is right.
+
 #[test]
-fn max_per_day_counts_lessons_and_not_periods() {
-    let school = school();
-    // The science double is **one** lesson of Science for 9B, however many periods it occupies.
-    let assignment = placed(&school.problem, &[(6, at(school.day_one[0]))]);
+fn two_single_lessons_against_a_limit_of_two_cost_nothing() {
+    let school = double_school();
+    // Two periods occupied, limit two: at the limit, not over it.
+    let assignment = placed(
+        &school.problem,
+        &[(0, at(school.day_one[0])), (1, at(school.day_one[1]))],
+    );
+    assert_eq!(charged(&school.problem, &assignment, &per_day(2)), 0);
+}
+
+#[test]
+fn one_double_and_one_single_against_a_limit_of_two_cost_one() {
+    let school = double_school();
+    // Three periods occupied — 2 + 1 — against a limit of two is one over. A count of lessons
+    // would see two lessons and charge nothing, which is the defect this corrects.
+    let assignment = placed(
+        &school.problem,
+        &[(2, at(school.day_one[0])), (0, at(school.day_one[2]))],
+    );
+    assert_eq!(
+        charged(&school.problem, &assignment, &per_day(2)),
+        1,
+        "2 + 1 periods against a limit of 2"
+    );
+}
+
+#[test]
+fn two_double_lessons_against_a_limit_of_two_cost_two() {
+    let school = double_school();
+    // Four periods occupied — 2 + 2 — against a limit of two is two over. Under a lesson count
+    // this was **nought**: a group given two double periods of one subject on one day, against
+    // a ceiling of two, and the rule stayed silent.
+    let assignment = placed(
+        &school.problem,
+        &[(2, at(school.day_one[0])), (3, at(school.day_one[2]))],
+    );
+    assert_eq!(
+        charged(&school.problem, &assignment, &per_day(2)),
+        2,
+        "2 + 2 periods against a limit of 2"
+    );
+}
+
+#[test]
+fn a_single_double_is_exactly_its_own_length() {
+    let school = double_school();
+    let assignment = placed(&school.problem, &[(2, at(school.day_one[0]))]);
+    assert_eq!(
+        charged(&school.problem, &assignment, &per_day(2)),
+        0,
+        "2 against 2"
+    );
     assert_eq!(
         charged(&school.problem, &assignment, &per_day(1)),
-        0,
-        "one lesson against a limit of one"
+        1,
+        "2 against 1"
     );
     assert_eq!(
         charged(&school.problem, &assignment, &per_day(0)),
-        1,
-        "and exactly one over a limit of nought — a count of periods would say two"
+        2,
+        "2 against 0"
     );
+}
+
+#[test]
+fn max_per_day_counts_periods_and_not_lessons() {
+    let school = school();
+    // The science double is **two periods** of Science for 9B, which is the whole of the
+    // correction: one lesson, two periods, and the rule now reads the second.
+    let assignment = placed(&school.problem, &[(6, at(school.day_one[0]))]);
+    assert_eq!(
+        charged(&school.problem, &assignment, &per_day(2)),
+        0,
+        "two periods against a limit of two"
+    );
+    assert_eq!(
+        charged(&school.problem, &assignment, &per_day(1)),
+        1,
+        "two periods against a limit of one — a count of lessons would say nought"
+    );
+    assert_eq!(
+        charged(&school.problem, &assignment, &per_day(0)),
+        2,
+        "and two over a limit of nought"
+    );
+}
+
+#[test]
+fn the_finding_reports_periods_and_lessons_apart() {
+    let school = double_school();
+    let assignment = placed(
+        &school.problem,
+        &[(2, at(school.day_one[0])), (3, at(school.day_one[2]))],
+    );
+    let violations = found(&school.problem, &assignment, &per_day(2));
+    assert_eq!(violations.len(), 1);
+    let detail = &violations[0].detail;
+    assert!(detail.contains("4 period(s)"), "{detail}");
+    assert!(detail.contains("2 lesson(s)"), "{detail}");
+    assert!(detail.contains("limit of 2"), "{detail}");
 }
 
 #[test]
 fn two_sections_of_one_subject_land_in_one_cell() {
     // A-06 read as written, and the assertion that distinguishes subject identity from section
-    // identity: two of Maths Core and one of Maths Set is **three** mathematics lessons for 9A on
-    // one day, so a limit of two is one over. A rule keyed on the section would find two and one.
+    // identity: two of Maths Core and one of Maths Set is **three** periods of mathematics for
+    // 9A on one day, so a limit of two is one over. A rule keyed on the section would find two
+    // and one.
     let school = school();
     let assignment = placed(
         &school.problem,
@@ -662,10 +815,43 @@ fn two_sections_of_one_subject_land_in_one_cell() {
 }
 
 #[test]
+fn several_sections_of_one_subject_sum_their_periods() {
+    // The same question with the figures read off the finding: Maths Core singles at P1 and P2
+    // and — for 9A only — a Maths Set single at P3 is three periods in three lessons. The two
+    // counts are reported apart, so a reader can tell a crowded day from a long one.
+    let school = school();
+    let three = placed(
+        &school.problem,
+        &[
+            (0, at(school.day_one[0])),
+            (1, at(school.day_one[1])),
+            (4, at(school.day_one[2])),
+        ],
+    );
+    let violations = found(&school.problem, &three, &per_day(1));
+    let nine_a: Vec<&Violation> = violations
+        .iter()
+        .filter(|found| found.subject.label == "9A")
+        .collect();
+    assert_eq!(nine_a.len(), 1);
+    assert!(
+        nine_a[0].detail.contains("3 period(s)"),
+        "{}",
+        nine_a[0].detail
+    );
+    assert!(
+        nine_a[0].detail.contains("3 lesson(s)"),
+        "{}",
+        nine_a[0].detail
+    );
+}
+
+#[test]
 fn each_audience_group_is_counted_independently() {
     let school = school();
     // Three of Maths Core: 9A and 9B both attend all three, so **both** cells are one over a
-    // limit of two and the rule charges two units across two findings.
+    // limit of two and the rule charges two units across two findings. Each group's cell holds
+    // the same three periods and neither subsidises the other.
     let assignment = placed(
         &school.problem,
         &[
@@ -686,10 +872,36 @@ fn each_audience_group_is_counted_independently() {
 }
 
 #[test]
+fn a_group_attending_only_one_of_two_sections_is_charged_only_for_that_one() {
+    // The other direction of group independence, which the symmetric case above cannot show:
+    // two Maths Core singles and two Maths Set singles is **four** periods for 9A and **two**
+    // for 9B, because 9B does not attend the set. At a limit of two only 9A is charged.
+    let school = school();
+    let assignment = placed(
+        &school.problem,
+        &[
+            (0, at(school.day_one[0])),
+            (1, at(school.day_one[1])),
+            (4, at(school.day_one[2])),
+            (5, at(school.day_one[3])),
+        ],
+    );
+    let violations = found(&school.problem, &assignment, &per_day(2));
+    assert_eq!(violations.len(), 1, "{violations:#?}");
+    assert_eq!(violations[0].subject.label, "9A");
+    assert_eq!(
+        charged(&school.problem, &assignment, &per_day(2)),
+        2,
+        "four periods against a limit of two"
+    );
+}
+
+#[test]
 fn two_subjects_on_one_day_are_two_cells() {
     let school = school();
-    // 9B has two mathematics lessons and one science lesson on day one. At a limit of one, the
-    // mathematics cell is one over and the science cell is not — two cells, one finding.
+    // 9B has two mathematics periods and a two-period science double on day one. At a limit of
+    // one the mathematics cell is one over and the science cell is one over too — two cells,
+    // two findings, kept apart by the subject in the key.
     let assignment = placed(
         &school.problem,
         &[
@@ -703,29 +915,130 @@ fn two_subjects_on_one_day_are_two_cells() {
         .iter()
         .filter(|found| found.subject.label == "9B")
         .collect();
-    assert_eq!(for_nine_b.len(), 1, "mathematics only: {for_nine_b:#?}");
-    assert!(
-        for_nine_b[0].detail.contains("Mathematics"),
-        "{}",
-        for_nine_b[0].detail
-    );
+    assert_eq!(for_nine_b.len(), 2, "one per subject: {for_nine_b:#?}");
+    let mut named: Vec<&str> = for_nine_b
+        .iter()
+        .map(|found| found.related[0].label.as_str())
+        .collect();
+    named.sort_unstable();
+    assert_eq!(named, vec!["Mathematics", "Science"]);
 }
 
 #[test]
-fn two_overlapping_lessons_of_one_subject_still_count_twice_for_max_per_day() {
-    // A-06 counts how often a class **meets** a subject, and two lessons in the same slot are two
-    // meetings somebody has to resolve — the clash rules are what report the clash, and this rule
-    // must not quietly absorb it. (The gap rules take the opposite view, deliberately, because a
-    // day has one shape; `dayshape`'s header is where that pair is written down.)
-    let school = school();
-    let assignment = placed(
+fn overlapping_demand_is_summed_so_a_clash_cannot_hide_excess() {
+    // The deliberate choice, and the reason it is not the day-shape reading. Two mathematics
+    // lessons in the **same** period is two periods of mathematics demanded of the group: the
+    // clash rules report the clash, and this rule must not absorb it into one period.
+    //
+    // Deduplicating would make a ceiling a clash can silence — which is the whole of why the
+    // day-shape rules take the opposite view (`dayshape`'s header is where that pair is
+    // written down).
+    let school = double_school();
+    let stacked = placed(
         &school.problem,
         &[(0, at(school.day_one[0])), (1, at(school.day_one[0]))],
     );
     assert_eq!(
-        charged(&school.problem, &assignment, &per_day(1)),
+        charged(&school.problem, &stacked, &per_day(1)),
+        1,
+        "two periods demanded in one slot is still two periods"
+    );
+
+    // And the sharper case: two doubles stacked into the same two slots is **four** periods
+    // against a limit of two. A per-period set would see two and charge nothing at all.
+    let stacked_doubles = placed(
+        &school.problem,
+        &[(2, at(school.day_one[0])), (3, at(school.day_one[0]))],
+    );
+    assert_eq!(
+        charged(&school.problem, &stacked_doubles, &per_day(2)),
         2,
-        "two groups, one over each"
+        "overlap must not hide two periods of excess subject demand"
+    );
+}
+
+#[test]
+fn a_partial_arrangement_counts_only_what_is_placed() {
+    // Construction scores partial arrangements, so the rule has to be right on one. An
+    // unplaced occurrence occupies no period and is in no cell — `Dependency::nothing()` — so
+    // it contributes nought rather than its declared duration.
+    let school = double_school();
+    let empty = placed(&school.problem, &[]);
+    assert_eq!(
+        charged(&school.problem, &empty, &per_day(0)),
+        0,
+        "nothing placed"
+    );
+
+    let one_double = placed(&school.problem, &[(2, at(school.day_one[0]))]);
+    assert_eq!(
+        charged(&school.problem, &one_double, &per_day(1)),
+        1,
+        "one double placed, the other three occurrences unplaced"
+    );
+
+    let both_doubles = placed(
+        &school.problem,
+        &[(2, at(school.day_one[0])), (3, at(school.day_one[2]))],
+    );
+    assert_eq!(
+        charged(&school.problem, &both_doubles, &per_day(1)),
+        3,
+        "four periods against a limit of one"
+    );
+}
+
+#[test]
+fn the_incremental_delta_and_its_undo_are_exact_over_periods() {
+    // The identity the incremental scorer owes, asserted on the arithmetic that changed:
+    // placing a **double** must move the score by two, not by one, and withdrawing it must
+    // return exactly where it started.
+    let school = double_school();
+    let rules = per_day(1);
+    let assignment = placed(&school.problem, &[(0, at(school.day_one[0]))]);
+    let mut scorer = IncrementalScorer::of(&school.problem, &assignment, &rules).expect("readable");
+    let start = scorer.score();
+    assert_eq!(
+        start,
+        evara_core::scheduling::Score::PERFECT,
+        "one period, limit one"
+    );
+
+    // Place the double on the same day: 1 + 2 = 3 periods against a limit of 1 is 2 over.
+    scorer.place(a(2), at(school.day_one[2]));
+    let after_place = scorer.score();
+    assert_eq!(
+        charged(&school.problem, &scorer.assignment(), &rules),
+        2,
+        "the reference agrees with the delta"
+    );
+    assert_ne!(after_place, start);
+
+    // Withdraw it and the score is exactly the one we began with.
+    scorer.withdraw(a(2));
+    assert_eq!(scorer.score(), start, "the undo is exact");
+    assert_eq!(charged(&school.problem, &scorer.assignment(), &rules), 0);
+
+    // A relocation to the other day empties the day-one cell rather than leaving it charged —
+    // the union of the two footprints is what makes that exact.
+    scorer.place(a(2), at(school.day_one[2]));
+    assert_eq!(
+        scorer.score(),
+        after_place,
+        "back where the placement put it"
+    );
+    scorer.place(a(2), at(school.day_two[0]));
+    assert_eq!(
+        charged(&school.problem, &scorer.assignment(), &rules),
+        1,
+        "two periods on day two against a limit of one"
+    );
+    assert_eq!(
+        scorer.score(),
+        IncrementalScorer::of(&school.problem, &scorer.assignment(), &rules)
+            .expect("readable")
+            .score(),
+        "and the maintained score equals a fresh one over the same arrangement"
     );
 }
 
@@ -1700,4 +2013,467 @@ fn every_new_rule_can_be_run_at_hard_and_at_medium_and_fires_there() {
             }
         }
     }
+}
+
+// =======================================================================================
+// 10. The cross-campus lane model, measured rather than asserted
+// =======================================================================================
+
+/// A two-campus school whose one teacher works at both, each campus on its own bell schedule.
+///
+/// | | Main | Riverside |
+/// | --- | --- | --- |
+/// | periods | P1–P5, all teaching | P1–P5, all teaching |
+/// | section | `Main Maths`, 4 singles | `River Maths`, 4 singles |
+///
+/// One cycle day and one teacher, so every figure below is the whole of what a rule charges and
+/// the only variable is **which lane** a lesson is placed in.
+struct TwoCampusSchool {
+    problem: Problem,
+    main: Vec<TimeslotIx>,
+    river: Vec<TimeslotIx>,
+}
+
+fn two_campus_school() -> TwoCampusSchool {
+    let five = || {
+        vec![
+            PeriodSpec::teaching("P1", "08:30", "09:15"),
+            PeriodSpec::teaching("P2", "09:20", "10:05"),
+            PeriodSpec::teaching("P3", "10:10", "10:55"),
+            PeriodSpec::teaching("P4", "11:00", "11:45"),
+            PeriodSpec::teaching("P5", "12:30", "13:15"),
+        ]
+    };
+
+    let mut builder = SchoolBuilder::new(53, "Twin", "One-day cycle", CycleKind::Custom);
+    builder.term("Autumn");
+    let main_campus = builder.add_campus("Main");
+    let river_campus = builder.add_campus("Riverside");
+    builder.add_cycle_days(&["Day 1"], 1);
+    let main_bell = builder.add_bell_schedule("Main Day", Some(main_campus), &five());
+    let river_bell = builder.add_bell_schedule("River Day", Some(river_campus), &five());
+    builder.materialise(main_bell);
+    builder.materialise(river_bell);
+
+    let general = builder.add_room_type("General Teaching");
+    builder.add_room(
+        RoomFactSpec::new("Main 1", 30)
+            .on_campus(main_campus)
+            .of_type(general),
+    );
+    builder.add_room(
+        RoomFactSpec::new("River 1", 30)
+            .on_campus(river_campus)
+            .of_type(general),
+    );
+
+    let teacher = builder.add_teacher(TeacherFactSpec::new("A. Commuter"));
+    let group = builder.add_group(GroupSpec::new("9A", GroupKind::Class).sized(28));
+    let maths = builder.add_subject("Mathematics");
+
+    let main_section = builder.add_section(
+        SectionSpec::new("Main Maths")
+            .at(main_campus)
+            .schedule(BellScheduleResolution::Resolved {
+                schedule: main_bell,
+            })
+            .of_subject(maths)
+            .taught_by(teacher)
+            .taught_to(group)
+            .declares_periods(4),
+    );
+    builder.add_activities(main_section, &[1, 1, 1, 1]);
+
+    let river_section = builder.add_section(
+        SectionSpec::new("River Maths")
+            .at(river_campus)
+            .schedule(BellScheduleResolution::Resolved {
+                schedule: river_bell,
+            })
+            .of_subject(maths)
+            .taught_by(teacher)
+            .taught_to(group)
+            .declares_periods(4),
+    );
+    builder.add_activities(river_section, &[1, 1, 1, 1]);
+
+    let problem = builder.finish();
+    let main = problem.slots_of(main_bell, CycleDayIx::new(0));
+    let river = problem.slots_of(river_bell, CycleDayIx::new(0));
+    assert_eq!(main.len(), 5);
+    assert_eq!(river.len(), 5);
+    TwoCampusSchool {
+        problem,
+        main,
+        river,
+    }
+}
+
+/// `teacher-min-gaps` with no allowance, so every gap costs one.
+fn no_gap_allowance() -> Vec<CompiledConstraint> {
+    rule(ConstraintType::TeacherMinGaps, ConstraintOptions::default())
+}
+
+/// What one rule charges **for the commuting teacher alone**.
+///
+/// `free-block` and the gap rules charge audience groups as well as teachers, and 9A attends
+/// both sections here, so an unfiltered total doubles every figure and hides which entity the
+/// lane model is being unfair to. These tests are about the teacher.
+fn charged_for(
+    problem: &Problem,
+    assignment: &Assignment,
+    rules: &[CompiledConstraint],
+    label: &str,
+) -> i64 {
+    -found(problem, assignment, rules)
+        .iter()
+        .filter(|violation| violation.subject.label == label)
+        .map(|violation| violation.penalty)
+        .sum::<i64>()
+}
+
+const COMMUTER: &str = "A. Commuter";
+
+#[test]
+fn a_gap_is_charged_for_a_period_the_teacher_spends_teaching_in_another_lane() {
+    // **The claim ADR 0073 §3 got wrong, demonstrated.** The Stage 5 record stated that
+    // measuring per lane "under-reports" and that "the error is in the permissive direction —
+    // fewer findings, never invented ones". For the gap rules that is false, and this is the
+    // counterexample.
+    //
+    // Main P1 and Main P3 with nothing else is one genuinely idle period: one gap, correctly.
+    let school = two_campus_school();
+    let idle = placed(
+        &school.problem,
+        &[(0, at(school.main[0])), (1, at(school.main[2]))],
+    );
+    assert_eq!(
+        charged_for(&school.problem, &idle, &no_gap_allowance(), COMMUTER),
+        1,
+        "one free period between two lessons in one lane"
+    );
+
+    // Now fill that stretch with a lesson at the **other** campus. The teacher is no longer
+    // idle at any point of their day — they teach three lessons — and the charge does not move.
+    let filled = placed(
+        &school.problem,
+        &[
+            (0, at(school.main[0])),
+            (1, at(school.main[2])),
+            (4, at(school.river[1])),
+        ],
+    );
+    assert_eq!(
+        charged_for(&school.problem, &filled, &no_gap_allowance(), COMMUTER),
+        1,
+        "still one gap, though the teacher now teaches throughout — the Main lane counts its \
+         own P2 as idle and cannot see the Riverside lesson"
+    );
+}
+
+#[test]
+fn the_lane_model_charges_the_fullest_day_the_most_gaps() {
+    // **The direction reversed, which is the sharp form of the same defect.** Teaching *more*
+    // raises the gap penalty, because every lesson placed in the other lane leaves a hole in
+    // this one.
+    let school = two_campus_school();
+
+    // Three lessons, all in the Main lane, ordinals 1-2-3: no gap.
+    let one_lane = placed(
+        &school.problem,
+        &[
+            (0, at(school.main[0])),
+            (1, at(school.main[1])),
+            (2, at(school.main[2])),
+        ],
+    );
+    assert_eq!(
+        charged_for(&school.problem, &one_lane, &no_gap_allowance(), COMMUTER),
+        0,
+        "three consecutive lessons in one lane is a day with no gap"
+    );
+
+    // **Five** lessons, spread across both lanes: Main holds ordinals 1 and 5, Riverside holds
+    // 2, 3 and 4. The Main lane's span is five periods with two occupied, so it reports three
+    // gaps; the Riverside lane reports none. The teacher's day is the fullest this school can
+    // give them and it is charged the **most** gaps of any arrangement here.
+    let two_lanes = placed(
+        &school.problem,
+        &[
+            (0, at(school.main[0])),
+            (1, at(school.main[4])),
+            (4, at(school.river[1])),
+            (5, at(school.river[2])),
+            (6, at(school.river[3])),
+        ],
+    );
+    assert_eq!(
+        charged_for(&school.problem, &two_lanes, &no_gap_allowance(), COMMUTER),
+        3,
+        "five lessons, no idle period anywhere, three gaps charged"
+    );
+    assert!(
+        charged_for(&school.problem, &two_lanes, &no_gap_allowance(), COMMUTER)
+            > charged_for(&school.problem, &one_lane, &no_gap_allowance(), COMMUTER),
+        "the fuller day is charged more, which is the opposite of what a gap rule means"
+    );
+}
+
+#[test]
+fn one_free_afternoon_is_credited_once_per_lane_to_a_commuting_teacher() {
+    // **Duplicated credit**, which is the opposite error on the same mechanism — and this one
+    // *is* permissive, so the two directions coexist.
+    //
+    // One lesson at Main P1 leaves one maximal free run of four periods in the Main lane, so a
+    // requirement of **two** runs of three is one short.
+    let school = two_campus_school();
+    let one_lesson = placed(&school.problem, &[(0, at(school.main[0]))]);
+    assert_eq!(
+        charged_for(
+            &school.problem,
+            &one_lesson,
+            &blocks(3, 2, BlockScope::Day),
+            COMMUTER
+        ),
+        1,
+        "one qualifying run against a requirement of two"
+    );
+
+    // Add a lesson at Riverside P1. The teacher now occupies **both** lanes, so each lane is
+    // measured and each contributes its own free run of four — two qualifying runs, requirement
+    // met, penalty nought. The teacher has not been given a second free afternoon; the same
+    // stretch has been counted twice.
+    let both_lanes = placed(
+        &school.problem,
+        &[(0, at(school.main[0])), (4, at(school.river[0]))],
+    );
+    assert_eq!(
+        charged_for(
+            &school.problem,
+            &both_lanes,
+            &blocks(3, 2, BlockScope::Day),
+            COMMUTER
+        ),
+        0,
+        "the requirement is satisfied by one free stretch counted once per lane"
+    );
+}
+
+#[test]
+fn moving_a_lesson_to_another_campus_can_create_a_qualifying_run_out_of_nothing() {
+    // The same duplication seen as a **move**, which is what a local search does thousands of
+    // times: relocating one lesson across campuses changed a two-run shortfall into no
+    // shortfall at all, without giving the teacher a minute more free time.
+    let school = two_campus_school();
+    let packed = placed(
+        &school.problem,
+        &[
+            (0, at(school.main[0])),
+            (1, at(school.main[1])),
+            (2, at(school.main[2])),
+        ],
+    );
+    assert_eq!(
+        charged_for(
+            &school.problem,
+            &packed,
+            &blocks(3, 2, BlockScope::Day),
+            COMMUTER
+        ),
+        2,
+        "Main P1-P3 leaves one free run of two, which qualifies for nothing"
+    );
+
+    let split = placed(
+        &school.problem,
+        &[
+            (0, at(school.main[0])),
+            (1, at(school.main[1])),
+            (4, at(school.river[4])),
+        ],
+    );
+    assert_eq!(
+        charged_for(
+            &school.problem,
+            &split,
+            &blocks(3, 2, BlockScope::Day),
+            COMMUTER
+        ),
+        0,
+        "Main P1-P2 leaves P3-P5 and Riverside P5 leaves P1-P4: two qualifying runs"
+    );
+}
+
+#[test]
+fn a_lane_measure_is_never_claimed_to_be_the_entitys_continuous_free_time() {
+    // The honest statement of what the measure *is*, pinned as a test so the documentation
+    // and the behaviour cannot drift apart again.
+    //
+    // A free run is **a run within one bell schedule's lane**. It is not a claim about the
+    // entity's globally continuous free time, and the two differ in **both** directions: the
+    // tests above show a gap invented where the teacher is teaching, and a qualifying run
+    // credited twice for one stretch. Neither is a bug in an evaluator — each lane's answer is
+    // exactly right about its own lane — and neither can be fixed without a wall-clock
+    // adjacency rule, which ADR 0033 forbids inferring.
+    //
+    // What this asserts is the only unconditional thing that can be said: a lane's figures are
+    // computed from that lane's own materialised ordinals and nothing else, so an entity
+    // occupying two lanes is measured twice and the totals are summed rather than reconciled.
+    let school = two_campus_school();
+    let both = placed(
+        &school.problem,
+        &[(0, at(school.main[0])), (4, at(school.river[0]))],
+    );
+    // One run per lane, each four periods long, found independently.
+    assert_eq!(
+        charged_for(
+            &school.problem,
+            &both,
+            &blocks(4, 2, BlockScope::Day),
+            COMMUTER
+        ),
+        0,
+        "two lanes, two runs of four"
+    );
+    // And a fifth period cannot be found in either, because no lane is longer than five and
+    // each holds a lesson. The requirement is measured **inside** a lane, never across them.
+    assert_eq!(
+        charged_for(
+            &school.problem,
+            &both,
+            &blocks(5, 1, BlockScope::Day),
+            COMMUTER
+        ),
+        1,
+        "a five-period free run does not exist in a five-period lane holding a lesson, and the \
+         two lanes' four-period runs are never joined into one"
+    );
+}
+
+// =======================================================================================
+// 11. Finding identity over (group, subject, day) cells
+// =======================================================================================
+//
+// `ViolationKey` is `(constraint_type, activities, subject, cycle_day)`. For `max-per-day` the
+// `subject` component is the **audience group** and the actual school subject travels in
+// `related`, which the key does **not** carry. So "two findings about one group on one day, for
+// two different subjects" is the case worth checking: if those two keys collide,
+// `ViolationSink::deduplicate` merges them and — because `evaluate` deduplicates **before** it
+// sums — the score is wrong by the whole of the second finding. That is exactly the failure
+// Stage 5 found in `free-block` and repaired by adding `cycle_day`.
+//
+// The argument that they cannot collide is that an occurrence belongs to one section, a section
+// to one course and a course to one subject, so an occurrence appears in exactly one subject's
+// cell and two different-subject cells name disjoint occurrences. That argument is correct and
+// it is not what these tests rest on: they assert the distinctness directly, because an argument
+// about `named` taking "the last two in index order" is one refactor away from being wrong.
+
+#[test]
+fn two_subjects_for_one_group_on_one_day_are_two_keys_and_both_are_scored() {
+    let school = school();
+    // 9B on day one: two mathematics periods and a two-period science double. At a limit of one
+    // both cells are over, and they differ only in a subject the key does not carry.
+    let assignment = placed(
+        &school.problem,
+        &[
+            (0, at(school.day_one[0])),
+            (1, at(school.day_one[1])),
+            (6, at(school.day_one[2])),
+        ],
+    );
+    let violations = found(&school.problem, &assignment, &per_day(1));
+    let for_nine_b: Vec<&Violation> = violations
+        .iter()
+        .filter(|found| found.subject.label == "9B")
+        .collect();
+    assert_eq!(for_nine_b.len(), 2, "{for_nine_b:#?}");
+
+    // The keys are distinct, so `deduplicate` cannot merge them.
+    let keys: Vec<evara_core::scheduling::ViolationKey> =
+        for_nine_b.iter().map(|found| found.key()).collect();
+    assert_ne!(
+        keys[0], keys[1],
+        "two subjects for one group on one day must not share a key"
+    );
+    assert_eq!(
+        keys[0].subject, keys[1].subject,
+        "and the key's `subject` really is the same group, which is what makes this the risky \
+         case rather than a trivially distinct one"
+    );
+    assert_eq!(
+        keys[0].cycle_day, keys[1].cycle_day,
+        "and the same day, so the day component cannot be what separates them either"
+    );
+
+    // Both are scored. 9B is one period over on mathematics and one over on science; 9A is one
+    // over on mathematics only. Three units in total, which is what proves nothing was merged
+    // away before the sum.
+    assert_eq!(charged(&school.problem, &assignment, &per_day(1)), 3);
+}
+
+#[test]
+fn no_two_group_subject_day_cells_ever_share_a_finding_identity() {
+    // The distinctness as a **property** rather than a case, over every arrangement a crowded
+    // sweep reaches. Two cells sharing a key is the defect; one cell producing one finding is
+    // the invariant.
+    let school = school();
+    let rules = per_day(0); // every placed period is an excess, so every non-empty cell fires
+    let days = [&school.day_one, &school.day_two];
+
+    let mut rng = evara_core::scheduling::Rng::new(9_001);
+    for _ in 0..200 {
+        let mut pairs: Vec<(u32, Placement)> = Vec::new();
+        for activity in 0..7_u32 {
+            if rng.chance(1, 4) {
+                continue;
+            }
+            let day = days[usize::from(rng.chance(1, 2))];
+            let slot = rng.pick(day).copied().expect("a materialised day");
+            pairs.push((activity, at(slot)));
+        }
+        let assignment = placed(&school.problem, &pairs);
+        let violations = found(&school.problem, &assignment, &rules);
+
+        let mut keys: Vec<evara_core::scheduling::ViolationKey> =
+            violations.iter().map(Violation::key).collect();
+        let total = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(
+            keys.len(),
+            total,
+            "two max-per-day findings shared an identity over {pairs:?}, so `deduplicate` would \
+             merge them and `evaluate` would under-count the score"
+        );
+    }
+}
+
+#[test]
+fn the_cycle_day_still_separates_one_groups_two_days() {
+    // Stage 5's correction, kept: the same group and the same subject on two different days are
+    // two findings. Both cells hold one occurrence each, so this would still be distinct through
+    // `activities` alone — which is why the assertion is on the **key component** rather than on
+    // the count.
+    let school = school();
+    let assignment = placed(
+        &school.problem,
+        &[(0, at(school.day_one[0])), (1, at(school.day_two[0]))],
+    );
+    let violations = found(&school.problem, &assignment, &per_day(0));
+    let for_nine_a: Vec<&Violation> = violations
+        .iter()
+        .filter(|found| found.subject.label == "9A")
+        .collect();
+    assert_eq!(for_nine_a.len(), 2, "one per day: {for_nine_a:#?}");
+    let mut days: Vec<Option<CycleDayIx>> = for_nine_a
+        .iter()
+        .map(|found| found.key().cycle_day)
+        .collect();
+    days.sort_unstable();
+    assert_eq!(
+        days,
+        vec![Some(CycleDayIx::new(0)), Some(CycleDayIx::new(1))],
+        "the key carries the day, which is what Stage 5 added"
+    );
+    assert_eq!(charged(&school.problem, &assignment, &per_day(0)), 4);
 }

@@ -232,7 +232,7 @@ Status: `M1` = Milestone 1, `M2+` = later, `R` = schema reserved only.
 | `periods-per-cycle` | MEDIUM | **Optional, ships off.** Charges the **structural** shortfall only — `max(0, declared − demand)`, the periods no lesson has been entered for. The unplaced half is `activity-scheduled`'s and is not charged twice. `CORE-008`. §3.2 | **✅ M14** |
 | `duration-contiguous` | HARD | A multi-period activity occupies consecutive periods on one day, not spanning a break unless permitted (`params: { allowBreakSpan }`). The measure is ADR 0033 §5's `runs_on`, so a wall-clock gap between consecutive bells does not break a run and a non-teaching period does. | ✅ M5 |
 | `spread-across-days` | SOFT | **Optional, ships off.** One violation per **unordered pair** of a section's occurrences sharing a cycle day, so `k` on one day costs `k(k−1)/2` — 0, 0, 1, 3, 6, 10. **D51**, and `Dependency::Local` because a pair is determined by its two occurrences. Occurrences are counted, not periods; a multi-period lesson is one occurrence; cycle-day identity, never a weekday. No parameters. `CORE-009`. §3.4 | **✅ M14 Stage 5** |
-| `max-per-day` | SOFT | **Optional, ships off.** At most `max` **lessons** of one subject for one audience group on one cycle day — a double period is one lesson, and every section of that subject the group attends counts towards the same total. `params: { max }`, required. Cell: *(group, subject, day)*; keyed on the **subject** so two sections of mathematics for one group land in one cell. §3.5 | **✅ M14 Stage 5** |
+| `max-per-day` | SOFT | **Optional, ships off.** At most `max` **occupied teaching periods** of one subject for one audience group on one cycle day — a double period counts **two**, every section of that subject the group attends counts towards the same total, each audience group is counted separately, and two lessons in the same period still count as two so a clash cannot hide excess demand. `params: { max }`, required. Cell: *(group, subject, day)*; keyed on the **subject** so two sections of mathematics for one group land in one cell. §3.5 | **✅ M14 Stage 5** |
 | `different-day` | HARD/SOFT | Named activities must not share a day. | M2+ |
 | `same-day` | SOFT | Named activities should share a day. | M2+ |
 | `min-days-between` | SOFT | At least N cycle days between two activities. | M2+ |
@@ -427,21 +427,38 @@ Two reasons, and they point the same way —
   excess reading is a set function over a *(section, day)* cell of degree above two — exactly the
   shape ADR 0070 §4 proves cannot be made local.
 
-**Occurrences are counted, not periods**: a double period is one occurrence, which is the same
-distinction `max-per-day` draws and the opposite of what a ceiling counts. Two sections' pairs
+**Occurrences are counted, not periods**: a double period is one occurrence, because A-05 is
+about repeated *meetings* falling on one day and a long lesson is one meeting. This rule is
+therefore **not** aligned with §3.5's `max-per-day`, which counts periods — the two ask different
+questions of the same day and the units follow the question, not each other. Two sections' pairs
 are counted separately — a pair of occurrences of *different* sections is never charged — which
 is also why the aggregate bound sums `pairs` per section rather than over the problem.
 
-### 3.5 What `max-per-day` counts — M14 Stage 5
+### 3.5 What `max-per-day` counts — M14 Stage 5, corrected before merge
 
 `{ max: int }`, required. Cell: *(audience group, subject, cycle day)*, penalty
 `w · max(0, k − max)`.
 
-**`k` is a count of lessons, not of periods.** A double period is one lesson. That is the whole of
-what keeps this rule and the two teacher ceilings from measuring the same quantity twice: §3.1's
-ceilings count **occupied periods**, because a ceiling is about the load a person bears, and this
-counts **occurrences**, because A-06 is about how often a class meets a subject. A school that
-wants both gets both.
+**`k` is a count of occupied teaching periods, not of lessons.** A double period counts **two**
+and a triple three. A-06 is written as *"a maximum number of **periods** of a subject per day"*,
+and a school setting a daily subject ceiling is bounding how much of the day a subject eats —
+which a lesson count cannot express.
+
+> **This was corrected after Stage 5 first shipped it as a count of lessons.** Under that
+> reading, *"at most 2"* meant *"at most two lessons"*, so a group could be given two double
+> periods — four periods — of mathematics on one day and the rule stayed silent. The figure the
+> school entered and the figure the engine enforced were in different units.
+
+The count is read from the **resolved occupancy span** (`Placed::span.slots`), never from
+`duration_periods`: a lesson whose run was cut short occupies what it actually occupies, and
+`duration-contiguous` is the rule that reports the short run.
+
+**It still does not duplicate the teacher ceilings**, and the reason is the aggregation dimension
+rather than the unit. §3.1's `teacher-max-per-day` aggregates over a *(teacher, day)* and measures
+the load **one person** bears across **every** subject they teach; this aggregates over a
+*(group, subject, day)* and measures how much of **one class's** day **one subject** takes. A
+timetable can breach either while satisfying the other, in both directions. Both are now measured
+in periods, which is not the same as measuring the same quantity.
 
 **The cell is keyed on the subject, not the section.** Two sections of mathematics taught to one
 group — a set-one and a set-two, or a split class — both count towards that group's mathematics
@@ -449,10 +466,24 @@ for the day. A rule keyed on the section would be silently per-section and would
 the school A-06 was written for. `SectionFact::subject` is the input, added by Stage 5
 (ADR 0073 §7).
 
-Every applicable audience group is counted **independently**, and the audience is deduplicated
-first, so a section that names one group twice is one group's lesson. Two lessons of one subject
-in the same slot still count **twice**: two meetings are two things somebody has to resolve, and
-the clash rules are what report the overlap.
+**Every applicable audience group is counted independently**, and the audience is deduplicated
+first, so a section that names one group twice is one group's lesson. A section taught to 9A and
+9B puts its periods into both cells and neither group's ceiling subsidises the other.
+
+**Overlapping placements are summed, never deduplicated.** Two lessons of one subject in the
+**same** period count **two** periods. This follows ADR 0073 §2's split: a day's *shape* is a set
+of periods, because a day has one shape, while a *demand* is a sum, because the demand is what the
+timetable is asking for. Deduplicating would let overlap **hide** excess subject demand — four
+single periods stacked two-and-two into two slots would read as two against a limit of two and
+produce no finding — and a ceiling a clash can silence is not a ceiling. The clash rules report
+the overlap; this rule reports the demand.
+
+**Aggregate bound.** `Σ over occurrences (duration × |distinct audience|) × weight`
+(`bounds::occurrence_group_periods`). Both factors are load-bearing: the duration factor is what
+the superseded occurrence-count bound lacked, and a catalogue of single periods hides the
+difference — which is why that version's direction test passed. `cells × cycle size` is **not** a
+substitute, for the teacher ceilings' reason: overlapping periods are summed, so a cell's counted
+periods are not bounded by the periods the day holds.
 
 ### 3.6 What a comfort rule measures — M14 Stage 5
 
@@ -467,9 +498,18 @@ about what a person is being asked to do, and a day has one shape. ADR 0073 §2.
 **A lane is one bell schedule, and lanes are never joined.** A period ordinal orders periods
 within one schedule, so a teacher who occupies the Main Campus's period 3 and the Riverside
 Campus's period 4 has **not** taught two consecutive periods, and nothing says they have. Every
-measure is computed per lane and summed. This under-reports a cross-campus teacher's runs and
-free time; the error is in the permissive direction, which is the only direction a soft rule may
-be wrong in. ADR 0073 §3.
+measure is computed per lane and summed.
+
+**These measures are lane-based, and nothing here claims they measure an entity's globally
+continuous free or idle time.** Stage 5 originally recorded the error as being *"in the permissive
+direction, which is the only direction a soft rule may be wrong in"*; **that claim is withdrawn.**
+It holds for the run and free-run measures and is false for the two gap rules, which charge an
+idle period the entity spends **teaching in the other lane** — so a teacher with five back-to-back
+lessons across two campuses is charged **three** gaps while one with three lessons in a single lane
+is charged none, and teaching more raises the penalty. `free-block` errs both ways too: a free
+stretch is credited once per lane, and a run longer than any single lane is unreachable. ADR 0073
+§3 carries the table, the counterexamples and the proposed handling; a school raising a gap rule to
+`HARD` at a multi-campus site is constraining a lane-based measure.
 
 **A break ends a run of teaching and *joins* a run of free time.** The rule bounding unbroken
 teaching is bounding the rest a break provides, so a break ends a run unconditionally and needs

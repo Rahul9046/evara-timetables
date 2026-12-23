@@ -923,6 +923,7 @@ fn load_for_repair(
     // `scope_options` evaluates the frozen-only arrangement — so the refusal has to be here
     // as well as in the solver.
     super::constraints::gate_arithmetic(&assembly.problem, &rules)?;
+    super::constraints::gate_subject_references(&mut ws, selection.school_id, &rules)?;
     let base = ws.timetables()?.repair_baseline(timetable_id, &assembly)?;
     Ok((
         assembly,
@@ -949,6 +950,7 @@ fn load_for_start(
         })?;
     // R13, for the same reason as `load_for_repair`: a session scores its baseline.
     super::constraints::gate_arithmetic(&assembly.problem, &rules)?;
+    super::constraints::gate_subject_references(&mut ws, selection.school_id, &rules)?;
     // ONE read for the baseline, the pins, the stamp, the flags and the source revision.
     let base = ws.timetables()?.repair_baseline(timetable_id, &assembly)?;
     Ok((

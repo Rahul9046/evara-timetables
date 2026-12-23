@@ -35,16 +35,54 @@
 //! and [`SectionFact::subject`] is what resolves it. Keying on the section would make the rule
 //! silently per-section and it would never fire at the school A-06 was written for.
 //!
-//! # What `k` counts, and what it deliberately does not
+//! # What `k` counts: occupied teaching **periods**
 //!
-//! **Lessons, not periods.** A double period is one lesson. That is the whole of what keeps
-//! this rule and the two teacher ceilings from measuring the same quantity twice:
-//! `teacher-max-per-day` counts occupied *periods* because a ceiling is about load borne, and
-//! this counts *occurrences* because A-06 is about how often a class meets a subject. A school
-//! that wants both gets both, and neither is a worse version of the other.
+//! **Periods, not lessons.** A-06 is *"at most N **periods** of a subject per day"*, so a
+//! double-period occurrence contributes **two** and a triple three. The count is read from the
+//! **resolved occupancy span** — `Placed::span.slots` — and never from `duration_periods`: a
+//! lesson whose run was cut short by the end of the day occupies what it actually occupies, and
+//! `duration-contiguous` is the rule that reports the short run. That is
+//! `CONSTRAINT-ENGINE.md` §5's "no evaluator re-derives a span" applied here.
 //!
-//! An occurrence is counted once per audience group, and `audience` is deduplicated before
-//! counting, so a section that happens to name one group twice is not charged twice.
+//! This was corrected after Stage 5 shipped it as a count of *occurrences*. The original
+//! reading made *"at most 2"* mean *"at most two lessons"*, so a group could be given two double
+//! periods — four periods — of mathematics on one day and the rule stayed silent. A-06's own
+//! words are periods, and a school setting a daily subject ceiling is bounding how much of the
+//! day a subject eats, which a lesson count cannot express.
+//!
+//! ## This is still not a teacher ceiling
+//!
+//! Counting periods does **not** make this a duplicate of `teacher-max-per-day`, because the
+//! entity and the aggregation dimension are both different. That rule aggregates over a
+//! *(teacher, day)* and measures the load **one person** bears across every subject they teach;
+//! this aggregates over a *(group, subject, day)* and measures how much of **one class's** day
+//! **one subject** takes. A school can hold either, both or neither, and a timetable can breach
+//! one while satisfying the other in both directions. The periods they each count happen to be
+//! measured in the same unit, which is not the same as measuring the same quantity.
+//!
+//! ## Overlapping placements are summed, never deduplicated
+//!
+//! Two occurrences of the same subject for the same group in the **same** period count **two**
+//! periods, not one. This is the deliberate choice and it follows [ADR 0073] §2's split: a
+//! day's *shape* is a set of periods, because a day has one shape, while a *demand* is a sum,
+//! because the demand is what the timetable is asking for. A group booked into two overlapping
+//! mathematics lessons is being asked for two periods of mathematics — that is a
+//! `student-clash` as well, and the two rules report different facts about it.
+//!
+//! Deduplicating would let overlap **hide** excess subject demand: four single periods of
+//! mathematics stacked two-and-two into two slots would read as two periods against a limit of
+//! two and produce no finding, even though the group has four periods of mathematics demanded of
+//! it that day. A ceiling that a clash can silence is not a ceiling.
+//! `overlapping_demand_is_summed_so_a_clash_cannot_hide_excess` holds the line.
+//!
+//! ## Groups are counted independently, and the audience is deduplicated
+//!
+//! Each applicable audience group gets its **own** cell and its own count: a section taught to
+//! 9A and 9B puts its periods into both groups' cells and neither group's ceiling subsidises
+//! the other. `audience` is deduplicated first, so a section that names one group twice is one
+//! group's lesson, not two.
+//!
+//! [ADR 0073]: ../../../docs/adr/0073-a-comfort-rule-measures-the-shape-of-a-day.md
 
 use evara_core::scheduling::{
     ActivityIx, AffectedSet, CellKey, CellKind, CompiledConstraint, ConstraintType, CycleDayIx,
@@ -516,14 +554,20 @@ fn audience_of(section: &evara_core::scheduling::SectionFact) -> Vec<GroupIx> {
     found
 }
 
-/// Every placed occurrence in one (group, subject, day) cell, in index order.
-fn cell_occurrences(
+/// Every placed occurrence in one (group, subject, day) cell, in index order, with the total
+/// teaching periods they occupy.
+///
+/// The period figure is the sum of each occurrence's **resolved span length**
+/// (`Placed::span.slots`), which is the authoritative answer to *"what does this occupy?"* and
+/// the same figure [`crate::workload`]'s `load_in` reads. It is **not** deduplicated across
+/// occurrences: see this module's header for why overlap must not be allowed to hide demand.
+fn cell_load(
     problem: &Problem,
     occupancy: &Occupancy<'_>,
     group: GroupIx,
     subject: SubjectIx,
     day: CycleDayIx,
-) -> Vec<ActivityIx> {
+) -> (Vec<ActivityIx>, i64) {
     let mut found: Vec<ActivityIx> = occupancy
         .on_day(day)
         .iter()
@@ -537,7 +581,13 @@ fn cell_occurrences(
     let _ = problem;
     found.sort_unstable();
     found.dedup();
-    found
+
+    let periods = found
+        .iter()
+        .filter_map(|activity| occupancy.at(*activity))
+        .map(|placed| i64::try_from(placed.span.slots.len()).unwrap_or(0))
+        .sum();
+    (found, periods)
 }
 
 /// Every violation of one (group, subject, day) cell, which is nought or one.
@@ -556,9 +606,8 @@ fn cell_violations(
     out: &mut ViolationSink,
 ) {
     let limit = constraint.options.max_per_day;
-    let held = cell_occurrences(problem, occupancy, group, subject, day);
-    let count = i64::try_from(held.len()).unwrap_or(i64::MAX);
-    let excess = count - limit;
+    let (held, periods) = cell_load(problem, occupancy, group, subject, day);
+    let excess = periods - limit;
     if excess <= 0 {
         return;
     }
@@ -591,9 +640,10 @@ fn cell_violations(
         cycle_day: Some(day),
         span: None,
         detail: format!(
-            "{} lesson(s) of {} on {} against a limit of {limit} — {excess} over",
-            count,
+            "{periods} period(s) of {} in {} lesson(s) on {} against a limit of \
+             {limit} — {excess} over",
             subject_fact.name,
+            held.len(),
             day_label(problem, day)
         ),
     });
@@ -723,18 +773,30 @@ impl ConstraintEvaluator for MaxPerDay {
         }
     }
 
-    /// One violation per cell, carrying an excess bounded by the lessons the cell can hold.
+    /// One violation per cell, carrying an excess measured in **occupied teaching periods**.
     ///
-    /// The sum over cells of the excess is bounded by the total *(occurrence, audience group)*
-    /// pairs the problem can produce: each occurrence lands in one day and contributes one to
-    /// each of its groups' cells for its own subject, and an excess never exceeds the count it
-    /// is measured against because `max` is non-negative at the schema boundary. So
-    /// `Σ over occurrences |audience| × weight` —
-    /// [`bounds::occurrence_group_pairs`](crate::bounds::occurrence_group_pairs). The day
-    /// factor does not appear, for `teacher-max-per-day`'s reason: each occurrence is on one
-    /// day.
+    /// The sum over cells is bounded by `Σ over occurrences (duration × |distinct audience|)` —
+    /// [`bounds::occurrence_group_periods`](crate::bounds::occurrence_group_periods). Each
+    /// occurrence lands on one day and contributes **its own duration** to each of its groups'
+    /// cells for its own subject, and an excess never exceeds the periods it is measured
+    /// against because `max` is non-negative at the schema boundary.
+    ///
+    /// Two factors and both are load-bearing. The **duration** factor is what the original
+    /// occurrence-count bound lacked, and a catalogue of single periods hides the difference,
+    /// which is why that version's direction test passed: a problem holding a triple period
+    /// charges three where the old figure allowed one. The **group** factor is what separates
+    /// this from `subject-time-window`'s bound, since a section taught to three groups is
+    /// charged in three cells.
+    ///
+    /// The day factor does not appear, for `teacher-max-per-day`'s reason: each occurrence is
+    /// on one day. `cells × cycle size` is **not** a substitute for the same reason the teacher
+    /// ceilings reject it — overlapping periods are summed and not deduplicated, so a cell's
+    /// counted periods are not bounded by the periods the day holds.
     fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
-        crate::bounds::per_period(crate::bounds::occurrence_group_pairs(problem)?, constraint)
+        crate::bounds::per_period(
+            crate::bounds::occurrence_group_periods(problem)?,
+            constraint,
+        )
     }
 
     fn dependency(
@@ -783,8 +845,9 @@ impl ConstraintEvaluator for MaxPerDay {
             problem,
             violation,
             format!(
-                "{} meets this subject too often on one day — {}. Lessons are counted, so a \
-                 double period counts once.",
+                "{} has too much of this subject on one day — {}. Teaching periods \
+                 are counted, so a double period counts twice, and two lessons placed in \
+                 the same period still count as two.",
                 violation.subject.label, violation.detail
             ),
         )

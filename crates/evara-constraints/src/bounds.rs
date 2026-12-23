@@ -158,15 +158,34 @@ pub(crate) fn occurrence_periods(problem: &Problem) -> Option<i64> {
     Some(total)
 }
 
-/// Every occurrence, counted once per **distinct** audience group of its section.
+/// Every occurrence's **duration**, counted once per **distinct** audience group of its section.
 ///
-/// `max-per-day`'s aggregate: each occurrence lands on one day and contributes one to each of
-/// its groups' *(group, subject, day)* cells, and a cell's excess never exceeds the count it is
-/// measured against because `max` is non-negative at the schema boundary. The audience is
-/// deduplicated for the same reason the evaluator deduplicates it — a section naming one group
-/// twice is one group's lesson.
+/// `max-per-day`'s aggregate, and the figure changed when the rule was corrected to count
+/// occupied *periods* rather than occurrences. Each occurrence lands on one day and contributes
+/// **its own duration** to each of its groups' *(group, subject, day)* cells, so the sum over
+/// every cell of the rule is at most `Σ over occurrences (duration × |distinct audience|)`.
+/// A cell's excess never exceeds the periods it is measured against, because `max` is
+/// non-negative at the schema boundary.
+///
+/// # Why both factors are needed, and why neither may be dropped
+///
+/// The duration factor is what the previous occurrence-count bound was missing: a catalogue of
+/// single periods makes the two figures equal, which is why the first version passed its
+/// direction test. A problem holding a triple period charges three where the old bound allowed
+/// one.
+///
+/// The group factor is what distinguishes this from [`occurrence_periods`]: a section taught to
+/// three groups puts its periods into three cells and each is charged independently.
+///
+/// **`cells × cycle size` is not a substitute**, for `teacher_periods`' reason: `cell_load` does
+/// not deduplicate overlapping slots — deliberately, so a clash cannot hide excess subject
+/// demand — so one cell's counted periods are not bounded by the periods the day holds. Four
+/// lessons stacked in one slot count four.
+///
+/// The declared duration is the right per-occurrence figure because `resolve_activity_span`
+/// takes `wanted` slots and never more, so a resolved span is never longer than the duration.
 #[must_use]
-pub(crate) fn occurrence_group_pairs(problem: &Problem) -> Option<i64> {
+pub(crate) fn occurrence_group_periods(problem: &Problem) -> Option<i64> {
     // The deduplicated audience size is computed **once per section** rather than once per
     // occurrence: the obvious loop clones and sorts a vector for every occurrence, which on the
     // arithmetic gate's own synthetic problem is millions of allocations for a figure that does
@@ -185,7 +204,8 @@ pub(crate) fn occurrence_group_pairs(problem: &Problem) -> Option<i64> {
             .get(activity.section.get())
             .copied()
             .unwrap_or(0);
-        total = total.checked_add(i64::try_from(groups).ok()?)?;
+        let periods = i64::try_from(activity.duration.as_usize()).ok()?;
+        total = total.checked_add(periods.checked_mul(i64::try_from(groups).ok()?)?)?;
     }
     Some(total)
 }

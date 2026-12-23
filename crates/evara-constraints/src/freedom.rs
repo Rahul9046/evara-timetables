@@ -46,8 +46,22 @@
 //! and not one per campus. An entity that occupies lessons in **two** lanes on one day is
 //! measured in both, which over-counts the free time it really has: Evara cannot say whether
 //! the Main Campus's period 4 and the Riverside Campus's period 5 are adjacent without a wall
-//! clock, and ADR 0033 forbids inferring one. The error is in the permissive direction — fewer
-//! findings, never invented ones — which is the only direction a soft rule may be wrong in.
+//! clock, and ADR 0033 forbids inferring one.
+//!
+//! **This measure is lane-based and is not a claim about the entity's globally continuous free
+//! time.** An earlier version of this header said the resulting error was *"in the permissive
+//! direction — fewer findings, never invented ones"*. That is withdrawn: it is true of this
+//! rule and false of the two gap rules, which read the same lane and charge an idle period the
+//! entity spends **teaching in the other lane**. A teacher with five back-to-back lessons
+//! across two campuses is charged three gaps, and a teacher with three in one lane is charged
+//! none — so teaching more raises the penalty. ADR 0073 §3 carries the table, and
+//! `tests_stage5.rs` carries the counterexamples; neither direction is fixable without a
+//! wall-clock adjacency rule.
+//!
+//! For `free-block` specifically the lane model errs **both** ways: one free stretch is
+//! credited once per lane, so two lanes satisfy a requirement for two runs that one free
+//! afternoon has not earned; and `periods` is measured **inside** a lane, so a run longer than
+//! any single lane is unreachable however free the day is.
 //!
 //! # Neither is monotonic, and `free-block` is the sharper case
 //!

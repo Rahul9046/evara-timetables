@@ -61,6 +61,32 @@
 //! header is where that pair is written down. `teacher-min-gaps` and `group-min-gaps` then
 //! share every line of their arithmetic and differ only in whose day it is, which is why they
 //! are one body parameterised by a [`DayEntity`] rather than two modules.
+//!
+//! # A gap is a **lane** gap, and across campuses it can be charged where nobody is idle
+//!
+//! `span − occupied` is computed within one bell schedule's lane and the lanes are summed. A
+//! lane treats *"not occupied in this lane"* as idle, which it cannot distinguish from *"teaching
+//! in the other lane"* — ADR 0033 forbids inferring that the Main Campus's period 4 and the
+//! Riverside Campus's period 5 abut.
+//!
+//! So for a teacher working two campuses on one day these two rules **over-report**, and the
+//! over-report is an *invented* finding rather than a missed one:
+//!
+//! | Teacher's day | Lane occupancy | Gaps charged |
+//! | --- | --- | --- |
+//! | Main P1, Main P3 | Main {1,3} | 1 — correct, one idle period |
+//! | Main P1, Main P3, **River P2** | Main {1,3}, River {2} | 1 — idle at no point, still charged |
+//! | Main P1, Main P5, River P2–P4 | Main {1,5}, River {2,3,4} | **3** |
+//! | Main P1, P2, P3 | Main {1,2,3} | 0 |
+//!
+//! The third row is the one to remember: the **fullest** day is charged the **most** gaps, so
+//! teaching more raises the penalty. This is not a defect in the arithmetic above — each lane is
+//! right about its own lane — and it is not fixable here. ADR 0073 §3 carries the decision, the
+//! withdrawn *"permissive direction"* claim and the proposed handling;
+//! `crates/evara-constraints/src/tests_stage5.rs` carries the counterexamples as tests.
+//!
+//! **Nothing in these rules claims to measure an entity's globally continuous idle time.** A
+//! school raising either to `HARD` at a multi-campus site is constraining a lane-based measure.
 
 use evara_core::scheduling::{
     ActivityIx, AffectedSet, CellKey, CellKind, CompiledConstraint, ConstraintType, CycleDayIx,

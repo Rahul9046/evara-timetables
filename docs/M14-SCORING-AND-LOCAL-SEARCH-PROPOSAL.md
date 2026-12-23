@@ -1505,7 +1505,10 @@ different budget, and `max_candidate_evaluations` is reached in none of them.
 - **No new move family and no change to LAHC.** The seven families of §10 are unchanged.
 - **No campus travel, no student sectioning, no M15 relationship, no second solver.**
 - **The cross-campus limitation stands.** A teacher working two bell schedules on one day has
-  their runs and free time measured per lane and never joined, which under-reports. ADR 0073 §3.
+  their runs and free time measured per lane and never joined. The direction is **not** uniform:
+  the gap rules **over-report**, charging an idle period the entity spends teaching in the other
+  lane, so the fullest cross-campus day is charged the most gaps. ADR 0073 §3, corrected before
+  merge.
 - **A HARD gap or free-block rule can leave occurrences unplaced** during construction, because
   those three are not monotonic. A completeness limit, reported truthfully, never as
   impossibility. ADR 0073 §5.

@@ -158,12 +158,82 @@ across morning break — the lesson is one lesson either way. `teacher-max-conse
 *unbroken teaching*, and a break is the rest it is bounding, so a configuration that let a run
 cross one would be a configuration that made the rule measure something else.
 
-### What it costs
+### What it costs — corrected before merge
 
-A cross-campus teacher's day is measured as two independent lanes, which under-reports: two
-four-period runs at two campuses are not reported as eight in a row. The error is in the
-permissive direction — fewer findings, never invented ones — which is the only direction a soft
-rule may be wrong in. It is recorded in `dayshape`'s header rather than hidden.
+A cross-campus teacher's day is measured as **two independent lanes**, each exactly right about
+its own schedule and neither aware of the other. Two four-period runs at two campuses are not
+reported as eight in a row.
+
+The original text of this section claimed the resulting error was *"in the permissive direction —
+fewer findings, never invented ones — which is the only direction a soft rule may be wrong in."*
+**That claim is false and is withdrawn.** It holds for the *run* and *free-run* measures and not
+for the *gap* measures, and the counterexamples are asserted in
+`crates/evara-constraints/src/tests_stage5.rs` rather than argued here.
+
+Because a lane treats *"not occupied in this lane"* as free, the same mechanism errs in **both**
+directions depending on which way the rule reads a free period:
+
+| | What a lane does | Direction |
+| --- | --- | --- |
+| `teacher-min-gaps`, `group-min-gaps` | counts a period as an idle gap when the entity is **teaching in the other lane** | **over-reports — an invented finding** |
+| `free-block` | credits one free stretch **once per lane**, so two lanes satisfy a requirement for two runs | under-reports |
+| `teacher-max-consecutive` | never joins runs across lanes | under-reports |
+| `free-block` | measures `periods` **inside** a lane, so a run longer than any one lane is unreachable | over-reports |
+
+#### The gap counterexample, exactly
+
+`two_campus_school()` — two campuses, two five-period bell schedules, one teacher at both.
+
+| Arrangement | Teacher's lessons | Lane occupancy | Gaps charged |
+| --- | --- | --- | --- |
+| Main P1, Main P3 | 2 | Main {1,3} | **1** — correct; one genuinely idle period |
+| Main P1, Main P3, **River P2** | 3 | Main {1,3}, River {2} | **1** — the teacher is idle at no point and is still charged |
+| Main P1, Main P5, River P2–P4 | **5** | Main {1,5}, River {2,3,4} | **3** |
+| Main P1, P2, P3 | 3 | Main {1,2,3} | **0** |
+
+The third row is the sharp form: the **fullest** day this school can give the teacher is charged
+the **most** gaps of any arrangement, and teaching more raises the penalty. `span − occupied`
+within the Main lane is 5 − 2 = 3, and the three Riverside lessons that fill that stretch are
+invisible to it.
+
+These are not evaluator defects. Each lane's answer is correct about its lane; what is wrong is
+reading the **sum** of lane answers as a statement about the entity's day. Fixing it needs a
+wall-clock adjacency rule, which ADR 0033 forbids inferring, so the measure is **renamed rather
+than repaired**: §3 of this ADR and `CONSTRAINTS.md` now describe these rules as **lane-based**,
+and nothing in this repository claims they measure an entity's globally continuous free time.
+
+#### The HARD feasibility risk, reported and not acted on
+
+`teacher-min-gaps` and `group-min-gaps` are optional and ship off, and a school may **raise**
+either to `HARD`. Under this lane model a `HARD` gap rule can reject an arrangement in which the
+entity has **no idle period at all** — row three above, at `maxGapsPerDay: 0`, is rejected while
+describing a day with five back-to-back lessons.
+
+What is **demonstrated**: the over-report, and therefore that a `HARD` gap rule prunes
+arrangements a reader would call gapless.
+
+What is **not demonstrated**: that this makes any problem wholly infeasible. In
+`two_campus_school()` a zero-gap arrangement exists (Main P1–P2 with River P1–P2), so the
+over-report narrows the search without emptying it. Constructing an instance where **every**
+arrangement is rejected needs further constraints — availability forcing non-contiguity within a
+lane — and no such instance has been built.
+
+Per the Stage 5 correction brief, this is **reported rather than changed**: no severity is
+weakened, no rule is rewritten, and `PlacementVerdict` is untouched. The handling proposed, for a
+later milestone to accept or reject, is one of:
+
+1. **Document-only** (what ships now): the limitation is stated wherever the rules are described,
+   and a school raising a gap rule to `HARD` at a multi-campus site is doing so over a lane-based
+   measure it has been told about.
+2. **Refuse the combination**: make `HARD` on a gap rule a refusal when any charged entity holds
+   sections under more than one bell schedule. Honest, and it removes a capability from
+   single-campus-per-teacher schools that share a project with a multi-campus one.
+3. **A declared cross-lane adjacency**: a school states that Main P*n* abuts River P*m*. This is
+   the real fix and it is M15 vocabulary — ADR 0033 forbids *inferring* adjacency, not recording
+   a stated one.
+
+Option 1 is what Stage 5 ships, because 2 and 3 are both decisions about the product rather than
+corrections to it.
 
 ---
 

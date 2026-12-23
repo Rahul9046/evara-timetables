@@ -886,6 +886,155 @@ fn every_declared_bound_holds_over_co_teaching_and_stacked_arrangements() {
     }
 }
 
+/// A school whose one section runs `duration`-period occurrences for `groups` audience groups.
+///
+/// `co_taught_school` places `vec![1_u16; n]` singles for **one** group, so both factors
+/// `max-per-day`'s corrected bound multiplies — the occurrence's **duration** and the size of
+/// its **distinct audience** — are fixed at one there and the direction sweep over it cannot
+/// tell `Σ duration × |audience|` from `Σ 1`. That is precisely the trap the first version of
+/// this bound fell into: a catalogue of single periods makes a wrong figure look right.
+///
+/// Five teaching periods in a one-day cycle, so a stacked arrangement can still demand more
+/// periods of a day than the day holds.
+fn long_and_shared_school(
+    duration: u16,
+    groups: usize,
+    occurrences: usize,
+) -> (Problem, TimeslotIx) {
+    use evara_core::scheduling::fixtures::builder::{
+        GroupSpec, PeriodSpec, RoomFactSpec, SchoolBuilder, SectionSpec, TeacherFactSpec,
+    };
+    use evara_core::scheduling::{CycleDayIx, CycleKind, GroupKind};
+
+    let mut school = SchoolBuilder::new(131, "Eastbrook", "One-day cycle", CycleKind::Custom);
+    let campus = school.add_campus("Main");
+    school.add_cycle_days(&["Day 1"], 1);
+    let schedule = school.add_bell_schedule(
+        "Standard Day",
+        Some(campus),
+        &[
+            PeriodSpec::teaching("1", "09:00", "10:00"),
+            PeriodSpec::teaching("2", "10:00", "11:00"),
+            PeriodSpec::teaching("3", "11:00", "12:00"),
+            PeriodSpec::teaching("4", "13:00", "14:00"),
+            PeriodSpec::teaching("5", "14:00", "15:00"),
+        ],
+    );
+    school.materialise(schedule);
+
+    let general = school.add_room_type("General Teaching");
+    school.add_room(
+        RoomFactSpec::new("Room 1", 30)
+            .on_campus(campus)
+            .of_type(general),
+    );
+
+    let teacher = school.add_teacher(TeacherFactSpec::new("T0"));
+    let mut section = SectionSpec::new("Mathematics")
+        .at(campus)
+        .taught_by(teacher)
+        .declares_periods(i64::try_from(duration as usize * occurrences).unwrap_or(0));
+    for at in 0..groups {
+        section = section.taught_to(
+            school.add_group(GroupSpec::new(&format!("9{at}"), GroupKind::Class).sized(20)),
+        );
+    }
+    let section = school.add_section(section);
+    school.add_activities(section, &vec![duration; occurrences]);
+
+    let problem = school.finish();
+    let first = problem.slots_of(problem.timeslots[0].bell_schedule, CycleDayIx::new(0))[0];
+    (problem, first)
+}
+
+#[test]
+fn the_group_period_bound_is_the_figure_it_claims_to_be() {
+    // The helper read directly, so a wrong figure fails here and not only in the sweep that
+    // consumes it. Three occurrences of two periods for four groups is 3 × 2 × 4 = 24.
+    let (problem, _) = long_and_shared_school(2, 4, 3);
+    assert_eq!(
+        crate::bounds::occurrence_group_periods(&problem),
+        Some(24),
+        "3 occurrences x 2 periods x 4 groups"
+    );
+
+    // And the two factors are genuinely separate: dropping either changes the answer. One
+    // group makes it 6, and single periods make it 12.
+    let (one_group, _) = long_and_shared_school(2, 1, 3);
+    assert_eq!(crate::bounds::occurrence_group_periods(&one_group), Some(6));
+    let (singles, _) = long_and_shared_school(1, 4, 3);
+    assert_eq!(crate::bounds::occurrence_group_periods(&singles), Some(12));
+}
+
+#[test]
+fn max_per_days_bound_holds_over_long_occurrences_and_shared_audiences() {
+    // **The direction check over the two shapes `co_taught_school` cannot make.** A limit of
+    // nought makes every occupied period an excess, which is the arrangement that charges the
+    // most the rule can charge, so this is the sweep where a bound that forgot the duration
+    // factor or the group factor is caught rather than argued about.
+    let mut fired = false;
+    for duration in [1_u16, 2, 3] {
+        for groups in [1_usize, 2, 5] {
+            for occurrences in [1_usize, 3, 8] {
+                let (problem, slot) = long_and_shared_school(duration, groups, occurrences);
+                let constraint = CompiledConstraint {
+                    options: evara_core::scheduling::ConstraintOptions {
+                        max_per_day: 0,
+                        ..CompiledConstraint::mandatory(ConstraintType::MaxPerDay).options
+                    },
+                    ..CompiledConstraint::mandatory(ConstraintType::MaxPerDay)
+                };
+                for assignment in [stacked(&problem, slot), spread(&problem, 5)] {
+                    let declared = evaluator_for(ConstraintType::MaxPerDay)
+                        .max_contribution(&problem, &constraint)
+                        .unwrap_or(i64::MAX);
+                    let actual = charged(&problem, &assignment, &constraint);
+                    assert!(
+                        actual <= declared,
+                        "duration {duration}, {groups} group(s), {occurrences} occurrence(s): \
+                         charged {actual} against a declared ceiling of {declared}"
+                    );
+                    if actual > 0 {
+                        fired = true;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        fired,
+        "the sweep charged nothing anywhere, so it proved nothing about the bound"
+    );
+}
+
+#[test]
+fn a_stacked_arrangement_of_doubles_is_what_the_old_bound_under_counted() {
+    // The counterexample stated as a figure rather than as a claim. Eight double-period
+    // occurrences for five groups, all stacked into one slot and a limit of nought, charges
+    // 8 x 2 x 5 = 80. The superseded bound -- occurrences x groups -- allowed 40, so the gate
+    // would have refused a problem it should have accepted, or accepted a score it could not
+    // bound. Either way the figure below is the one that matters.
+    let (problem, slot) = long_and_shared_school(2, 5, 8);
+    let constraint = CompiledConstraint {
+        options: evara_core::scheduling::ConstraintOptions {
+            max_per_day: 0,
+            ..CompiledConstraint::mandatory(ConstraintType::MaxPerDay).options
+        },
+        ..CompiledConstraint::mandatory(ConstraintType::MaxPerDay)
+    };
+    let assignment = stacked(&problem, slot);
+    assert_eq!(
+        charged(&problem, &assignment, &constraint),
+        80,
+        "every occupied period of every occurrence, in each of five group cells"
+    );
+    assert_eq!(
+        evaluator_for(ConstraintType::MaxPerDay).max_contribution(&problem, &constraint),
+        Some(80),
+        "and the declared bound is exactly reached, not merely respected"
+    );
+}
+
 #[test]
 fn the_widest_team_and_the_counted_load_are_the_figures_they_claim_to_be() {
     // The two helpers the corrected bounds rest on, read directly, so a wrong bound is a

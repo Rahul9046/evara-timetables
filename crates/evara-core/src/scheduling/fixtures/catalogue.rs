@@ -4000,9 +4000,12 @@ fn crowded_subject_day(seed: u64) -> SchedulingFixture {
                  lessons for 9A on one day are three in a single (group, subject, day) cell \
                  whichever section they came from — a rule keyed on the section would find at \
                  most two and would never fire at a limit of two. The extension section's \
-                 occurrence is a **double period**, which `max-per-day` counts as one lesson \
-                 and the teacher ceilings count as two periods: the two rules measure different \
-                 quantities and this fixture is where that is visible."
+                 occurrence is a **double period**, which `max-per-day` counts as **two \
+                 periods** -- A-06 bounds how much of the day a subject takes, not how many \
+                 times it appears -- so this fixture is also where a lesson count and a period \
+                 count give different answers. It still measures a different quantity from the \
+                 teacher ceilings: those aggregate one person across every subject, this one \
+                 class across one subject."
                     .to_owned(),
             ],
             ..Expectations::default()
