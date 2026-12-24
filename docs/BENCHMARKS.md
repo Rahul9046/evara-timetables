@@ -103,6 +103,16 @@ evara bench --verify
 evara bench --scale --json
 ```
 
+### The structured form
+
+`--json` carries every figure the prose does, under `schemaVersion: 1` — a harness should not have
+to parse prose to get a number the prose has. Four tests hold it to that: every field named and
+present, each one equal to the measurement it came from, two runs serialising identically once the
+elapsed figures are removed, and **a refused configuration serialising as a refusal** — the
+`construction` and `optimised` objects are `null` rather than full of zeroes, because a harness
+reading zeroes would record a school whose timetable placed nothing, which is a worse claim than
+the true one.
+
 ---
 
 ## 2. The committed baselines

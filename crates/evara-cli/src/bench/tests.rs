@@ -612,3 +612,223 @@ fn every_switchable_key_has_benchmark_parameters() {
         assert_eq!(compiled.len(), 10, "{key} should add exactly one rule");
     }
 }
+
+// =======================================================================================
+// The structured form — §5's *"machine-readable JSON output"* and §16's *"benchmark output
+// serialization"*
+// =======================================================================================
+
+/// The JSON one run produces, parsed back.
+fn json_of(name: &str, seed: u64, rules: &RuleSet, weight: i64) -> serde_json::Value {
+    let run = measure_one(name, seed, rules, weight, SolveLimits::DEFAULT).expect("it benchmarks");
+    let text = super::as_json(std::slice::from_ref(&run));
+    serde_json::from_str(&text).unwrap_or_else(|error| panic!("the output is not JSON: {error}"))
+}
+
+#[test]
+fn the_structured_form_carries_every_figure_the_prose_does() {
+    // A harness reading `--json` must not have to parse the prose to get a figure the prose has.
+    // Every field §5 enumerates is named here, so one dropped from the serialiser fails rather
+    // than silently becoming `null` in somebody's dashboard.
+    let value = json_of("medium", 42, &defaults(), 1);
+    assert_eq!(value["schemaVersion"], 1, "the shape is versioned");
+    let run = &value["runs"][0];
+
+    for field in [
+        "fixture",
+        "schools",
+        "seed",
+        "configuration",
+        "weight",
+        "ruleCount",
+        "optionalRules",
+        "dimensions",
+        "limits",
+        "arithmeticRefusal",
+        "construction",
+        "optimised",
+        "search",
+    ] {
+        assert!(
+            !run[field].is_null() || field == "arithmeticRefusal",
+            "`{field}` is missing"
+        );
+    }
+    for field in [
+        "occurrences",
+        "periodsOfDemand",
+        "sections",
+        "teachers",
+        "groups",
+        "rooms",
+        "subjects",
+        "cycleDays",
+        "timeslots",
+        "teachingSlots",
+    ] {
+        assert!(
+            run["dimensions"][field].is_number(),
+            "`dimensions.{field}` is missing"
+        );
+    }
+    for field in [
+        "maxCandidateEvaluations",
+        "maxConstructionSteps",
+        "maxPasses",
+        "maxMoves",
+        "maxUnimprovedMoves",
+        "lateAcceptanceHistory",
+    ] {
+        assert!(
+            run["limits"][field].is_number(),
+            "`limits.{field}` is missing"
+        );
+    }
+    for phase in ["construction", "optimised"] {
+        for field in [
+            "placed",
+            "unplaced",
+            "score",
+            "referenceScore",
+            "referenceAgrees",
+            "hardViolations",
+            "status",
+            "termination",
+            "candidateEvaluations",
+            "candidatesRejected",
+            "constructionSteps",
+            "passes",
+            "movesEvaluated",
+            "movesCommitted",
+            "bestImprovements",
+            "elapsedMillis",
+            "referenceCheckMillis",
+        ] {
+            assert!(!run[phase][field].is_null(), "`{phase}.{field}` is missing");
+        }
+        for level in ["hard", "medium", "soft"] {
+            assert!(
+                run[phase]["score"][level].is_number(),
+                "`{phase}.score.{level}`"
+            );
+        }
+    }
+    for field in [
+        "candidateEvaluations",
+        "elapsedMillis",
+        "improvedHard",
+        "improvedMedium",
+        "improvedSoft",
+    ] {
+        assert!(
+            !run["search"][field].is_null(),
+            "`search.{field}` is missing"
+        );
+    }
+}
+
+#[test]
+fn the_structured_form_agrees_with_the_run_it_describes() {
+    // Serialisation is a place a figure can quietly become a different figure — a `u64` through a
+    // float, a count read off the wrong phase. Each is compared against the measurement it came
+    // from rather than against a literal.
+    let rules = RuleSet {
+        configuration: configurations::ALL[0],
+        extra: vec!["teacher-min-gaps".to_owned()],
+    };
+    let run = measure_one("four-a-cycle-one-day", 42, &rules, 2, SolveLimits::DEFAULT)
+        .expect("it benchmarks");
+    let phases = run.phases.as_ref().expect("it ran");
+    let text = super::as_json(std::slice::from_ref(&run));
+    let value: serde_json::Value = serde_json::from_str(&text).expect("it is JSON");
+    let held = &value["runs"][0];
+
+    assert_eq!(held["fixture"], "four-a-cycle-one-day");
+    assert_eq!(held["seed"], 42);
+    assert_eq!(held["weight"], 2);
+    assert_eq!(held["ruleCount"], 10, "the nine plus one");
+    assert_eq!(held["optionalRules"][0], "teacher-min-gaps");
+    assert_eq!(
+        held["optimised"]["candidateEvaluations"],
+        phases.optimised.candidate_evaluations
+    );
+    assert_eq!(
+        held["construction"]["candidateEvaluations"],
+        phases.construction.candidate_evaluations
+    );
+    assert_eq!(
+        held["optimised"]["score"]["soft"],
+        phases.optimised.score.soft
+    );
+    assert_eq!(
+        held["optimised"]["referenceAgrees"],
+        phases.optimised.verified()
+    );
+    // The search's figures are the difference, which is the command's whole decomposition — so
+    // the serialised form must be that difference and not either phase's own.
+    assert_eq!(
+        held["search"]["candidateEvaluations"]
+            .as_u64()
+            .expect("a number"),
+        phases.optimised.candidate_evaluations - phases.construction.candidate_evaluations
+    );
+    assert_eq!(
+        held["search"]["improvedSoft"].as_i64().expect("a number"),
+        phases.optimised.score.soft - phases.construction.score.soft
+    );
+}
+
+#[test]
+fn the_structured_form_is_reproducible_apart_from_the_clock() {
+    // The determinism contract, through the serialiser: two runs of one command produce byte-equal
+    // JSON once the elapsed figures are removed. That is the strongest statement available, and it
+    // is why `SolveStatistics` carries counters and deliberately no elapsed time.
+    let strip = |mut value: serde_json::Value| -> serde_json::Value {
+        let run = &mut value["runs"][0];
+        for phase in ["construction", "optimised"] {
+            run[phase]["elapsedMillis"] = serde_json::Value::Null;
+            run[phase]["referenceCheckMillis"] = serde_json::Value::Null;
+        }
+        run["search"]["elapsedMillis"] = serde_json::Value::Null;
+        value
+    };
+    let first = strip(json_of("scattered-days", 42, &defaults(), 1));
+    let again = strip(json_of("scattered-days", 42, &defaults(), 1));
+    assert_eq!(first, again, "the same seed must serialise identically");
+}
+
+#[test]
+fn a_refused_configuration_serialises_as_a_refusal_and_not_as_a_run_that_placed_nothing() {
+    // §16's *"rejected configurations perform no candidate evaluations"*, through the output: the
+    // refusal is named, and the two phase objects are **absent** rather than present with zeroes.
+    // A harness reading zeroes would record a school whose timetable placed nothing, which is a
+    // different and much worse claim than *"this configuration was refused"*.
+    use evara_core::scheduling::CompiledConstraint;
+
+    // A problem large enough to breach the aggregate bound is not reachable from a fixture (see
+    // `the_aggregate_gate_is_on_this_commands_path_and_is_not_reachable_from_any_fixture`), so the
+    // refusal exercised here is the serialisation shape, driven by hand.
+    let run = measure_one("tiny", 42, &defaults(), 1, SolveLimits::DEFAULT).expect("it benchmarks");
+    let refused = super::Run {
+        arithmetic_refusal: Some(String::from("this timetable is too large to score exactly")),
+        phases: None,
+        ..run
+    };
+    let text = super::as_json(std::slice::from_ref(&refused));
+    let value: serde_json::Value = serde_json::from_str(&text).expect("it is JSON");
+    let held = &value["runs"][0];
+
+    assert!(
+        held["arithmeticRefusal"].is_string(),
+        "the refusal is reported"
+    );
+    assert!(
+        held["construction"].is_null() && held["optimised"].is_null(),
+        "no phase object at all, rather than one full of zeroes"
+    );
+    assert!(held["search"].is_null());
+    // And the dimensions are still there, because knowing *what* was refused is the actionable
+    // half.
+    assert!(held["dimensions"]["occurrences"].is_number());
+    let _ = CompiledConstraint::MAX_WEIGHT;
+}
