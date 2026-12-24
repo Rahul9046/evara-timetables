@@ -89,6 +89,8 @@ function aResult(over: Partial<GenerateResult> = {}): GenerateResult {
         unenforcedRestrictions: 0,
       },
       wasCancelled: false,
+      // M14 Stage 6's breakdown. These fixtures describe the outcome and not its attribution.
+      breakdown: null,
     },
     projection: {
       schoolName: "Northgate",

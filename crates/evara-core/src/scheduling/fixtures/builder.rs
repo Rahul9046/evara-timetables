@@ -42,6 +42,7 @@ use crate::scheduling::index::{
     ActivityIx, BellScheduleIx, CampusIx, CycleDayIx, GroupIx, PeriodIx, RoomIx, RoomTypeIx,
     SectionIx, SubjectIx, TeacherIx, TimeslotIx,
 };
+use crate::scheduling::placement::Placement;
 use crate::scheduling::population::{
     AttendanceFloor, DisjointnessDeclaration, ExpectedAttendance, GroupMask, Overlap,
     OverlapRelation,
@@ -311,6 +312,7 @@ pub struct SchoolBuilder {
     activities: Vec<ActivityFact>,
     declared_overlaps: Vec<(GroupIx, GroupIx, Overlap)>,
     availability: Vec<(AvailabilityEntity, TimeslotIx, AvailabilityStatus)>,
+    pins: Vec<(ActivityIx, Placement)>,
 }
 
 /// A teacher, as a fixture states it.
@@ -491,6 +493,7 @@ impl SchoolBuilder {
             activities: Vec::new(),
             declared_overlaps: Vec::new(),
             availability: Vec::new(),
+            pins: Vec::new(),
         }
     }
 
@@ -801,6 +804,26 @@ impl SchoolBuilder {
         self.availability.push((entity, slot, status));
     }
 
+    /// Pins one occurrence to one placement.
+    ///
+    /// # What a pin is, and why a fixture may state one
+    ///
+    /// `Problem::pinned` is an **output** of a solve that somebody then locked, which is why
+    /// [ADR 0045](../../../../docs/adr/0045-a-lock-is-a-property-of-a-placement.md) puts
+    /// `is_locked` on `timetable_entry` and why the loader compiles no pins: a lock belongs to
+    /// a version, not to a lesson. A *fixture* is neither — it is a stated problem — so a
+    /// fixture that wants `activity-fixed` to have something to check, or a benchmark that
+    /// wants to measure a partially locked school, states the pin directly. Nothing here
+    /// reaches a project.
+    ///
+    /// **The caller owes legality.** This records what it is given and checks nothing: a pin
+    /// that clashes with another pin would make the fixture infeasible, and a fixture builder is
+    /// the wrong place to re-implement the clash rules. `the_scale_fixtures_place_every_pin`
+    /// is what holds the scale fixtures to it.
+    pub fn pin(&mut self, activity: ActivityIx, placement: Placement) {
+        self.pins.push((activity, placement));
+    }
+
     /// Whether one materialised slot is a teaching period.
     ///
     /// Read from the grid this builder has already produced, so a fixture naming teaching
@@ -874,6 +897,7 @@ impl SchoolBuilder {
         for (entity, slot, status) in &self.availability {
             unavailable.insert(*entity, *slot, *status);
         }
+        let activity_count = self.activities.len();
 
         Problem {
             context: SchedulingContext {
@@ -895,9 +919,20 @@ impl SchoolBuilder {
             activities: self.activities,
             overlap,
             unavailable,
-            // Nothing populates this: `activity.is_locked` is not in V15, and `activity-fixed`
-            // joins the constraint set once locks exist.
-            pinned: Vec::new(),
+            // Empty unless the fixture stated a pin, and **exactly** `activities.len()` when it
+            // did: `Problem::integrity` refuses any other length, because a short vector would
+            // make the last occurrences silently unpinnable and a long one would index nothing.
+            pinned: if self.pins.is_empty() {
+                Vec::new()
+            } else {
+                let mut pinned = vec![None; activity_count];
+                for (activity, placement) in &self.pins {
+                    if let Some(slot) = pinned.get_mut(activity.get()) {
+                        *slot = Some(*placement);
+                    }
+                }
+                pinned
+            },
         }
     }
 }

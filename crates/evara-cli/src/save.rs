@@ -770,7 +770,7 @@ Options:
                      Stop optimising after this many consecutive moves that did not
                      improve the best score.
   --history-length N Late Acceptance Hill Climbing's list length -- the one parameter
-                     the algorithm has. Clamped into 1..=100000. Default 500.
+                     the algorithm has. Clamped into 1..=100000. Default 200.
   --json             Print the structured form instead of prose.
   --help, -h         Show this text.
 

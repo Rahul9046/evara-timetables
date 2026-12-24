@@ -55,6 +55,7 @@ import { usePrintTimetable } from "./printing";
 import { EditTimetable } from "./EditTimetable";
 import { RepairTimetable } from "./RepairTimetable";
 import {
+  BreakdownPanel,
   FindingsPanel,
   ScoringPanel,
   UnscheduledPanel,
@@ -666,6 +667,9 @@ function OpenTimetable(props: {
       )}
 
       <ScoringPanel scorings={view.scorings} />
+      {/* Beside the scorings and above the findings: the three integers a scoring reports are
+          what a reader sees first, and the attribution is what they can act on. */}
+      <BreakdownPanel breakdown={view.breakdown} of="this timetable" />
       <UnverifiedPanel
         counts={view.timetable.unverified}
         shared={view.shared}

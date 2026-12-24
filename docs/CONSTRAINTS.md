@@ -765,6 +765,37 @@ optional rules is nine more rows and no new policy.
 
 ---
 
+### 5.7 Where a score comes from — M14 Stage 6
+
+The Generate screen and the timetable findings panel both show the score **attributed to the five
+families**, in `ConstraintFamily::all()`'s order, with the hard, medium and soft penalty and the
+finding count for each. The grouping is `ConstraintType::family`'s and is never recombined in
+TypeScript; the panel reads `key`, `label`, three numbers and a count, and decides nothing.
+
+**Four states, four sentences**, because collapsing them is the defect the panel exists to avoid:
+
+| State | How it arrives | What is said |
+| --- | --- | --- |
+| no findings | `families` is empty, `source` is `EXPLAINED` | *of the rules this version implements, none is broken by this timetable. That is not a claim that the timetable is good or complete* |
+| a family has rules in force that found nothing | in `familiesInForce`, absent from `families` | *this group has rules in force that found nothing* |
+| a family has no rule running | in neither list | nothing is said about it at all, because nothing ran |
+| the score cannot be rebuilt | `breakdown` is `null`, or `source` is `STORED` | *there is no score to break down*, or *Evara could not rebuild this timetable's problem, so it cannot say which rules are in force now* |
+
+`familiesInForce` is the only field that distinguishes the second from the third, and a breakdown
+cannot infer it: a family with no finding either found nothing or was never asked, and only the
+compiled rule set knows which.
+
+**What it never does.** No percentage — a penalty has no denominator, and nothing in Evara knows
+what a *good* score for a school is. No single weighted total — the three severities are compared
+lexicographically with `hard` dominating, and adding them is exactly the comparison `Score`'s `Ord`
+exists to prevent. And where the components do **not** sum to the score they describe, the panel
+says so as a **defect** rather than showing a table that does not add up.
+
+A rule from a newer build is counted, carries its penalty and is attributed to **no** family: this
+version cannot know which family it belongs to, and guessing would put a cost in the wrong group.
+
+The detailed findings are unchanged and still below it.
+
 ## 6. Legacy identifiers
 
 The prototype's Java `TimetableConstraintProvider` and the previous version of this file

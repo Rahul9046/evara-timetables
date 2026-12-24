@@ -617,7 +617,14 @@ pub fn timetable_generate_result(
     Ok(GenerateResult {
         run_id,
         phase: session.phase(),
-        outcome: views::OutcomeView::of(&outcome, &session.assembly.problem),
+        // `with_breakdown` rather than `of`: a generation session holds the compiled rules it
+        // was judged by, so the Generate screen can attribute the score to the families that
+        // produced it rather than printing three integers a timetabler cannot act on.
+        outcome: views::OutcomeView::with_breakdown(
+            &outcome,
+            &session.assembly.problem,
+            &session.constraints,
+        ),
         projection,
         not_saveable: session.saveable().map(str::to_owned),
         saved_as: session.saved_as(),

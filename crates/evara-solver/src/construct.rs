@@ -446,11 +446,15 @@ enum Attempt {
 /// actually minimising. The argument is asserted over the catalogue by
 /// `an_unbeatable_candidate_really_is_unbeatable`, not trusted.
 ///
-/// **M14 Stage 5 narrowed the certificate.** Three of its rules can be *improved* by where an
-/// occurrence goes — a gap a placement fills, a free run a placement splits — which breaks the
-/// premise that `R` is candidate-independent. `moves::unbeatable` now asks the scorer whether
-/// any rule in force is one of those and declines the exit if so, so the optimisation survives
-/// for every configuration it is still valid over and for no other.
+/// **M14 Stage 5 narrowed the certificate and Stage 6 narrowed the narrowing.** Three of Stage 5's
+/// rules can be *improved* by where an occurrence goes — a gap a placement fills, a free run a
+/// placement splits — which breaks the premise that `R` is candidate-independent. Stage 5
+/// declined the exit for the whole run whenever one was in force, which is sound and cost a
+/// factor of twenty-three on `medium`. Stage 6 asks instead whether those rules charge anything
+/// **this occurrence** could relieve, which is `moves::certificate_available` and is proved by
+/// `IncrementalScorer::relief_is_candidate_independent_for`: a rule charging elsewhere in the
+/// school cannot be relieved from here, so the exit survives for the common case and is declined
+/// for exactly the occurrences whose relief really does depend on where they go.
 ///
 /// # Running out of budget mid-walk
 ///
@@ -535,6 +539,13 @@ fn place_one(
     // The best legal candidate seen so far, and its delta. `None` until one is allowed.
     let mut best: Option<(Placement, Score)> = None;
 
+    // Whether the early exit is available for *this* occurrence, asked once before the walk
+    // rather than once per candidate. See `moves::unbeatable`'s header for why hoisting it is
+    // both necessary — the per-occurrence question costs more than one candidate evaluation — and
+    // sound: a probe leaves the arrangement as it found it, so nothing in this walk can change
+    // the answer. Under the nine defaults it is `true` and costs nothing to establish.
+    let certificate = moves::certificate_available(scorer, prepared.activity);
+
     while let Some((run_at, room_at)) = walk.next() {
         let run = &runs[run_at];
         let room = choices.at(room_at);
@@ -576,7 +587,7 @@ fn place_one(
         if best.is_none_or(|(_, held)| verdict.delta > held) {
             best = Some((placement, verdict.delta));
         }
-        if moves::unbeatable(scorer, &verdict) {
+        if moves::unbeatable(certificate, &verdict) {
             break;
         }
     }

@@ -892,15 +892,31 @@ fn place_unplaced(
 /// | `activity-scheduled`, `periods-per-cycle` | relieved by the placement, and by the **same amount wherever it goes** — one occurrence is one occurrence — so the relief is part of `R` |
 /// | **`teacher-min-gaps`, `group-min-gaps`, `free-block`** | **the premise fails.** A placement inside an existing span *fills a gap*, and one inside a long free run *splits it into two qualifying runs* — in both cases the relief depends on exactly where the occurrence went |
 ///
-/// # Narrowed in Stage 5 rather than removed
+/// # Narrowed in Stage 5, and narrowed **per occurrence** in Stage 6
 ///
 /// The three in the last row are M14 Stage 5's, they are optional, and all three ship **off** —
 /// so a project that has not configured them keeps Stage 4's cost exactly. When one of them
-/// *is* in force the certificate does not hold and the walk runs to its bound;
-/// [`IncrementalScorer::relief_is_candidate_independent`] is the one predicate that decides,
-/// and [`ConstraintType::relief_depends_on_placement`](evara_core::scheduling::ConstraintType::relief_depends_on_placement)
-/// carries the exact counterexamples. Keeping an invalid optimisation to preserve a benchmark
-/// figure was not an option: the exit would silently commit a *worse* candidate.
+/// *is* in force the premise fails, and keeping the exit to preserve a benchmark figure was not
+/// an option: it would silently commit a *worse* candidate.
+///
+/// Stage 5 declined the exit for the whole run whenever such a rule was in force. That is sound
+/// and **weaker than it needs to be**, because a rule can only be *relieved* where it is already
+/// charging: on `medium` it cost 369 432 candidate evaluations against 15 710, a factor of
+/// twenty-three, for a rule that charges nothing over most of the school. Stage 6 therefore asks
+/// the narrower question —
+/// [`IncrementalScorer::relief_is_candidate_independent_for`], which is `true` when every
+/// relieved rule in force charges nothing in any cell **this occurrence** could reach — and that
+/// method carries the proof.
+/// [`ConstraintType::relief_depends_on_placement`](evara_core::scheduling::ConstraintType::relief_depends_on_placement)
+/// carries the counterexamples that make the narrowing necessary in the first place.
+///
+/// # `available` is computed once per walk, not once per candidate
+///
+/// The per-occurrence question costs one `evaluate_cell` per reachable cell, which is affordable
+/// once per occurrence and **not** once per candidate — asking it inside the loop would cost more
+/// than the walk it saves. It is therefore the caller's, hoisted out of the loop and passed in,
+/// and it is sound to hoist because a probe leaves the arrangement as it found it: nothing inside
+/// one walk can change the answer.
 ///
 /// `cost(c)` is read as *"the move introduced a violation"*: `blocking` for the hard ones, which
 /// for an unplaced occurrence is exactly what it introduces because it had none, and `warnings`
@@ -908,16 +924,22 @@ fn place_unplaced(
 /// empty is `cost(c) = 0`.
 ///
 /// This is asserted rather than trusted — `an_unbeatable_candidate_really_is_unbeatable` walks
-/// every candidate of every unplaced occurrence over the catalogue with every rule turned on and
-/// checks that no candidate beats one this returns `true` for. **It is applied only to an
-/// unplaced occurrence**: for a relocation, `blocking` means *carries* rather than *introduces*
-/// and a move away from a clash can exceed `R`, so the argument does not hold and the early exit
-/// is not taken.
-pub(crate) fn unbeatable(scorer: &IncrementalScorer<'_>, verdict: &PlacementVerdict) -> bool {
-    scorer.relief_is_candidate_independent()
-        && verdict.allowed
-        && verdict.blocking.is_empty()
-        && verdict.warnings.is_empty()
+/// every candidate of every unplaced occurrence over the catalogue and checks that no candidate
+/// beats one this returns `true` for, over **both** the configuration-wide certificate and the
+/// per-occurrence one. **It is applied only to an unplaced occurrence**: for a relocation,
+/// `blocking` means *carries* rather than *introduces* and a move away from a clash can exceed
+/// `R`, so the argument does not hold and the early exit is not taken.
+pub(crate) fn unbeatable(available: bool, verdict: &PlacementVerdict) -> bool {
+    available && verdict.allowed && verdict.blocking.is_empty() && verdict.warnings.is_empty()
+}
+
+/// Whether the certificate is available for `activity` in the arrangement as it stands.
+///
+/// The one place the solver asks, so the construction and the `PlaceUnplaced` move cannot end up
+/// asking different questions. See [`unbeatable`] for the argument and
+/// [`IncrementalScorer::relief_is_candidate_independent_for`] for the proof.
+pub(crate) fn certificate_available(scorer: &IncrementalScorer<'_>, activity: ActivityIx) -> bool {
+    scorer.relief_is_candidate_independent_for(activity)
 }
 
 /// Walks up to `tries` candidates for one occurrence and returns the best legal placement.
@@ -947,6 +969,9 @@ fn best_of_walk(
         choices.len(),
     );
 
+    // Hoisted out of the loop; see `unbeatable`'s header for why it is both necessary and sound
+    // to ask once. A probe restores the arrangement, so nothing in this walk can change it.
+    let certificate = certificate_available(scorer, activity);
     let mut best: Option<(Placement, Score)> = None;
     let mut tested = 0_usize;
     while tested < tries {
@@ -975,7 +1000,7 @@ fn best_of_walk(
         if best.is_none_or(|(_, held)| verdict.delta > held) {
             best = Some((placement, verdict.delta));
         }
-        if unbeatable(scorer, &verdict) {
+        if unbeatable(certificate, &verdict) {
             break;
         }
     }

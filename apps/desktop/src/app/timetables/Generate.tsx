@@ -58,7 +58,7 @@ import {
 } from "../../ipc/timetables";
 import { Banner, Loading } from "../ui/Shell";
 import { DayStrip, ScopePicker, WHOLE_CYCLE_LIMIT, useScopeLoad } from "./ScopeView";
-import { UnscheduledPanel, UnverifiedPanel, UsabilityLine } from "./Disclosure";
+import { BreakdownPanel, UnscheduledPanel, UnverifiedPanel, UsabilityLine } from "./Disclosure";
 import { TimetableGrid } from "./TimetableGrid";
 
 /** How far the screen has got. Mirrors the backend's session phase, plus "not started". */
@@ -510,6 +510,9 @@ export function Generate(props: {
             )}
           </section>
 
+          {/* Before the disclosures: a generation's score is the first thing a timetabler
+              judges it by, and three integers do not say which remedy applies. */}
+          <BreakdownPanel breakdown={result.outcome.breakdown} of="this timetable" />
           <UnverifiedPanel counts={result.outcome.unverified} />
           <UnscheduledPanel unscheduled={result.outcome.unscheduled} />
 

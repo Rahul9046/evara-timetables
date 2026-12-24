@@ -567,15 +567,15 @@ fn the_hard_gate_agrees_with_placement_verdict_on_a_feasible_arrangement() {
 /// Every candidate of one unplaced occurrence: the best delta available, and the deltas the
 /// certificate claimed were unbeatable.
 ///
-/// `narrowed` chooses which predicate is applied — the production one, which consults the rule
-/// set, or Stage 4's un-narrowed one, which does not. The second is what the negative control
-/// needs: it has to *demonstrate* that the old predicate is wrong over the new rules rather
-/// than assert that somebody narrowed it.
+/// [`Predicate`] chooses which certificate is applied. Three of them, because three have existed
+/// and each has to be checkable against the other two: the negative controls have to
+/// *demonstrate* that a weaker one is wrong over the new rules rather than assert that somebody
+/// narrowed it.
 fn candidate_walk(
     problem: &Problem,
     scorer: &mut IncrementalScorer<'_>,
     activity: ActivityIx,
-    narrowed: bool,
+    predicate: Predicate,
 ) -> (Option<Score>, Vec<Score>) {
     use evara_core::scheduling::runs_on;
 
@@ -588,6 +588,9 @@ fn candidate_walk(
     let Some(schedule) = section.bell_schedule.schedule() else {
         return (None, Vec::new());
     };
+
+    // Asked once, exactly as production asks it once per walk.
+    let certificate = moves::certificate_available(scorer, activity);
 
     let mut best: Option<Score> = None;
     let mut claimed: Vec<Score> = Vec::new();
@@ -610,12 +613,18 @@ fn candidate_walk(
                 if best.is_none_or(|held| verdict.delta > held) {
                     best = Some(verdict.delta);
                 }
-                // Stage 4's predicate verbatim, without the rule-set consultation.
-                let introduced_nothing = verdict.blocking.is_empty() && verdict.warnings.is_empty();
-                let accepted = if narrowed {
-                    moves::unbeatable(scorer, &verdict)
-                } else {
-                    introduced_nothing
+                let accepted = match predicate {
+                    // Stage 4's, verbatim and without any consultation of the rule set.
+                    Predicate::UnNarrowed => {
+                        verdict.blocking.is_empty() && verdict.warnings.is_empty()
+                    }
+                    // Stage 5's: declined for the whole run when a relieved rule is in force.
+                    Predicate::PerConfiguration => {
+                        moves::unbeatable(scorer.relief_is_candidate_independent(), &verdict)
+                    }
+                    // Stage 6's, which is production: declined for exactly the occurrences whose
+                    // relief really does depend on where they go.
+                    Predicate::PerOccurrence => moves::unbeatable(certificate, &verdict),
                 };
                 if accepted {
                     claimed.push(verdict.delta);
@@ -624,6 +633,22 @@ fn candidate_walk(
         }
     }
     (best, claimed)
+}
+
+/// Which early-exit certificate a walk applies.
+///
+/// Three, because three have existed and the tests have to compare them: a narrowing is only
+/// demonstrably necessary if the thing it replaced can still be run and shown to be wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Predicate {
+    /// M14 Stage 4's: *introduced nothing*, with no consultation of the rule set at all.
+    UnNarrowed,
+    /// M14 Stage 5's: the above, declined whenever any rule in force can be relieved by a
+    /// placement — for every occurrence, for the whole run.
+    PerConfiguration,
+    /// M14 Stage 6's, which is what production applies: declined for exactly the occurrences
+    /// whose reachable cells a relieved rule is already charging.
+    PerOccurrence,
 }
 
 /// Every rule **except** the three whose relief depends on where an occurrence is placed.
@@ -644,11 +669,20 @@ fn an_unbeatable_candidate_really_is_unbeatable() {
     // `construct::place_one`'s early exit rests on, so a defect here would make the
     // construction silently stop short of the best candidate.
     //
-    // **Over the nineteen rules the certificate is valid for**, which since Stage 5 is the only
-    // set it can be asserted over: with `teacher-min-gaps`, `group-min-gaps` or `free-block` in
-    // force the predicate declines by design, so a walk with all twenty-two on claims nothing
-    // and would prove nothing. The companion test below is what says it really does decline,
-    // and the negative control after that is what says declining was *necessary*.
+    // **Over four rule sets, and the last three are the ones Stage 6 added.**
+    //
+    // The nineteen the certificate was always valid over, where Stage 5's configuration-wide
+    // predicate and Stage 6's per-occurrence one agree by construction; and then **the nine
+    // defaults plus one relieved rule**, three times, where Stage 5's declines everything and
+    // Stage 6's does not. Those three are where the new proof lives: an exhaustive candidate
+    // comparison over every occurrence of every fixture, checking that nothing the
+    // per-occurrence certificate accepted is beaten by another candidate.
+    //
+    // **One relieved rule at a time, and not all twenty-two**, for the negative control's own
+    // reason: with twenty-two aggressive rows in force almost every candidate introduces
+    // *something*, so `warnings` is non-empty, every predicate accepts nothing, and a walk over
+    // that set demonstrates neither soundness nor any gain. One rule on top of the defaults is
+    // also the configuration a school that switched a comfort rule on actually has.
     //
     // For every **unplaced** occurrence of every fixture: walk every candidate, record the best
     // delta, and check that no candidate the certificate accepted is beaten by any other.
@@ -658,29 +692,44 @@ fn an_unbeatable_candidate_really_is_unbeatable() {
     // withdrawn, which is the state every placement after the first is actually made in and the
     // only one in which a day already has a shape to relieve.
     let mut seen_unbeatable = 0_usize;
+    let mut seen_with_a_relieved_rule = 0_usize;
     for (name, problem) in problems() {
-        let rules = rules_the_certificate_holds_over(&problem);
+        let nineteen = rules_the_certificate_holds_over(&problem);
         assert!(
-            IncrementalScorer::empty(&problem, &rules).relief_is_candidate_independent(),
+            IncrementalScorer::empty(&problem, &nineteen).relief_is_candidate_independent(),
             "{name}: this rule set is the one the certificate holds over"
         );
 
-        for (shape, start) in arrangements_to_walk(&problem, &rules) {
-            for activity in problem.activity_indices() {
-                let Some(mut scorer) = IncrementalScorer::of(&problem, &start, &rules) else {
-                    continue;
-                };
-                scorer.withdraw(activity);
-                let (best, claimed) = candidate_walk(&problem, &mut scorer, activity, true);
-                let Some(best) = best else { continue };
-                for delta in claimed {
-                    seen_unbeatable += 1;
-                    assert_eq!(
-                        delta, best,
-                        "{name} ({shape}): a candidate `unbeatable` accepted scored {delta:?}, \
-                         below the best available {best:?} — the early exit would have stopped \
-                         the walk short"
-                    );
+        let mut sets: Vec<(String, Vec<CompiledConstraint>)> =
+            vec![(String::from("19 rules"), nineteen)];
+        for (key, params) in relieved_rows() {
+            sets.push((format!("defaults + {key}"), defaults_plus(key, params)));
+        }
+
+        for (set, rules) in &sets {
+            let relieved =
+                !IncrementalScorer::empty(&problem, rules).relief_is_candidate_independent();
+            for (shape, start) in arrangements_to_walk(&problem, rules) {
+                for activity in problem.activity_indices() {
+                    let Some(mut scorer) = IncrementalScorer::of(&problem, &start, rules) else {
+                        continue;
+                    };
+                    scorer.withdraw(activity);
+                    let (best, claimed) =
+                        candidate_walk(&problem, &mut scorer, activity, Predicate::PerOccurrence);
+                    let Some(best) = best else { continue };
+                    for delta in claimed {
+                        seen_unbeatable += 1;
+                        if relieved {
+                            seen_with_a_relieved_rule += 1;
+                        }
+                        assert_eq!(
+                            delta, best,
+                            "{name} ({set}, {shape}): a candidate `unbeatable` accepted scored \
+                             {delta:?}, below the best available {best:?} — the early exit would \
+                             have stopped the walk short"
+                        );
+                    }
                 }
             }
         }
@@ -688,6 +737,18 @@ fn an_unbeatable_candidate_really_is_unbeatable() {
     assert!(
         seen_unbeatable > 0,
         "no candidate was ever judged unbeatable, so this property passed vacuously"
+    );
+    // The clause that makes Stage 6's narrowing non-vacuous. Stage 5's predicate accepts nothing
+    // at all once a relieved rule is in force, so if the per-occurrence one also accepted nothing
+    // there it would be the same predicate wearing a more expensive hat.
+    assert!(
+        seen_with_a_relieved_rule > 0,
+        "the per-occurrence certificate accepted nothing with a relieved rule in force, so it is \
+         no better than the configuration-wide one it replaced"
+    );
+    println!(
+        "candidates judged unbeatable: {seen_unbeatable}, of which \
+         {seen_with_a_relieved_rule} with a relieved rule in force"
     );
 }
 
@@ -707,11 +768,12 @@ fn arrangements_to_walk(
 }
 
 #[test]
-fn the_certificate_declines_when_a_rule_can_be_relieved_by_where_a_lesson_goes() {
-    // The other half, and it is what makes the narrowing visible rather than implied: with the
-    // three Stage 5 rules in force the predicate must accept **nothing**, whatever a verdict
-    // looks like. A future change that reinstated the unconditional predicate would pass the
-    // property above — which asserts over a rule set that excludes those three — and fail here.
+fn the_configuration_wide_certificate_declines_whenever_a_relieved_rule_is_in_force() {
+    // M14 Stage 5's property, kept: with any of the three relieved rules in force, the
+    // configuration-wide predicate accepts **nothing**, whatever a verdict looks like. It is
+    // still the fallback inside the per-occurrence one — `relief_is_candidate_independent_for`
+    // returns early on it — so a future change that reinstated the unconditional predicate would
+    // fail here as well as in the negative control below.
     for (name, problem) in problems() {
         let rules = all_rules(&problem);
         let mut scorer = IncrementalScorer::empty(&problem, &rules);
@@ -721,14 +783,87 @@ fn the_certificate_declines_when_a_rule_can_be_relieved_by_where_a_lesson_goes()
         );
 
         for activity in problem.activity_indices() {
-            let (_, claimed) = candidate_walk(&problem, &mut scorer, activity, true);
+            let (_, claimed) =
+                candidate_walk(&problem, &mut scorer, activity, Predicate::PerConfiguration);
             assert!(
                 claimed.is_empty(),
-                "{name}: the certificate accepted a candidate while a rule whose relief depends \
-                 on placement was in force"
+                "{name}: the configuration-wide certificate accepted a candidate while a rule \
+                 whose relief depends on placement was in force"
             );
         }
     }
+}
+
+#[test]
+fn the_per_occurrence_certificate_declines_exactly_where_relief_is_reachable() {
+    // **Stage 6's narrowing, from both sides.** The per-occurrence certificate is only an
+    // improvement over the configuration-wide one if it **sometimes accepts**, and it is only
+    // sound if it **sometimes declines**. Both are asserted over the catalogue with one relieved
+    // rule configured at a time, which is the configuration a school that switched a comfort rule
+    // on actually has and the one Stage 5's predicate refuses outright.
+    //
+    // An implementation that always returned `false` would be Stage 5's and would fail the first
+    // clause; one that always returned `true` would reintroduce exactly the defect Stage 5 fixed
+    // and would fail the second — and, more importantly, would fail
+    // `an_unbeatable_candidate_really_is_unbeatable`, which is where soundness is actually
+    // proved. This test is about the narrowing being a narrowing.
+    //
+    // **An empty arrangement is not necessarily charge-free**, which is worth recording because
+    // the first draft of this test assumed it was: `free-block` at `count: 2` charges every
+    // entity on an empty day, since a whole free day is **one** maximal run and never two.
+    let mut declined = 0_usize;
+    let mut available = 0_usize;
+    for (key, params) in relieved_rows() {
+        for (name, problem) in problems() {
+            let rules = defaults_plus(key, params);
+            assert!(
+                !IncrementalScorer::empty(&problem, &rules).relief_is_candidate_independent(),
+                "{key} on {name}: this set must hold a relieved rule or the test is vacuous"
+            );
+            let start = constructed(&problem, &rules, 42);
+            for activity in problem.activity_indices() {
+                let Some(mut scorer) = IncrementalScorer::of(&problem, &start, &rules) else {
+                    continue;
+                };
+                scorer.withdraw(activity);
+                if scorer.relief_is_candidate_independent_for(activity) {
+                    available += 1;
+                } else {
+                    declined += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        available > 0,
+        "the per-occurrence certificate was available for no occurrence of any fixture with a \
+         relieved rule in force, so it is exactly the configuration-wide predicate and buys \
+         nothing"
+    );
+    assert!(
+        declined > 0,
+        "the per-occurrence certificate was never declined on any constructed arrangement of any \
+         fixture, so it is not narrowing anything"
+    );
+    println!(
+        "certificate available for {available} (occurrence, rule) pairs, declined for {declined}"
+    );
+}
+
+/// The three rules whose relief depends on where an occurrence is placed, with figures a real
+/// arrangement breaches.
+///
+/// One list, read by the negative control and by the test above, so the two cannot end up
+/// demonstrating a defect over one configuration and the fix over another.
+const fn relieved_rows() -> [(&'static str, &'static str); 3] {
+    [
+        ("teacher-min-gaps", "{}"),
+        ("group-min-gaps", "{}"),
+        (
+            "free-block",
+            r#"{"periods": 3, "count": 2, "scope": "DAY"}"#,
+        ),
+    ]
 }
 
 #[test]
@@ -756,14 +891,7 @@ fn negative_control_the_un_narrowed_certificate_really_was_wrong() {
     // itself and is why the property above walks both.
     let mut counterexamples = 0_usize;
     let mut found_for: Vec<&str> = Vec::new();
-    for (key, params) in [
-        ("teacher-min-gaps", "{}"),
-        ("group-min-gaps", "{}"),
-        (
-            "free-block",
-            r#"{"periods": 3, "count": 2, "scope": "DAY"}"#,
-        ),
-    ] {
+    for (key, params) in relieved_rows() {
         let mut found_here = 0_usize;
         for (name, problem) in problems() {
             let rules = defaults_plus(key, params);
@@ -773,7 +901,8 @@ fn negative_control_the_un_narrowed_certificate_really_was_wrong() {
                     continue;
                 };
                 scorer.withdraw(activity);
-                let (best, claimed) = candidate_walk(&problem, &mut scorer, activity, false);
+                let (best, claimed) =
+                    candidate_walk(&problem, &mut scorer, activity, Predicate::UnNarrowed);
                 let Some(best) = best else { continue };
                 for delta in claimed {
                     if delta != best {

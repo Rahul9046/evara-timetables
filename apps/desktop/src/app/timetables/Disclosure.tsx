@@ -33,8 +33,10 @@
  * exists. `CLAUDE.md` §3, and the backend decides it, never this component.
  */
 import type {
+  FamilyScore,
   FindingCounts,
   FindingView,
+  ScoreBreakdownView,
   ScoringView,
   SharedEntity,
   UnscheduledView,
@@ -343,5 +345,152 @@ export function UnscheduledPanel(props: { unscheduled: readonly UnscheduledView[
         </>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * Which families a score came from, and the four states that are not the same.
+ *
+ * ## Nothing here decides which family a rule is in
+ *
+ * The grouping is `ConstraintType::family`'s, projected by `evara_report::ScoreBreakdown` and
+ * carried across as data. This component reads `key`, `label`, three penalties and a count —
+ * `ADR 0069` established that the configuration surface reads the registry and never a
+ * TypeScript copy, and the findings surface is the same surface asking a different question.
+ *
+ * ## Four states, rendered four ways
+ *
+ * | State | How it arrives | What is said |
+ * | --- | --- | --- |
+ * | the score is unavailable | `breakdown` is `null` | there is nothing to break down |
+ * | no findings | `families` is empty, `source` is `EXPLAINED` | of the rules this version implements, none is broken |
+ * | a family is not switched on | absent from both `families` and `familiesInForce` | it contributed nothing because it did not run |
+ * | not reconstructable | `source` is `STORED` | these are the rows the scoring recorded |
+ *
+ * Collapsing *"found nothing"* into *"was never asked"* is the failure this table exists to
+ * avoid, and `familiesInForce` is the only field that distinguishes them.
+ *
+ * ## Not a percentage, not a rating, not one number
+ *
+ * A penalty has no denominator — nothing in Evara knows what a *good* score is for a school —
+ * so there is no share-of-total column. And the three severities are compared
+ * lexicographically with hard dominating, so they are never summed: three columns, always.
+ */
+export function BreakdownPanel(props: {
+  breakdown: ScoreBreakdownView | null;
+  /** What the score is a breakdown *of*, for the heading. */
+  of?: string;
+}) {
+  const { breakdown, of = "this timetable" } = props;
+
+  if (breakdown === null) {
+    return (
+      <section className="ttPanel" aria-labelledby="ttBreakdown">
+        <h3 id="ttBreakdown">Where the score comes from</h3>
+        <p className="ttDiscloseNone">
+          {/* Deliberately not "the score is zero". A score nobody could compute and a score of
+              nought are different facts about a timetable. */}
+          This timetable has no score to break down, so there is nothing to attribute.
+        </p>
+      </section>
+    );
+  }
+
+  const stored = breakdown.source === "STORED";
+  const quiet = breakdown.familiesInForce.filter(
+    (key) => !breakdown.families.some((family) => family.key === key),
+  );
+
+  return (
+    <section className="ttPanel" aria-labelledby="ttBreakdown">
+      <h3 id="ttBreakdown">Where the score comes from</h3>
+
+      {breakdown.reconciles ? null : (
+        <p className="ttVerdict--hard">
+          {/* Not a state — a defect. The components were built from a different set of findings
+              from the one the score was computed over, and saying nothing would show a table
+              that does not add up. */}
+          <span aria-hidden="true">⚠</span> These parts do not add up to the score they
+          describe. This is a defect in Evara, not in your data; please report it.
+        </p>
+      )}
+
+      {breakdown.families.length === 0 && breakdown.unknown.findingCount === 0 ? (
+        <p className="ttDiscloseNone">
+          Of the rules this version implements, none is broken by {of}. That is not a claim
+          that the timetable is good or complete.
+        </p>
+      ) : (
+        <div className="ttScroll">
+          <table className="ttScoreTable">
+            <caption className="srOnly">
+              Each group of rules, the penalties it contributed at each severity, and how many
+              findings it holds. The three severities are never added together.
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Group</th>
+                <th scope="col">Hard</th>
+                <th scope="col">Medium</th>
+                <th scope="col">Soft</th>
+                <th scope="col">Findings</th>
+              </tr>
+            </thead>
+            <tbody>
+              {breakdown.families.map((family) => (
+                <FamilyRow key={family.key} family={family} />
+              ))}
+              {breakdown.unknown.findingCount > 0 ? (
+                <FamilyRow key="unknown" family={breakdown.unknown} unknown />
+              ) : null}
+            </tbody>
+            <tfoot>
+              <tr>
+                <th scope="row">Total</th>
+                <td className="ttNum">{breakdown.total.hard}</td>
+                <td className="ttNum">{breakdown.total.medium}</td>
+                <td className="ttNum">{breakdown.total.soft}</td>
+                <td />
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+
+      {quiet.length > 0 ? (
+        <p className="ttBreakdownQuiet">
+          {quiet.length} group{quiet.length === 1 ? " has" : "s have"} rules in force that found
+          nothing: {quiet.join(", ")}.
+        </p>
+      ) : null}
+
+      {stored ? (
+        <p className="ttBreakdownSource">
+          {/* `familiesInForce` is empty with no meaning here, so the screen must not read it as
+              "no rule is running". */}
+          These are the findings the scoring recorded. Evara could not rebuild this timetable's
+          problem, so it cannot say which rules are in force now.
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/** One group's row. */
+function FamilyRow(props: { family: FamilyScore; unknown?: boolean }) {
+  const { family, unknown = false } = props;
+  return (
+    <tr>
+      <th scope="row">
+        {family.label}
+        {unknown ? null : (
+          <span className="ttBreakdownRules"> — {family.typeKeys.join(", ")}</span>
+        )}
+      </th>
+      <td className="ttNum">{family.hard === 0 ? "—" : family.hard}</td>
+      <td className="ttNum">{family.medium === 0 ? "—" : family.medium}</td>
+      <td className="ttNum">{family.soft === 0 ? "—" : family.soft}</td>
+      <td className="ttNum">{family.findingCount}</td>
+    </tr>
   );
 }

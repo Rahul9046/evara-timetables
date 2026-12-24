@@ -138,11 +138,26 @@ mod differential;
 /// What a candidate panel costs at the realistic upper end — R5's editing half.
 #[cfg(test)]
 mod editing_budget;
+/// What a probe spends its time on, measured before anything was optimised. M14 Stage 6.
+///
+/// `#[ignore]`d measurements, run deliberately in release exactly as the solver's budget modules
+/// are. See the module header for what it answers and why no sampling profiler was needed.
+#[cfg(test)]
+mod probe_budget;
 #[cfg(test)]
 mod tests;
 /// R13: that an accepted score is exact and an unrepresentable one is refused.
 #[cfg(test)]
 mod tests_arithmetic;
+/// The inventory of production scoring entry points, enforced. M14 Stage 6 §15.
+///
+/// A new production path that scores without reaching `check_arithmetic` is a test failure here,
+/// which is what a list in prose could not be.
+#[cfg(test)]
+mod tests_entry_points;
+/// The figures ADR 0076 quotes about the registry's schemas, asserted. M14 Stage 6 §18.
+#[cfg(test)]
+mod tests_schema_facts;
 /// What M14 Stage 2 three rules find, and what they do not.
 #[cfg(test)]
 mod tests_stage2;

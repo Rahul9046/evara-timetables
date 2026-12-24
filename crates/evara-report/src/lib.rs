@@ -52,11 +52,13 @@
 //! a destination, claiming it and renaming onto it belongs to the command layer and the CLI,
 //! which is where `DestinationClaim` already is.
 
+pub mod breakdown;
 pub mod findings;
 pub mod output;
 pub mod projection;
 pub mod repair;
 
+pub use breakdown::{BreakdownTotal, FamilyScore, ScoreBreakdown};
 pub use findings::{
     FindingCounts, FindingEntity, FindingSource, FindingView, StoredFinding, explain_all,
 };

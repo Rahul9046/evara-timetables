@@ -41,11 +41,12 @@
 use std::collections::BTreeMap;
 
 use evara_constraints::{Registry, evaluate};
-use evara_core::scheduling::{Problem, SolveOutcome, UnverifiedCounts};
+use evara_core::scheduling::{CompiledConstraint, Problem, Score, SolveOutcome, UnverifiedCounts};
 use evara_db::scheduling::SchedulingSelection;
 use evara_db::{
     DbError, Scoring, StoredViolation, Timetable, TimetableEvaluation, UnscheduledRecord,
 };
+use evara_report::breakdown::{BreakdownTotal, FamilyScore, ScoreBreakdown};
 use evara_report::findings::{FindingCounts, FindingEntity, FindingView, StoredFinding};
 use evara_report::projection::{
     LessonFlags, ProjectionInput, ScopeGrid, ScopeKind, TimetableProjection,
@@ -131,6 +132,99 @@ impl ScoringView {
             soft: score.soft,
             placed: usize::try_from(evaluation.placed_count).unwrap_or(0),
             required: usize::try_from(evaluation.required_count).unwrap_or(0),
+        }
+    }
+}
+
+/// A score attributed to the families that produced it, with the state it was derived in.
+///
+/// # Why this wraps `ScoreBreakdown` rather than being it
+///
+/// [`evara_report::ScoreBreakdown`] answers *"which families produced this score"*. A screen also
+/// has to answer *"and how much does this breakdown know?"*, and §13 of the M14 Stage 6 brief
+/// names four states that are not the same and must not be rendered the same:
+///
+/// | State | How it is reached | What the screen says |
+/// | --- | --- | --- |
+/// | **no findings** | `families` is empty and [`ScoreBreakdownView::source`] is `EXPLAINED` | of the rules this version implements, none is broken |
+/// | **a rule is not switched on** | its family is absent from [`ScoreBreakdownView::families_in_force`] | it contributed nothing because it did not run |
+/// | **the score is unavailable** | the whole field is `null` | the problem could not be compiled, so there is nothing to break down |
+/// | **not persisted** | `source` is `STORED` | these are the rows the scoring recorded, and `families_in_force` is unknown |
+///
+/// The second is the one a breakdown cannot answer on its own: a family with no finding either
+/// found nothing or was never asked, and only the compiled rule set distinguishes them. So the
+/// families that have a rule in force are carried beside the ones that charged, and the screen
+/// reads both rather than inferring either.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ScoreBreakdownView {
+    /// `EXPLAINED` when a problem was compiled and the rules were re-run, `STORED` when the
+    /// breakdown is built from `violation` rows alone.
+    ///
+    /// The difference is not cosmetic: a stored breakdown describes what the scoring found **at
+    /// the time it was taken**, and the configuration may have moved since.
+    pub source: String,
+    /// Every family that charged something, in screen order.
+    pub families: Vec<FamilyScore>,
+    /// Findings whose rule this build cannot evaluate, attributed to no family.
+    pub unknown: FamilyScore,
+    /// What the components sum to, component by component.
+    pub total: BreakdownTotal,
+    /// Whether they sum to the score this is a breakdown of.
+    ///
+    /// `false` is a defect rather than a state — it means the finding list the breakdown was
+    /// built from is not the one the score was computed from — and the screen says so rather
+    /// than quietly showing components that do not add up.
+    pub reconciles: bool,
+    /// The families with at least one rule in force, whether or not it found anything.
+    ///
+    /// **Empty with no meaning when `source` is `STORED`**, because a stored breakdown has no
+    /// compiled rule set to read. A screen must not read an empty list there as *"no rule is
+    /// running"*.
+    pub families_in_force: Vec<String>,
+}
+
+impl ScoreBreakdownView {
+    /// A breakdown over findings explained from a compiled problem.
+    ///
+    /// `rules` is the compiled set the score was produced by, which is what makes
+    /// [`ScoreBreakdownView::families_in_force`] answerable.
+    #[must_use]
+    pub fn explained(findings: &[FindingView], rules: &[CompiledConstraint], score: Score) -> Self {
+        let breakdown = ScoreBreakdown::of(findings);
+        let mut families_in_force: Vec<String> = rules
+            .iter()
+            .map(|constraint| constraint.constraint_type.family())
+            .map(|family| family.key().to_owned())
+            .collect();
+        families_in_force.sort_unstable();
+        families_in_force.dedup();
+        Self {
+            source: String::from("EXPLAINED"),
+            reconciles: breakdown.reconciles_with(score),
+            families: breakdown.families,
+            unknown: breakdown.unknown,
+            total: breakdown.total,
+            families_in_force,
+        }
+    }
+
+    /// A breakdown over stored `violation` rows, with no problem compiled.
+    ///
+    /// `score` is the stored scoring's own three figures, so the reconciliation still means
+    /// something: every violation of a scoring is stored, uncapped, so the rows **do** sum to the
+    /// row they belong to and a mismatch is a real inconsistency rather than an expected gap.
+    #[must_use]
+    pub fn stored(findings: &[FindingView], score: Score) -> Self {
+        let breakdown = ScoreBreakdown::of(findings);
+        Self {
+            source: String::from("STORED"),
+            reconciles: breakdown.reconciles_with(score),
+            families: breakdown.families,
+            unknown: breakdown.unknown,
+            total: breakdown.total,
+            families_in_force: Vec::new(),
         }
     }
 }
@@ -223,6 +317,12 @@ pub struct OutcomeView {
     /// `movesCommitted: 0`. A screen must say *"not recorded"* for the first and *"none"* for
     /// the second, and this is the field that tells them apart.
     pub optimisation: Option<OptimisationView>,
+    /// The score attributed to the families that produced it.
+    ///
+    /// `null` for an outcome whose caller had no rule set to attribute against —
+    /// [`OutcomeView::of`] produces one and [`OutcomeView::with_breakdown`] is what fills it in,
+    /// because the generation session holds the compiled rules and a reconstructed one does not.
+    pub breakdown: Option<ScoreBreakdownView>,
 }
 
 /// What the optimisation phase did, for a screen to report.
@@ -289,6 +389,36 @@ impl OutcomeView {
                 moves_committed: outcome.statistics.moves_committed,
                 best_improvements: outcome.statistics.best_improvements,
             }),
+            breakdown: None,
+        }
+    }
+
+    /// The same, with the score attributed to the families that produced it.
+    ///
+    /// # Why this is a second step rather than part of [`OutcomeView::of`]
+    ///
+    /// A breakdown needs the **violations**, and a `SolveOutcome` carries counts and a score
+    /// rather than a violation list — deliberately, because a solver asks for the score thousands
+    /// of times and for the list once. So the list is produced here, by the reference evaluator
+    /// over the arrangement the engine returned, which is the same call `generate_with` already
+    /// made to verify it. Every caller that has the compiled rules uses this; one that does not
+    /// — a result reconstructed from a stored `solve_run` — gets [`OutcomeView::of`] and a `null`
+    /// breakdown, which the screen renders as *not recorded* rather than as nought.
+    #[must_use]
+    pub fn with_breakdown(
+        outcome: &SolveOutcome,
+        problem: &Problem,
+        rules: &[CompiledConstraint],
+    ) -> Self {
+        let report = evara_constraints::evaluate(problem, &outcome.assignment, rules);
+        let findings = evara_report::explain_all(problem, &report.violations);
+        Self {
+            breakdown: Some(ScoreBreakdownView::explained(
+                &findings,
+                rules,
+                report.score,
+            )),
+            ..Self::of(outcome, problem)
         }
     }
 }
@@ -322,6 +452,12 @@ pub struct TimetableView {
     pub findings: Vec<FindingView>,
     /// How many findings there are at each level.
     pub counts: FindingCounts,
+    /// The same findings attributed to the families that produced them.
+    ///
+    /// `null` when there is no score to break down at all, which is a timetable that has never
+    /// been scored — a different state from one whose score is nought. See
+    /// [`ScoreBreakdownView`] for the four states and which field distinguishes each.
+    pub breakdown: Option<ScoreBreakdownView>,
     /// How the engine ran, where a run is recorded.
     pub run: Option<RunView>,
 }
@@ -430,23 +566,41 @@ pub fn timetable_open(state: State<'_, AppState>, id: Uuid) -> SetupResult<Timet
         Some(selection) => compile(&mut ws, id, &selection),
     };
 
-    let (projection, unreadable, not_in_problem, shared, findings) = match compiled {
-        Ok(view) => (
-            Some(view.projection),
-            None,
-            view.not_in_problem,
-            view.shared,
-            view.findings,
-        ),
-        Err(why) => (
-            None,
-            Some(why),
-            Vec::new(),
-            Vec::new(),
+    let (projection, unreadable, not_in_problem, shared, findings, breakdown) = match compiled {
+        Ok(view) => {
+            // **The breakdown of the score these findings carry**, which is the score the rules
+            // find *now* rather than the one the generation recorded: `compile` re-evaluates for
+            // exactly that reason, and attributing the live findings to a stored total would be
+            // a breakdown of one thing presented as a breakdown of another.
+            //
+            // The total compared against is the **evaluator's own** `report.score`, carried out
+            // of `compile`, and not a sum of these findings' penalties. Summing the findings and
+            // then checking they sum to that would be circular and would make `reconciles` a
+            // constant; comparing against the figure the engine computed independently is what
+            // makes it able to fail.
+            let breakdown = ScoreBreakdownView::explained(&view.findings, &view.rules, view.score);
+            (
+                Some(view.projection),
+                None,
+                view.not_in_problem,
+                view.shared,
+                view.findings,
+                Some(breakdown),
+            )
+        }
+        Err(why) => {
             // The stored tier: every finding, with no sentence and no entity names.
             // TIMETABLE-PERSISTENCE §7 is why these rows exist.
-            stored_violations.iter().map(stored_finding).collect(),
-        ),
+            let findings: Vec<FindingView> = stored_violations.iter().map(stored_finding).collect();
+            // Broken down against the scoring the rows belong to, which `current_violations`
+            // chose — a revalidation where there is one, the generation otherwise. Every
+            // violation of a scoring is stored uncapped, so the rows do sum to it and a mismatch
+            // is a real inconsistency rather than an expected gap. `None` when the timetable has
+            // never been scored, which is a different state from a score of nought.
+            let breakdown = current_scoring(&evaluations)
+                .map(|score| ScoreBreakdownView::stored(&findings, score));
+            (None, Some(why), Vec::new(), Vec::new(), findings, breakdown)
+        }
     };
 
     let labels_for_unscheduled: BTreeMap<Uuid, String> = projection
@@ -482,6 +636,7 @@ pub fn timetable_open(state: State<'_, AppState>, id: Uuid) -> SetupResult<Timet
         stored_entries,
         counts: FindingCounts::of(&findings),
         findings,
+        breakdown,
         run: run.map(|run| RunView {
             engine: run.engine,
             seed: run.seed,
@@ -497,6 +652,18 @@ pub fn timetable_open(state: State<'_, AppState>, id: Uuid) -> SetupResult<Timet
 /// What compiling a problem for one stored timetable produced.
 pub(super) struct Compiled {
     pub(super) projection: TimetableProjection,
+    /// The rules the findings were produced by.
+    ///
+    /// Carried so `ScoreBreakdownView` can say which families have a rule **in force** —
+    /// the one thing a breakdown cannot infer from its own findings, because a family with no
+    /// finding either found nothing or was never asked.
+    pub(super) rules: Vec<CompiledConstraint>,
+    /// The score the reference evaluator computed over this arrangement.
+    ///
+    /// The authoritative figure the breakdown reconciles against. Carried rather than re-derived
+    /// from the findings, because a breakdown checked against a sum of its own inputs cannot
+    /// fail and would make the check decorative.
+    pub(super) score: Score,
     /// The labels the projection was built from.
     ///
     /// Returned rather than read again by a caller that needs them: `lay_out` takes the same
@@ -583,6 +750,8 @@ pub(super) fn compile(
 
     Ok(Compiled {
         projection,
+        rules,
+        score: report.score,
         labels,
         not_in_problem: arrangement.not_in_problem,
         shared: shared_entities(&assembly.problem),
@@ -633,6 +802,20 @@ fn shared_entities(problem: &Problem) -> Vec<SharedEntity> {
         });
     }
     out
+}
+
+/// The score of the scoring the stored violations belong to.
+///
+/// The **same** choice [`current_violations`] makes — a revalidation where there is one, the
+/// generation otherwise — because a breakdown of one scoring's rows presented against another
+/// scoring's total would not reconcile and the mismatch would look like a defect. One rule, read
+/// twice, rather than two rules that agree today.
+fn current_scoring(evaluations: &[TimetableEvaluation]) -> Option<Score> {
+    evaluations
+        .iter()
+        .find(|evaluation| !evaluation.is_generation())
+        .or_else(|| evaluations.first())
+        .map(TimetableEvaluation::score)
 }
 
 /// The violations of the current scoring, preferring a revalidation over the generation one.

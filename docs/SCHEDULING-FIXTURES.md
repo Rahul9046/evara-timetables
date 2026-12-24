@@ -22,6 +22,33 @@ uses are kept apart:
 
 ---
 
+
+> ## The benchmark-scale fixtures are a second list — M14 Stage 6
+>
+> `FixtureKind::benchmarks()` holds five more — `scale-100`, `scale-500`, `scale-1000`,
+> `scale-2000`, `scale-5000` — and `FixtureKind::all()` is **unchanged at thirty-five**. They are
+> deliberately not in the catalogue: the thirty-five are swept by the differential gate, the loader
+> tests and the solver's property tests, and a five-thousand-occurrence school in those sweeps would
+> cost a great deal while proving nothing any of them is about.
+>
+> They are reached **by name** like any other fixture — `from_name` searches both lists — and by
+> `evara bench --scale`. Each carries two campuses on two **unaligned** bell schedules, shared halls,
+> co-teaching, combined classes, double and triple periods, four **pinned** placements, an
+> unbookable room per campus, a closed laboratory, stored workload ceilings and competing
+> `PREFERRED`/`DISCOURAGED` rows; `scale-1000` runs a **six-day rotation** so a benchmark set is not
+> all weeks, and `scale-5000` is deliberately constrained. **None of them claims a timetable
+> exists** — the comfortable four say *"by design and not proven so"* and the constrained one says
+> *"not claimed to be infeasible"*.
+>
+> `SchoolBuilder::pin` is new and is how a fixture states a lock. `Problem::pinned` is normally an
+> **output** of a solve that somebody locked (ADR 0045), so the loader compiles none; a fixture is a
+> stated problem, and the four pins each sit on a different cycle day and a different class, which
+> is what makes a clash between two of them unrepresentable rather than merely unlikely. The
+> builder checks nothing — `every_scale_fixture_carries_the_features_it_is_built_for` and the
+> benchmark baselines are what hold it to legality.
+>
+> [BENCHMARKS.md](BENCHMARKS.md) §3 carries the dimensions and the measured figures.
+
 ## 1. Where the vocabulary lives, and why
 
 **Implemented.** `crates/evara-core/src/scheduling/`, one module per concern:

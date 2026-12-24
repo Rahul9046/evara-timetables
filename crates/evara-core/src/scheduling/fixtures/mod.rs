@@ -64,6 +64,7 @@
 pub mod builder;
 pub mod catalogue;
 pub mod ids;
+pub mod scale;
 
 use serde::Serialize;
 use uuid::Uuid;
@@ -76,6 +77,7 @@ use super::population::{ExpectedAttendance, Overlap};
 use super::problem::Problem;
 
 pub use catalogue::{FixtureKind, all_fixtures, fixture, fixture_names};
+pub use scale::Scale;
 
 /// One synthetic school — or two, where the case is about sharing between them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
