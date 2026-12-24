@@ -696,6 +696,10 @@ mod tests_lessons;
 #[cfg(test)]
 mod tests_import;
 
+/// M15: lines, lesson relationships, permitted rooms, resource demand and attendance.
+#[cfg(test)]
+mod tests_relationships;
+
 /// M5: a configured rule, and the refusals that keep a stored row compilable.
 #[cfg(test)]
 mod tests_constraints;

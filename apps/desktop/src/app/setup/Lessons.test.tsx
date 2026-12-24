@@ -147,6 +147,11 @@ vi.mock("../../ipc/setup", () => ({
   listAcademicYears: (schoolId: string) => listAcademicYears(schoolId),
   listTerms: (yearId: string) => listTerms(yearId),
   listCampuses: (schoolId: string) => listCampuses(schoolId),
+  // M15's two panels on a section's detail read the school's rooms and resources. Both are
+  // stubbed as empty here rather than exercised: this file is about the Lessons group, and
+  // what the panels do with what they read is `SectionFacilities`' own concern.
+  listRooms: () => Promise.resolve([]),
+  listResources: () => Promise.resolve([]),
   listCourses: (schoolId: string) => listCourses(schoolId),
   createCourse: (schoolId: string, input: unknown) => createCourse(schoolId, input),
   updateCourse: (schoolId: string, id: string, rev: number, input: unknown) =>
@@ -231,6 +236,18 @@ vi.mock("../../ipc/setup", () => ({
       : null,
 }));
 
+// M15's structures hang off the section detail, and this file does not exercise them. The
+// whole module is stubbed so the panels render their empty states without reaching IPC.
+vi.mock("../../ipc/relationships", () => ({
+  listPermittedRooms: () => Promise.resolve([]),
+  addPermittedRoom: () => Promise.resolve({}),
+  removePermittedRoom: () => Promise.resolve(),
+  clearPermittedRooms: () => Promise.resolve(),
+  listSectionResources: () => Promise.resolve([]),
+  requireResource: () => Promise.resolve({}),
+  removeRequiredResource: () => Promise.resolve(),
+}));
+
 const { Lessons } = await import("./Lessons");
 
 /** Not 1: an assertion that a write carried the row's revision must be able to fail. */
@@ -289,7 +306,15 @@ function sectionView(
   over: Partial<ClassSectionView> = {},
 ): ClassSectionView {
   return {
-    section: { id, courseId, name, code: null, campusId: null, ...STAMP },
+    section: {
+      id,
+      courseId,
+      name,
+      code: null,
+      campusId: null,
+      expectedAttendance: null,
+      ...STAMP,
+    },
     campusName: null,
     teachers: 0,
     groups: 0,

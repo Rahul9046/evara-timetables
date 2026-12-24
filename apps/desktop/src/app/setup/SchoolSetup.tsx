@@ -54,6 +54,7 @@ import { Departments } from "./Departments";
 import { GridPreviewSection } from "./GridPreviewSection";
 import { ImportData } from "./ImportData";
 import { Lessons } from "./Lessons";
+import { LessonStructures } from "./LessonStructures";
 import { PeriodStructuresAndPeriods } from "./PeriodStructuresAndPeriods";
 import { ResourcesAndSharing } from "./ResourcesAndSharing";
 import { RoomsAndRoomTypes } from "./RoomsAndRoomTypes";
@@ -238,6 +239,16 @@ export const SECTIONS: readonly Section[] = [
     blurb: "What is taught, to whom, and how often",
     needsSchool: true,
     render: (school, context) => <Lessons school={school} context={context} />,
+  },
+  // M15, straight after Lessons: both of its structures are statements **about** lessons, so
+  // there is nothing to say here until there are some, and the order makes that obvious
+  // rather than leaving a school to discover it from an empty picker.
+  {
+    id: "structures",
+    label: "Lines and relationships",
+    blurb: "What runs together, and what runs apart",
+    needsSchool: true,
+    render: (school, context) => <LessonStructures school={school} context={context} />,
   },
   // Who. After the year levels they are placed in, and before the rotation they are
   // timetabled into.

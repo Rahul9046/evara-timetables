@@ -177,6 +177,8 @@ mod tests_stage3;
 
 /// What M14 Stage 5's nine distribution and comfort rules charge, and what they do not.
 #[cfg(test)]
+mod tests_m15;
+#[cfg(test)]
 mod tests_stage5;
 
 /// One scheduling rule, evaluated against a candidate timetable.

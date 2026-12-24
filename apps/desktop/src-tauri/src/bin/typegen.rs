@@ -151,6 +151,7 @@ fn write_all() -> (Vec<Generated>, Vec<String>) {
         timetable_output(),
         transfer(),
         constraint_configuration(),
+        relationships(),
     ] {
         files.extend(more_files);
         errors.extend(more_errors);
@@ -159,6 +160,43 @@ fn write_all() -> (Vec<Generated>, Vec<String>) {
 
     errors.extend(check_dependencies_are_listed(&files, &required));
     (files, errors)
+}
+
+/// M15's structures: lines, lesson relationships, permitted rooms and resource demand.
+///
+/// A group of its own rather than an extension of [`lessons`], along the seam `DATA-MODEL.md`
+/// draws: these are statements a school makes **about** its lessons, every one of them read by
+/// a constraint rather than by a roster, and they are configured on screens of their own.
+///
+/// `RelationshipKindView` is the one type here that is not a repository record. It is the
+/// registry's own answer about the five kinds — key, name, description, orderedness — projected
+/// once in Rust so a screen cannot invent its own wording and drift from the finding the engine
+/// produces. The same rule M13 established for `ConstraintTypeView`.
+fn relationships() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
+    use evara_db::{
+        LessonRelationship, LessonRelationshipInput, Line, LineDependents, LineInput, LineMember,
+        LineMemberInput, LineMemberView, SectionResource, SectionResourceInput,
+        SectionResourceView, SectionRoom, SectionRoomInput, SectionRoomView,
+    };
+    use evara_desktop_lib::commands::relationships::RelationshipKindView;
+
+    contract![
+        Line,
+        LineInput,
+        LineDependents,
+        LineMember,
+        LineMemberInput,
+        LineMemberView,
+        LessonRelationship,
+        LessonRelationshipInput,
+        RelationshipKindView,
+        SectionRoom,
+        SectionRoomInput,
+        SectionRoomView,
+        SectionResource,
+        SectionResourceInput,
+        SectionResourceView,
+    ]
 }
 
 /// What a school teaches, to whom, and how often: the Lessons group and its arithmetic.

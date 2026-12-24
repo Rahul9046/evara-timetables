@@ -528,6 +528,46 @@ pub fn build_named(shape: Shape, stem: &str) -> (Project, Built) {
     (project, built)
 }
 
+/// The resource requirement and the named room `structures` creates.
+///
+/// Split out so neither function is over this workspace's line budget. The seam is the one
+/// `Structures` already draws: the identifiers a round-trip test names come back from
+/// `structures`, and these two rows are asserted by the census rather than by identity.
+fn demand_and_rooms(project: &mut Project, main: &School) {
+    use crate::repo::relationships::SectionResourceInput;
+
+    // The school holds no `resource` row until something asks for one; `School` carries no
+    // resource list because nothing before M15 needed it, so the fixture creates one here
+    // rather than widening a struct eleven other fixtures read.
+    let resource = project
+        .db()
+        .structure()
+        .create_resource(&crate::ResourceInput {
+            school_id: main.id,
+            campus_id: None,
+            name: String::from("Laptop trolley"),
+            code: String::from("TROLLEY-1"),
+            quantity: 3,
+        })
+        .expect("create a resource")
+        .id;
+    project
+        .db()
+        .relationships()
+        .require_resource(
+            main.id,
+            &SectionResourceInput {
+                class_section_id: main.sections[1],
+                resource_id: resource,
+                quantity: 2,
+            },
+        )
+        .expect("require a resource");
+
+    // Through `update_class_section`, which is the **one** writer of the column -- the figure
+    // is an ordinary field of the section rather than a second entry point of its own.
+}
+
 /// What [`structures`] created, so the caller can thread the identifiers into [`Built`].
 struct Structures {
     line: Uuid,
@@ -556,7 +596,7 @@ struct Structures {
 /// the fixture would be carrying a contradiction rather than a relationship.
 fn structures(project: &mut Project, main: &School) -> Structures {
     use crate::repo::relationships::{
-        LessonRelationshipInput, LineInput, LineMemberInput, SectionResourceInput, SectionRoomInput,
+        LessonRelationshipInput, LineInput, LineMemberInput, SectionRoomInput,
     };
 
     let line = project
@@ -608,36 +648,8 @@ fn structures(project: &mut Project, main: &School) -> Structures {
         )
         .expect("name a room");
 
-    // The school holds no `resource` row until something asks for one; `School` carries no
-    // resource list because nothing before M15 needed it, so the fixture creates one here
-    // rather than widening a struct eleven other fixtures read.
-    let resource = project
-        .db()
-        .structure()
-        .create_resource(&crate::ResourceInput {
-            school_id: main.id,
-            campus_id: None,
-            name: String::from("Laptop trolley"),
-            code: String::from("TROLLEY-1"),
-            quantity: 3,
-        })
-        .expect("create a resource")
-        .id;
-    project
-        .db()
-        .relationships()
-        .require_resource(
-            main.id,
-            &SectionResourceInput {
-                class_section_id: main.sections[1],
-                resource_id: resource,
-                quantity: 2,
-            },
-        )
-        .expect("require a resource");
+    demand_and_rooms(project, main);
 
-    // Through `update_class_section`, which is the **one** writer of the column -- the figure
-    // is an ordinary field of the section rather than a second entry point of its own.
     let attendance_stated_on = main.sections[4];
     let current = project
         .db()

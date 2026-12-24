@@ -153,7 +153,7 @@ function steps(): string[] {
 }
 
 describe("the section list", () => {
-  it("is the eighteen steps of setup, in configuration order", () => {
+  it("is the nineteen steps of setup, in configuration order", () => {
     expect(SECTIONS.map((s) => s.id)).toEqual([
       // Which institution. Everything after this is about one of them.
       "schools",
@@ -170,6 +170,9 @@ describe("the section list", () => {
       "departments",
       "subjects",
       "lessons",
+      // M15, straight after Lessons: a line and a relationship are both statements *about*
+      // lessons, so there is nothing to say here until there are some.
+      "structures",
       // Who.
       "teachers",
       "students",
@@ -242,7 +245,10 @@ describe("the Lessons entry", () => {
     expect(of("departments")).toBe(of("yearLevels") + 1);
     expect(of("subjects")).toBe(of("departments") + 1);
     expect(of("lessons")).toBe(of("subjects") + 1);
-    expect(of("lessons")).toBe(of("teachers") - 1);
+    // M15 inserted "Lines and relationships" between Lessons and the people, for the reason
+    // the entry itself gives: both of its structures are statements *about* lessons.
+    expect(of("structures")).toBe(of("lessons") + 1);
+    expect(of("structures")).toBe(of("teachers") - 1);
   });
 
   it("is built, so every section now has a screen", () => {
@@ -286,7 +292,7 @@ describe("the sidebar", () => {
   it("offers every section, Resources and Year levels included", async () => {
     await open();
 
-    expect(steps()).toHaveLength(18);
+    expect(steps()).toHaveLength(19);
     expect(within(nav()).getByRole("button", { name: /Resources/i })).toBeTruthy();
     expect(within(nav()).getByRole("button", { name: /^Schools/ })).toBeTruthy();
     expect(within(nav()).getByRole("button", { name: /^Year levels/ })).toBeTruthy();
@@ -294,7 +300,7 @@ describe("the sidebar", () => {
     expect(within(nav()).getByRole("button", { name: /^Subjects/ })).toBeTruthy();
   });
 
-  it("numbers the steps 1-18 with no gap", async () => {
+  it("numbers the steps 1-19 with no gap", async () => {
     await open();
 
     // The numbers come from array position, so this is what proves the reorder and the
@@ -304,7 +310,7 @@ describe("the sidebar", () => {
       .map((b) => b.querySelector(".navIndex")?.textContent);
     expect(indices).toEqual([
       "1", "2", "3", "4", "5", "6", "7", "8", "9",
-      "10", "11", "12", "13", "14", "15", "16", "17", "18",
+      "10", "11", "12", "13", "14", "15", "16", "17", "18", "19",
     ]);
   });
 
@@ -429,18 +435,19 @@ describe("before any school exists", () => {
     render(<SchoolSetup />);
     await screen.findByText(/^stub:schools:/);
 
-    // Sixteen school-owned sections, all locked for the one reason there now is. Stage C
+    // Seventeen school-owned sections, all locked for the one reason there now is. Stage C
     // removed the second: Lessons used to be disabled for a reason adding a school would
     // not change, and conflating the two would have promised something untrue. Stage D's
-    // Import Data is the sixteenth, and is locked for the same one reason — an import
-    // needs a school to import into, which is the whole of why it takes one explicitly.
+    // Import Data and M15's Lines and relationships are locked for the same one reason — a
+    // line is a statement about one school's lessons, which is the whole of why every call
+    // takes a school explicitly.
     const locked = within(nav())
       .getAllByRole("button")
       .filter((b) => b.hasAttribute("disabled"));
-    expect(locked).toHaveLength(16);
+    expect(locked).toHaveLength(17);
     expect(
       locked.filter((b) => b.textContent?.includes("Needs a school")),
-    ).toHaveLength(16);
+    ).toHaveLength(17);
     expect(locked.filter((b) => b.textContent?.includes("Coming later"))).toHaveLength(0);
   });
 

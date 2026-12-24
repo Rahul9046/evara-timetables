@@ -40,6 +40,7 @@ pub mod lessons;
 pub mod membership;
 pub mod people;
 pub mod project;
+pub mod relationships;
 pub mod repair;
 pub mod repair_session;
 pub mod report;

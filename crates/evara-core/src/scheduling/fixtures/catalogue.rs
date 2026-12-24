@@ -4800,6 +4800,69 @@ fn claimants(
     }
 }
 
+/// The three sections `shared-resources` uses for its room rules.
+///
+/// Split out for the same reason [`claimants`] is: one function holding the whole school is
+/// over this workspace's line budget, and the two halves answer different questions — that one
+/// is about a resource's quantity and this one about rooms and attendance.
+fn rooms_and_attendance(
+    builder: &mut SchoolBuilder,
+    campus: CampusIx,
+    schedule: BellScheduleIx,
+    computing: SubjectIx,
+    biology: SubjectIx,
+    large: RoomIx,
+) {
+    // A named room list, and the roomless case the generators reach.
+    let named_teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(80)));
+    let named_group = builder.add_group(GroupSpec::new("11N", GroupKind::Class).sized(18));
+    let named = builder.add_section(
+        SectionSpec::new("Computing 11N")
+            .at(campus)
+            .of_subject(computing)
+            .schedule(resolved(schedule))
+            .taught_by(named_teacher)
+            .taught_to(named_group)
+            .permitted_rooms(&[large])
+            .declares_periods(2),
+    );
+    builder.add_activities(named, &[1, 1]);
+
+    // A stated attendance of 34: too many for Room 1 and not for Room 2.
+    let big_teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(81)));
+    let big_group = builder.add_group(GroupSpec::new("11B", GroupKind::Class).sized(34));
+    let big = builder.add_section(
+        SectionSpec::new("Biology 11B")
+            .at(campus)
+            .of_subject(biology)
+            .schedule(resolved(schedule))
+            .taught_by(big_teacher)
+            .taught_to(big_group)
+            .attendance(ExpectedAttendance::Known { people: 34 })
+            .declares_periods(2),
+    );
+    builder.add_activities(big, &[1, 1]);
+
+    // The control: attendance unknown, so the capacity rule never judges it.
+    let quiet_teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(82)));
+    let quiet_group = builder.add_group(
+        GroupSpec::new("11Q", GroupKind::Class)
+            .size_unstated()
+            .with_members(0),
+    );
+    let quiet = builder.add_section(
+        SectionSpec::new("Biology 11Q")
+            .at(campus)
+            .of_subject(biology)
+            .schedule(resolved(schedule))
+            .taught_by(quiet_teacher)
+            .taught_to(quiet_group)
+            .attendance(ExpectedAttendance::Unknown)
+            .declares_periods(2),
+    );
+    builder.add_activities(quiet, &[1, 1]);
+}
+
 /// `shared-resources`: a resource over its quantity, a named room list, and a room too small.
 ///
 /// The three facility rules M15 adds, in one school, because each needs the same shape — a
@@ -4871,55 +4934,7 @@ fn shared_resources(seed: u64) -> SchedulingFixture {
         70,
     );
 
-    // A named room list, and the roomless case the generators reach.
-    let named_teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(80)));
-    let named_group = builder.add_group(GroupSpec::new("11N", GroupKind::Class).sized(18));
-    let named = builder.add_section(
-        SectionSpec::new("Computing 11N")
-            .at(campus)
-            .of_subject(computing)
-            .schedule(resolved(schedule))
-            .taught_by(named_teacher)
-            .taught_to(named_group)
-            .permitted_rooms(&[large])
-            .declares_periods(2),
-    );
-    builder.add_activities(named, &[1, 1]);
-
-    // A stated attendance of 34: too many for Room 1 and not for Room 2.
-    let big_teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(81)));
-    let big_group = builder.add_group(GroupSpec::new("11B", GroupKind::Class).sized(34));
-    let big = builder.add_section(
-        SectionSpec::new("Biology 11B")
-            .at(campus)
-            .of_subject(biology)
-            .schedule(resolved(schedule))
-            .taught_by(big_teacher)
-            .taught_to(big_group)
-            .attendance(ExpectedAttendance::Known { people: 34 })
-            .declares_periods(2),
-    );
-    builder.add_activities(big, &[1, 1]);
-
-    // The control: attendance unknown, so the capacity rule never judges it.
-    let quiet_teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(82)));
-    let quiet_group = builder.add_group(
-        GroupSpec::new("11Q", GroupKind::Class)
-            .size_unstated()
-            .with_members(0),
-    );
-    let quiet = builder.add_section(
-        SectionSpec::new("Biology 11Q")
-            .at(campus)
-            .of_subject(biology)
-            .schedule(resolved(schedule))
-            .taught_by(quiet_teacher)
-            .taught_to(quiet_group)
-            .attendance(ExpectedAttendance::Unknown)
-            .declares_periods(2),
-    );
-    builder.add_activities(quiet, &[1, 1]);
-
+    rooms_and_attendance(&mut builder, campus, schedule, computing, biology, large);
     let _ = small;
 
     one_problem(

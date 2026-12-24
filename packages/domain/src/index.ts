@@ -16,7 +16,7 @@
  * type guards, discriminated-union helpers and display formatting.
  *
  * Type generation was wired up in Phase 1E. `./generated/` now holds the whole IPC
- * contract — 224 types, written by `npm run types:generate` and verified by
+ * contract, written by `npm run types:generate` and verified by
  * `npm run types:check`, which CI runs. See
  * [ADR 0009](../../../docs/adr/0009-typescript-type-generation.md) and
  * [ADR 0012](../../../docs/adr/0012-records-are-the-ipc-contract.md).
@@ -36,6 +36,7 @@ export type {
   AvailabilityRule,
   AvailabilityRuleInput,
   AvailabilityStatus,
+  BreakdownTotal,
   Building,
   BuildingInput,
   BuildingWithCampuses,
@@ -43,7 +44,6 @@ export type {
   CalendarDay,
   CalendarDayInput,
   CalendarDayKind,
-  BreakdownTotal,
   Campus,
   CampusInput,
   CandidateCell,
@@ -148,6 +148,14 @@ export type {
   LabelSet,
   LessonDemand,
   LessonFlags,
+  LessonRelationship,
+  LessonRelationshipInput,
+  Line,
+  LineDependents,
+  LineInput,
+  LineMember,
+  LineMemberInput,
+  LineMemberView,
   LogoLimits,
   MaterialisationCounts,
   MaterialisationPlan,
@@ -195,6 +203,7 @@ export type {
   QualifiedTeacher,
   RecentProjectView,
   RecoveredView,
+  RelationshipKindView,
   RepairApplied,
   RepairDiff,
   RepairFinishedEvent,
@@ -242,6 +251,12 @@ export type {
   ScoringView,
   SectionDemand,
   SectionLabel,
+  SectionResource,
+  SectionResourceInput,
+  SectionResourceView,
+  SectionRoom,
+  SectionRoomInput,
+  SectionRoomView,
   SessionPhase,
   SetupError,
   Severity,
