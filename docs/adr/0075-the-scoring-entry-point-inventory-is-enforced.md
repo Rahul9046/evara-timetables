@@ -49,9 +49,11 @@ the reference evaluator or constructing an `IncrementalScorer`.
 | CLI `bench` | 1 | here, deliberately rather than inheriting |
 | CLI `generate` | 0 | scores only through `generate_with` |
 
-**Twenty-four scoring calls across fourteen files, and every one of them was already behind the
-gate.** Two of the rows are worth stating explicitly because they are *structural* rather than
-remembered:
+**Twenty-four scoring calls across thirteen files, and every one of them was already behind the
+gate.** The inventory carries fifteen rows: those thirteen, plus two that score nothing today and
+are listed at `calls: 0` so a future call in either is caught.
+
+Two of the rows are worth stating explicitly because they are *structural* rather than remembered:
 
 - **`timetable_save`** scores the arrangement independently before storing it, and is reachable
   only for an outcome `Session::claim_save` accepted. `claim_save` refuses
@@ -95,8 +97,8 @@ detected, which is strictly stronger. It was considered and refused:
 - **It is a breaking change to a public API** for a property the inventory already establishes
   over the code a user can actually reach.
 - **The two are not equally cheap to maintain.** A token changes ~60 call sites, most of them in
-  tests, and every future test that scores. The inventory is fourteen rows and is read by the
-  person adding the fifteenth.
+  tests, and every future test that scores. The inventory is fifteen rows and is read by the
+  person adding the sixteenth.
 
 A third option — leaving the list in `CLAUDE.md` — is the status quo and is what §15 names as
 insufficient.

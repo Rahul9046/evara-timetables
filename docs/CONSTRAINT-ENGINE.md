@@ -769,7 +769,7 @@ gate is green and every committed baseline's score is identical.
 `check_arithmetic` bounds the aggregate, and the bound is correct only if every entry point asks
 for it first. That list used to live in prose in `CLAUDE.md`;
 `crates/evara-constraints/src/tests_entry_points.rs` is now the list, and a **new** production path
-that scores is a test failure naming the file and the line. Fourteen production files score,
+that scores is a test failure naming the file and the line. Thirteen production files score,
 twenty-four calls, every one already behind the gate when the audit ran.
 [adr/0075](adr/0075-the-scoring-entry-point-inventory-is-enforced.md) records what is claimed — no
 production path scores unchecked — and what is not: it is a *check*, not an impossibility, because

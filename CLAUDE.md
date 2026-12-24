@@ -773,9 +773,9 @@ configuration, and no per-slot weight is added.
   **1 323** counterexamples preserved as the control. Together: `teacher-min-gaps` on `medium` went
   from 369 432 candidate evaluations and 2.27 s to **58 851 and 0.33 s**, `free-block` from 4.65 s
   to **1.06 s**, and **every score is identical** — cost moved, quality did not.
-  **The arithmetic gate's inventory is enforced rather than described**: fourteen production files
-  score, all twenty-four calls were already behind the gate, and a *new* one is now a test failure
-  naming the file and the line. That is a **check and not an impossibility**, and the record says
+  **The arithmetic gate's inventory is enforced rather than described**: thirteen production files score,
+  all twenty-four calls were already behind the gate, and a *new* one is now a test failure naming
+  the file and the line. That is a **check and not an impossibility**, and the record says
   so. The **score breakdown by family** is `ConstraintType::family`'s grouping projected once in
   Rust and never recombined in TypeScript, reconciling component by component with the
   authoritative score — and it keeps *no findings*, *not switched on*, *unavailable* and *not
