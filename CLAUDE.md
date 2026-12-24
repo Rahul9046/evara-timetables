@@ -638,7 +638,11 @@ two and the tighter of them is the one that binds.
 generation (before the input-rejected path, which scores too), repair, opening an editing
 session, compiling a timetable view, re-scoring a stored timetable, both repair loaders and
 each CLI command that evaluates. A path that scores without passing `check_arithmetic` is the
-defect, not an accepted shortcut.
+defect, not an accepted shortcut — and since M14 Stage 6 that list is **enforced rather than
+written here**: `crates/evara-constraints/src/tests_entry_points.rs` holds one row per production
+file that scores, with its call count and where its gate is, and a new scoring path fails the build
+with a message naming the file and the line. It is a check and not an impossibility, for the reason
+[adr/0075](docs/adr/0075-the-scoring-entry-point-inventory-is-enforced.md) records.
 `Score::plus`/`minus` saturation stays only as a backstop and is now genuinely unreachable
 (three times the bound is 300× inside `i64::MAX`) — which matters because saturation
 **destroys reversibility** and would make the scorer disagree with its own undo. Never argue
@@ -741,6 +745,51 @@ configuration, and no per-slot weight is added.
   [adr/0073](docs/adr/0073-a-comfort-rule-measures-the-shape-of-a-day.md),
   [CONSTRAINTS.md](docs/CONSTRAINTS.md) §3.3–§3.7. **D51 and D40 resolved; no migration.**
 
+- **A benchmark measures the production path, a baseline is a floor, and neither is a clock.** M14
+  Stage 6 closed M14 with `evara bench` — the fixture generator, `Registry::compile`,
+  `check_arithmetic` and `generate_with`, with the timings taken **around** the engine and
+  construction separated from search by **running twice at one seed**, which determinism is what
+  makes a decomposition rather than an estimate. **Fifty committed baselines** close **R2**: every
+  one of the thirty-five catalogue fixtures under the nine mandatory rules, twelve small ones under
+  all twenty-two, and three benchmark-scale ones — verified on every build. A baseline compares
+  **counters and scores and never elapsed time**; the placement counts are a floor and a ceiling and
+  the score is a floor, because a solver improvement that places one more lesson must not fail the
+  suite, and `Score`'s lexicographic `Ord` is what stops a soft gain hiding a medium regression.
+  There is **no `--bless`**: a baseline is edited by hand in the commit that moved it, with the
+  reason in the commit message, and nine negative controls assert the comparison can actually fail.
+  The five **benchmark-scale** fixtures — 100 to 5 000 occurrences, two campuses on two unaligned
+  bell schedules, co-teaching, combined classes, triple periods, four pinned placements, a closed
+  laboratory, stored ceilings and competing preferences — are deliberately **not** in
+  `FixtureKind::all()`, because the differential gate and the loader tests sweep that list; none of
+  them claims a timetable exists.
+  **The optimisation was chosen by measurement and the measurement contradicted the guess**:
+  `involving` — the local rules' narrowed queries — is **75–87% of a probe** and the cell machinery
+  Stage 5 added is 0.5–15%, so the fix was that `measure` asked for four snapshots across **two**
+  arrangement states and paid the dominant cost twice. And the construction's early-exit
+  certificate is now asked **per occurrence** rather than per configuration: a relieved rule can
+  only be relieved where it is already charging, so the exit survives wherever
+  `teacher-min-gaps`, `group-min-gaps` and `free-block` charge nothing in a cell that occurrence
+  could reach — proved over **793 270** candidates with a relieved rule in force, with Stage 5's
+  **1 323** counterexamples preserved as the control. Together: `teacher-min-gaps` on `medium` went
+  from 369 432 candidate evaluations and 2.27 s to **58 851 and 0.33 s**, `free-block` from 4.65 s
+  to **1.06 s**, and **every score is identical** — cost moved, quality did not.
+  **The arithmetic gate's inventory is enforced rather than described**: thirteen production files score,
+  all twenty-four calls were already behind the gate, and a *new* one is now a test failure naming
+  the file and the line. That is a **check and not an impossibility**, and the record says
+  so. The **score breakdown by family** is `ConstraintType::family`'s grouping projected once in
+  Rust and never recombined in TypeScript, reconciling component by component with the
+  authoritative score — and it keeps *no findings*, *not switched on*, *unavailable* and *not
+  persisted* apart, because those are four states and not one. **No validator was added**: eleven of
+  the twenty-two types are parameterised and two of the nine schema constructs they use —
+  nullability and UUID format — are not expressible as assertions in draft 2020-12, so a validator
+  would leave both hand-written; the parity suite drives every bound, enumeration, required field
+  and array **from the schema** instead. **No migration, no new dependency, no new capability, and
+  the Stage 4 budgets are unchanged** — on every fixture measured a larger one buys nothing.
+  [adr/0074](docs/adr/0074-the-construction-certificate-is-asked-per-occurrence.md),
+  [adr/0075](docs/adr/0075-the-scoring-entry-point-inventory-is-enforced.md),
+  [adr/0076](docs/adr/0076-the-parameter-parser-stays-dependency-free.md),
+  [BENCHMARKS.md](docs/BENCHMARKS.md). **M14 is complete; D53 remains M15's.**
+
 ## 5. Process
 
 - **Work the current phase only.** Phases exist so each one ships something
@@ -779,6 +828,11 @@ configuration, and no per-slot weight is added.
 | `cargo run -p evara-cli -- generate tiny --max-moves 0` | The same, **construction only** — Stage 3's behaviour exactly, for comparing against the optimiser |
 | `cargo test -p evara-solver --release --lib stage4_budget -- --ignored --nocapture` | What the optimisation phase costs: first-feasible construction, best-candidate construction, and construction plus search, at two budgets |
 | `cargo test -p evara-solver --release --lib stage5_budget -- --ignored --nocapture` | What each of Stage 5's nine rules costs to evaluate, what the optimiser does with them, and what it improves from a deliberately bad start |
+| `cargo test -p evara-constraints --release --lib probe_budget -- --ignored --nocapture` | Where the time inside **one probe** goes: the two footprint reads, the local rules' narrowed queries, and the cell evaluations, against each other |
+| `cargo run -p evara-cli -- bench <fixture>` | Measure the solver over a fixture: construction alone, construction plus search, and the difference. Reports; gates nothing |
+| `cargo run -p evara-cli -- bench --all` \| `--scale` | The thirty-five catalogue fixtures, or the five benchmark-scale ones |
+| `cargo run -p evara-cli -- bench medium --rule teacher-min-gaps --weight 2` | One optional rule on top of the nine, which is what isolates its cost — and what a school that switched one on actually has |
+| `cargo run -p evara-cli -- bench --verify` | Compare every committed baseline against a fresh run; exits 1 if one is not met. [BENCHMARKS.md](docs/BENCHMARKS.md) |
 | `cargo run -p evara-cli -- generate --project <path> --school <id> --cycle <id>` | Construct a timetable for a **real project**, read-only — migrates nothing, writes nothing, persists no timetable |
 | `cargo run -p evara-cli -- save --project <path> --school <id> --cycle <id>` | Generate **and save** a timetable. The one command that writes one; never overwrites an existing timetable |
 | `cargo run -p evara-cli -- save --project <path> --revalidate <id>` | Re-score a stored timetable and replace its current findings, leaving the generation record alone |

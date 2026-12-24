@@ -28,6 +28,7 @@
 //! express. They are the first callers of `evara-project`'s API and add no protocol of their
 //! own.
 
+mod bench;
 mod evaluate;
 mod fixture;
 mod generate;
@@ -43,7 +44,6 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 ///
 /// Implemented commands are **not** listed here; see [`IMPLEMENTED`].
 const PLANNED: &[(&str, u8, &str)] = &[
-    ("bench", 6, "run fixtures against score baselines"),
     (
         "score",
         7,
@@ -69,6 +69,10 @@ const IMPLEMENTED: &[(&str, &str)] = &[
     (
         "generate",
         "construct a timetable and report what it could not place (writes nothing)",
+    ),
+    (
+        "bench",
+        "measure the solver over a fixture and compare it against the committed baselines",
     ),
     (
         "save",
@@ -147,6 +151,21 @@ fn main() -> std::process::ExitCode {
             Ok(generate::Outcome::Refused) => std::process::ExitCode::from(3),
             Err(message) => {
                 eprintln!("evara generate: {message}");
+                std::process::ExitCode::from(2)
+            }
+        },
+        // Four codes, and the middle one is `--verify`'s: a baseline that was not met is the
+        // command working and the answer being "no", so it cannot share a code with the command
+        // failing. 3 is the arithmetic gate refusing a configuration before anything ran, which
+        // is a refusal of the configuration rather than of the data -- a fixture whose *inputs*
+        // pre-solve refuses is reported and is not an error, because four of them are
+        // deliberately impossible and `--all` would otherwise never exit 0.
+        Some("bench") => match bench::run(&args[1..]) {
+            Ok(bench::Outcome::Done) => std::process::ExitCode::SUCCESS,
+            Ok(bench::Outcome::BaselineMissed) => std::process::ExitCode::from(1),
+            Ok(bench::Outcome::Refused) => std::process::ExitCode::from(3),
+            Err(message) => {
+                eprintln!("evara bench: {message}");
                 std::process::ExitCode::from(2)
             }
         },
@@ -232,7 +251,8 @@ fn help() {
     println!("docs/TIMETABLE-CONSTRUCTION-SOLVER.md for how `generate` builds one, and");
     println!("docs/SCHEDULING-PROBLEM-ASSEMBLY.md for how a project becomes a problem, and");
     println!("docs/PROJECT-FORMAT.md for what a portable *.evara archive carries, and");
-    println!("docs/CSV-OUTPUT-FORMAT.md for the columns `report` writes.");
+    println!("docs/CSV-OUTPUT-FORMAT.md for the columns `report` writes, and");
+    println!("docs/BENCHMARKS.md for what `bench` measures and how a baseline is changed.");
 }
 
 #[cfg(test)]

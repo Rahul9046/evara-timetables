@@ -210,6 +210,13 @@ impl<'p> IncrementalScorer<'p> {
     }
 
     /// Builds a scorer and partitions its rule set, without scoring anything yet.
+    ///
+    /// Both lists are left in [`ConstraintType::all`] order, which is what lets the three hot
+    /// walks iterate them **directly** instead of looping over all twenty-two types and filtering
+    /// the list inside. The order is the one those walks relied on before — a stable sort by
+    /// position keeps two rules of one type in the order they were given — so the violation lists
+    /// are produced in exactly the same sequence, which matters because a *report* built from the
+    /// same walk is not order-independent even though integer addition is.
     fn over(occupancy: Occupancy<'p>, constraints: &[CompiledConstraint]) -> Self {
         let mut local = Vec::new();
         let mut partitioned = Vec::new();
@@ -225,6 +232,8 @@ impl<'p> IncrementalScorer<'p> {
                 partitioned.push(constraint.clone());
             }
         }
+        local.sort_by_key(|constraint| position_of(constraint.constraint_type));
+        partitioned.sort_by_key(|constraint| position_of(constraint.constraint_type));
         Self {
             occupancy,
             constraints: constraints.to_vec(),
@@ -271,6 +280,118 @@ impl<'p> IncrementalScorer<'p> {
             .any(|constraint| constraint.constraint_type.relief_depends_on_placement())
     }
 
+    /// The same question, narrowed to **one occurrence in the arrangement as it stands**.
+    ///
+    /// # Why a configuration-wide answer is weaker than it needs to be
+    ///
+    /// [`IncrementalScorer::relief_is_candidate_independent`] is a property of the *rule set*, so
+    /// a school that switched on `teacher-min-gaps` loses the construction's early exit for every
+    /// occurrence of every lesson for the whole run. M14 Stage 6 measured what that costs on the
+    /// 500-occurrence `medium` fixture: **369 432 candidate evaluations against 15 710**, a
+    /// factor of twenty-three, and the same figure appears for each of the three relieved rules
+    /// and for every configuration containing one.
+    ///
+    /// But the premise those three break is *"a placement can only add"*, and a rule can only be
+    /// **relieved** where it is already charging. So the certificate is recoverable wherever the
+    /// relieved rules charge nothing in the cells this occurrence could reach.
+    ///
+    /// # The argument
+    ///
+    /// For an unplaced `a`, every cell rule's footprint before the move is empty — an unplaced
+    /// occurrence is on no day and in no room, so `footprint(before, a)` is
+    /// [`Dependency::nothing`]. The delta therefore sums over `footprint(after, a)` alone:
+    ///
+    /// ```text
+    /// Δ_r(c) = Σ over K ∈ footprint(after_c, a)  [cell(after_c, K) − cell(before, K)]
+    /// ```
+    ///
+    /// Penalties are negative-going, so `cell(after_c, K) ≤ 0`, and therefore
+    ///
+    /// ```text
+    /// Δ_r(c) ≤ Σ over K ∈ footprint(after_c, a)  −cell(before, K)  ≤  P_r(a)
+    /// ```
+    ///
+    /// where `P_r(a)` is the magnitude rule `r` currently charges over **every** cell `a` could
+    /// ever reach — which contains `footprint(after_c, a)` for every candidate `c`, by
+    /// [`CellKey::could_hold`] and differential property C. When `P_r(a) = 0`, every candidate's
+    /// `Δ_r` is at most nought and at least nought, so it is nought: rule `r` contributes no
+    /// relief to any candidate, it behaves exactly like the nineteen monotonic rules, and the
+    /// decomposition `Δ = R − cost(c)` with `R` candidate-independent is restored.
+    ///
+    /// So: **true when every relieved rule in force charges nothing that this occurrence could
+    /// relieve.** A rule charging elsewhere in the school is irrelevant, which is the whole gain —
+    /// during construction most entities' days have no gap and no short free run yet.
+    ///
+    /// # What this costs
+    ///
+    /// One `evaluate_cell` per reachable cell per relieved rule, asked **once per occurrence**
+    /// rather than once per candidate — the caller hoists it out of the walk. On `medium` that is
+    /// five teacher-days against the seven hundred-odd candidates the walk would otherwise run to.
+    /// `dependency()`'s cell list is **read and filtered**, never rebuilt: a second construction
+    /// of the rule's keys here would be the duplicated predicate `CLAUDE.md` §2 exists to stop.
+    ///
+    /// # What it is not
+    ///
+    /// It is not a claim about a **placed** occurrence. `moves::unbeatable` applies the
+    /// certificate only to an unplaced one, because for a relocation `blocking` means *carries*
+    /// rather than *introduces* and the decomposition does not hold at all — Stage 4's limit,
+    /// unchanged.
+    #[must_use]
+    pub fn relief_is_candidate_independent_for(&self, activity: ActivityIx) -> bool {
+        if self.relief_is_candidate_independent() {
+            return true;
+        }
+        let problem = self.occupancy.problem();
+        let Some(section_at) = problem
+            .activities
+            .get(activity.get())
+            .map(|fact| fact.section)
+        else {
+            // An occurrence the problem does not hold. Nothing can be proved about it, so the
+            // conservative answer is the only available one.
+            return false;
+        };
+        let Some(section) = problem.sections.get(section_at.get()) else {
+            return false;
+        };
+        let teachers: Vec<u32> = section.teachers.iter().map(|at| at.raw()).collect();
+        let audience: Vec<u32> = section.audience.iter().map(|at| at.raw()).collect();
+
+        self.partitioned
+            .iter()
+            .filter(|constraint| constraint.constraint_type.relief_depends_on_placement())
+            .all(|constraint| {
+                self.charges_nothing_reachable(constraint, section_at.raw(), &teachers, &audience)
+            })
+    }
+
+    /// Whether one rule charges nothing in any cell the given section could reach.
+    ///
+    /// Returns as soon as it finds a charge, which is the common case late in a construction and
+    /// is what keeps the check from costing a full sweep of the rule.
+    fn charges_nothing_reachable(
+        &self,
+        constraint: &CompiledConstraint,
+        section_at: u32,
+        teachers: &[u32],
+        audience: &[u32],
+    ) -> bool {
+        let evaluator = evaluator_for(constraint.constraint_type);
+        let problem = self.occupancy.problem();
+        let dependency = evaluator.dependency(problem, &self.occupancy, constraint);
+        for cell in dependency.cells() {
+            if !cell.could_hold(section_at, teachers, audience) {
+                continue;
+            }
+            let mut sink = ViolationSink::new();
+            evaluator.evaluate_cell(problem, &self.occupancy, constraint, *cell, &mut sink);
+            if !sink.is_empty() {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Whether the current arrangement breaks no hard rule.
     ///
     /// Deliberately not `is_feasible` or `is_valid`, for `CONSTRAINT-ENGINE.md` §6's reason: a
@@ -278,6 +399,22 @@ impl<'p> IncrementalScorer<'p> {
     #[must_use]
     pub const fn is_usable(&self) -> bool {
         self.score.is_feasible()
+    }
+
+    /// How many rules are scored through the occurrences their violations name.
+    ///
+    /// For the probe-anatomy measurement, which reports the two counts beside the timings: a
+    /// figure that did not say how many rules of each kind produced it would not be comparable
+    /// between rule sets.
+    #[cfg(test)]
+    pub(crate) fn local_rule_count(&self) -> usize {
+        self.local.len()
+    }
+
+    /// How many rules are scored by recomputing cells.
+    #[cfg(test)]
+    pub(crate) fn partitioned_rule_count(&self) -> usize {
+        self.partitioned.len()
     }
 
     /// How many violations of one type the current arrangement carries.
@@ -402,8 +539,21 @@ impl<'p> IncrementalScorer<'p> {
             .at(activity)
             .map(|placed| placed.span.placement());
 
+        // **One `involving` per state, not one per snapshot.** M14 Stage 6 measured a probe's
+        // anatomy (`crate::probe_budget`) and found `involving` to be 75-87% of it on the
+        // 500-occurrence fixture, against 0.5% for `footprint_of` and 5-15% for `contributions`
+        // — the local rules' narrowed queries dominate and the cell machinery Stage 5 added does
+        // not. This function then asked for four snapshots across **two** arrangement states, so
+        // the dominant cost was being paid twice over for an identical answer: `before_own` and
+        // `before` are both read at the state before the move, `after_own` and `after` both at
+        // the state after it, and a local rule's narrowed query depends on the arrangement and on
+        // nothing else. Each is therefore computed once and handed to both snapshots.
+        //
+        // This changes **no** answer. The two snapshots of a state differ only in their cell
+        // list, which is still computed and evaluated separately for each.
         let cells_before = self.footprint_of(activity);
-        let before_own = self.snapshot(activity, &cells_before);
+        let local_before = self.involving(activity);
+        let before_own = self.snapshot(&local_before, &cells_before);
 
         self.occupancy.withdraw(activity);
         if let Some(placement) = to
@@ -414,17 +564,18 @@ impl<'p> IncrementalScorer<'p> {
         }
 
         let cells_after = self.footprint_of(activity);
-        let after_own = self.snapshot(activity, &cells_after);
+        let local_after = self.involving(activity);
+        let after_own = self.snapshot(&local_after, &cells_after);
         let mut cells = cells_before;
         cells.extend_from_slice(&cells_after);
         cells.sort_unstable();
         cells.dedup();
-        let after = self.snapshot(activity, &cells);
+        let after = self.snapshot(&local_after, &cells);
 
         // Back where we started, so `before` is read over the same cells as `after`.
         self.occupancy.withdraw(activity);
         self.restore(activity, was);
-        let before = self.snapshot(activity, &cells);
+        let before = self.snapshot(&local_before, &cells);
 
         Some(Measured {
             was,
@@ -440,22 +591,16 @@ impl<'p> IncrementalScorer<'p> {
     /// Deterministic: the rules are visited in [`ConstraintType::all`] order and each returns a
     /// [`Dependency`] its own constructor has already sorted, so the same move produces the
     /// same walk on every machine.
-    fn footprint_of(&self, activity: ActivityIx) -> Vec<CellKey> {
+    pub(crate) fn footprint_of(&self, activity: ActivityIx) -> Vec<CellKey> {
         let mut cells = Vec::new();
-        for constraint_type in ConstraintType::all() {
-            for constraint in self
-                .partitioned
-                .iter()
-                .filter(|c| c.constraint_type == *constraint_type)
-            {
-                let found = evaluator_for(*constraint_type).footprint(
-                    self.occupancy.problem(),
-                    &self.occupancy,
-                    constraint,
-                    activity,
-                );
-                cells.extend_from_slice(found.cells());
-            }
+        for constraint in &self.partitioned {
+            let found = evaluator_for(constraint.constraint_type).footprint(
+                self.occupancy.problem(),
+                &self.occupancy,
+                constraint,
+                activity,
+            );
+            cells.extend_from_slice(found.cells());
         }
         cells.sort_unstable();
         cells.dedup();
@@ -468,8 +613,13 @@ impl<'p> IncrementalScorer<'p> {
     /// The two halves are **not** deduplicated against each other, and must not be: a local
     /// rule and a cell rule are different types, so their keys differ, and deduplicating
     /// across cells is precisely what would hide a broken partition.
-    fn snapshot(&self, activity: ActivityIx, cells: &[CellKey]) -> Vec<Violation> {
-        let mut found = self.involving(activity);
+    ///
+    /// `local` is passed in rather than computed here because [`IncrementalScorer::measure`]
+    /// takes **two** snapshots of each arrangement state and the local half is identical between
+    /// them; see that function for the measurement that made the difference worth making.
+    fn snapshot(&self, local: &[Violation], cells: &[CellKey]) -> Vec<Violation> {
+        let mut found = Vec::with_capacity(local.len() + cells.len());
+        found.extend_from_slice(local);
         found.extend(self.contributions(cells));
         found
     }
@@ -479,22 +629,16 @@ impl<'p> IncrementalScorer<'p> {
     /// Runs the rules in [`ConstraintType::all`] order so the list is deterministic, and
     /// deduplicates for the reason [`evaluate`] does: one evaluator can meet the same pair
     /// twice while narrowing.
-    fn involving(&self, activity: ActivityIx) -> Vec<Violation> {
+    pub(crate) fn involving(&self, activity: ActivityIx) -> Vec<Violation> {
         let mut sink = ViolationSink::new();
-        for constraint_type in ConstraintType::all() {
-            for constraint in self
-                .local
-                .iter()
-                .filter(|c| c.constraint_type == *constraint_type)
-            {
-                evaluator_for(*constraint_type).evaluate_involving(
-                    self.occupancy.problem(),
-                    &self.occupancy,
-                    constraint,
-                    activity,
-                    &mut sink,
-                );
-            }
+        for constraint in &self.local {
+            evaluator_for(constraint.constraint_type).evaluate_involving(
+                self.occupancy.problem(),
+                &self.occupancy,
+                constraint,
+                activity,
+                &mut sink,
+            );
         }
         sink.deduplicate();
         sink.into_violations()
@@ -507,26 +651,20 @@ impl<'p> IncrementalScorer<'p> {
     /// **No deduplication**: two cells of one rule must not be able to produce the same
     /// violation, and silently merging them if they did would turn a partition defect into a
     /// plausible number.
-    fn contributions(&self, cells: &[CellKey]) -> Vec<Violation> {
+    pub(crate) fn contributions(&self, cells: &[CellKey]) -> Vec<Violation> {
         let mut sink = ViolationSink::new();
-        for constraint_type in ConstraintType::all() {
-            for constraint in self
-                .partitioned
+        for constraint in &self.partitioned {
+            for cell in cells
                 .iter()
-                .filter(|c| c.constraint_type == *constraint_type)
+                .filter(|cell| cell.constraint_type == constraint.constraint_type)
             {
-                for cell in cells
-                    .iter()
-                    .filter(|cell| cell.constraint_type == *constraint_type)
-                {
-                    evaluator_for(*constraint_type).evaluate_cell(
-                        self.occupancy.problem(),
-                        &self.occupancy,
-                        constraint,
-                        *cell,
-                        &mut sink,
-                    );
-                }
+                evaluator_for(constraint.constraint_type).evaluate_cell(
+                    self.occupancy.problem(),
+                    &self.occupancy,
+                    constraint,
+                    *cell,
+                    &mut sink,
+                );
             }
         }
         sink.into_violations()
@@ -573,6 +711,10 @@ impl<'p> IncrementalScorer<'p> {
 }
 
 /// The index of one type in [`ConstraintType::all`]'s order.
+///
+/// `None` is unreachable for an implemented type — `ConstraintType::all` is exhaustive by
+/// construction — and is still returned rather than unwrapped, because the counts vector is
+/// indexed by it and a panic in the hot path over a value that cannot occur is the wrong trade.
 fn position_of(constraint_type: ConstraintType) -> Option<usize> {
     ConstraintType::all()
         .iter()

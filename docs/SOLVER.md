@@ -478,12 +478,38 @@ under the existing lexicographic `Ord`. Asserted from outside the engine, over e
 fixture, every rule set and several seeds. It is *not* a claim of optimality: reaching a budget
 proves nothing about what a larger one would find.
 
+> ### The construction's early exit, narrowed twice
+>
+> `place_one` is a real minimisation and stops at a candidate it can **prove** nothing can beat:
+> for an unplaced occurrence every candidate's delta is `R − cost(c)` with `R`
+> candidate-independent and `cost(c)` at least nought, so a candidate introducing nothing attains
+> the maximum.
+>
+> **Stage 5 broke the premise for three rules** — `teacher-min-gaps`, `group-min-gaps` and
+> `free-block` can each be *improved* by **where** an occurrence goes — and declined the exit
+> whenever one was in force. That was sound and cost a factor of twenty-three on `medium`.
+>
+> **Stage 6 asks the question per occurrence.** A relieved rule can only be relieved where it is
+> already charging, so the exit survives wherever those rules charge nothing in any cell *this*
+> occurrence could reach. `IncrementalScorer::relief_is_candidate_independent_for` carries the
+> proof, `moves::certificate_available` is where the solver asks it (once per walk, not per
+> candidate), and
+> [adr/0074](adr/0074-the-construction-certificate-is-asked-per-occurrence.md) is the record.
+> **793 270** candidates were judged unbeatable with a relieved rule in force and not one was
+> beaten; Stage 5's **1 323** counterexamples are preserved as the control that says narrowing was
+> necessary at all.
+
 ### Termination and determinism
 
 Termination on any of: time limit, unimproved-step limit, score target, or user cancel.
 The RNG is explicitly seeded and stored on `solve_run.seed`; the same seed, problem and
 config must reproduce the same timetable byte-for-byte. This is non-negotiable — it is
 what makes solver regressions debuggable and benchmark baselines meaningful.
+
+> **The baselines exist now.** M14 Stage 6 committed fifty of them and
+> [BENCHMARKS.md](BENCHMARKS.md) is where they are documented. What a baseline compares is
+> **counters and scores**; elapsed time is reported and never compared, which is the same rule the
+> paragraph below states about limits, applied to the thing that checks them.
 
 > **Two terminations, two vocabularies, since M14 Stage 4.** `Termination` answers *why did the
 > engine stop looking for places to put lessons* and keeps its eight stored values;

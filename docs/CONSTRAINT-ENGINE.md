@@ -620,6 +620,16 @@ by room first.
 timetable is still partial, and `evara_core::lessons`' rule binds this crate too: **never
 report that a demand can be scheduled.**
 
+> **A fifth question, since M14 Stage 6: *which rules produced this score?*** Three integers do not
+> say whether a cost is teacher comfort, class distribution or a discouraged time, and those have
+> different remedies. `evara_report::ScoreBreakdown` attributes a finding list to the families
+> `ConstraintType::family` names — **calling** that `const fn` rather than restating the mapping,
+> for the reason `explain()` lives with its rule — and the components sum to the authoritative
+> score component by component, which `reconciles_with` is how a caller checks rather than trusts.
+> It is **never** a percentage (a penalty has no denominator) and **never** one weighted scalar
+> (the three severities are compared lexicographically, which is the comparison `Score`'s `Ord`
+> exists to protect). `CONSTRAINTS.md` §5.7 is what the screen does with it.
+
 A `Violation` is structured — the rule, the level, the occurrences, the subject entity, the
 related entities, the cycle day, the wall-clock span, the integer penalty — and never a
 pre-rendered string. `explain()` turns one into a sentence, and that wording lives with the
@@ -731,6 +741,40 @@ faster for a reason `evaluate_placement` cannot be: `activity-scheduled`'s `affe
 school, 500 occurrences × 14 249 probes. `evaluate_placement` keeps its place as the simplest
 correct narrowing, and as the thing a caller reaches for when it wants a whole-arrangement report
 for a subset of rules.
+
+### Where a probe's time actually goes — M14 Stage 6
+
+Measured rather than assumed, by `crate::probe_budget` over a spread full arrangement of the
+500-occurrence fixture, and it contradicts the obvious guess:
+
+| | share of one probe |
+| --- | --- |
+| `involving` — the **local** rules' narrowed queries | **75–87%** |
+| `contributions` — the cell rules' per-cell evaluations | 5–15% |
+| `footprint_of` — asking each cell rule which cells the occurrence is in | **0.5%** |
+
+Adding nine cell rules in Stage 5 would lead one to expect the cell machinery to dominate. It does
+not: the narrowed queries do, and `free-block` is the only rule whose cell evaluation is a
+noticeable share of anything.
+
+What that bought: `measure` was asking for **four snapshots across two arrangement states**, so the
+dominant cost was paid twice over for an identical answer — a local rule's narrowed query depends
+on the arrangement and on nothing else. It is now computed once per state and handed to both
+snapshots, and the three hot walks iterate their pre-ordered rule lists directly rather than
+looping `ConstraintType::all()` and filtering inside. **No answer changed**; the full differential
+gate is green and every committed baseline's score is identical.
+
+### The arithmetic gate's callers are enforced — M14 Stage 6
+
+`check_arithmetic` bounds the aggregate, and the bound is correct only if every entry point asks
+for it first. That list used to live in prose in `CLAUDE.md`;
+`crates/evara-constraints/src/tests_entry_points.rs` is now the list, and a **new** production path
+that scores is a test failure naming the file and the line. Thirteen production files score,
+twenty-four calls, every one already behind the gate when the audit ran.
+[adr/0075](adr/0075-the-scoring-entry-point-inventory-is-enforced.md) records what is claimed — no
+production path scores unchecked — and what is not: it is a *check*, not an impossibility, because
+the stronger mechanism would have needed an unchecked constructor for the differential gate and
+that back door would have made it weaker.
 
 ---
 

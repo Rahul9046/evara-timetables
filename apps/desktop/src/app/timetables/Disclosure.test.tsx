@@ -10,8 +10,10 @@ import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 
 import type {
+  FamilyScore,
   FindingCounts,
   FindingView,
+  ScoreBreakdownView,
   ScoringView,
   SharedEntity,
   UnscheduledView,
@@ -19,6 +21,7 @@ import type {
 } from "@evara/domain";
 
 import {
+  BreakdownPanel,
   FindingsPanel,
   ScoringPanel,
   UnscheduledPanel,
@@ -283,5 +286,183 @@ describe("the findings panel", () => {
     const said = screen.getByText(/none is broken by this timetable/).textContent ?? "";
     expect(said).toContain("Of the rules this version implements");
     expect(said).toContain("not a claim that the timetable is good or complete");
+  });
+});
+
+// ---------------------------------------------------------------- the score breakdown
+
+/** One family's share, with everything defaulted to nought. */
+function family(over: Partial<FamilyScore> = {}): FamilyScore {
+  return {
+    key: "clashes-and-capacity",
+    label: "Clashes and capacity",
+    hard: 0,
+    medium: 0,
+    soft: 0,
+    findingCount: 0,
+    typeKeys: [],
+    ...over,
+  };
+}
+
+function breakdown(over: Partial<ScoreBreakdownView> = {}): ScoreBreakdownView {
+  return {
+    source: "EXPLAINED",
+    families: [],
+    unknown: family({ key: "unknown", label: "Rules this version cannot evaluate" }),
+    total: { hard: 0, medium: 0, soft: 0 },
+    reconciles: true,
+    familiesInForce: [],
+    ...over,
+  };
+}
+
+describe("the score breakdown", () => {
+  it("says there is nothing to attribute when there is no score at all", () => {
+    // A score nobody could compute and a score of nought are different facts about a timetable,
+    // and the panel must not render the first as the second.
+    render(<BreakdownPanel breakdown={null} />);
+    expect(screen.getByText(/no score to break down/)).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("does not call a clean timetable good", () => {
+    // The sentence the findings panel already uses, for the same reason: no implemented rule
+    // being broken is not a claim that the timetable is any good.
+    render(<BreakdownPanel breakdown={breakdown()} />);
+    expect(screen.getByText(/none is broken/)).toBeTruthy();
+    expect(screen.getByText(/not a claim that the timetable is good/)).toBeTruthy();
+  });
+
+  it("shows each family's three severities separately and never one figure", () => {
+    render(
+      <BreakdownPanel
+        breakdown={breakdown({
+          families: [
+            family({
+              key: "frequency-and-distribution",
+              label: "Frequency, duration and distribution",
+              hard: -1000,
+              medium: -2,
+              soft: -4,
+              findingCount: 4,
+              typeKeys: ["duration-contiguous", "activity-scheduled"],
+            }),
+          ],
+          total: { hard: -1000, medium: -2, soft: -4 },
+          familiesInForce: ["frequency-and-distribution"],
+        })}
+      />,
+    );
+    expect(screen.getByText("Frequency, duration and distribution")).toBeTruthy();
+    // Twice each: once in the family's row and once in the total, which is one family's
+    // breakdown being the whole of it. Asserting the count rather than the presence is what
+    // makes the total row's existence part of the test.
+    expect(screen.getAllByText("-1000")).toHaveLength(2);
+    expect(screen.getAllByText("-2")).toHaveLength(2);
+    expect(screen.getAllByText("-4")).toHaveLength(2);
+    // The rules that contributed are named, so a reader can see which to look at.
+    expect(screen.getByText(/duration-contiguous, activity-scheduled/)).toBeTruthy();
+    // And nothing anywhere adds the three together.
+    expect(screen.queryByText("-1006")).toBeNull();
+  });
+
+  it("never shows a percentage or a share of a total", () => {
+    // A penalty has no denominator: nothing in Evara knows what a good score for a school is,
+    // so a share-of-total column would be inventing one.
+    const { container } = render(
+      <BreakdownPanel
+        breakdown={breakdown({
+          families: [family({ soft: -10, findingCount: 2, typeKeys: ["room-clash"] })],
+          total: { hard: 0, medium: 0, soft: -10 },
+        })}
+      />,
+    );
+    expect(container.textContent).not.toContain("%");
+  });
+
+  it("distinguishes a family that found nothing from one that was never asked", () => {
+    // The distinction the whole type exists for. `familiesInForce` holds a family with no
+    // finding; a family in neither list is one no rule is running for, and only the first is
+    // reported as having found nothing.
+    render(
+      <BreakdownPanel
+        breakdown={breakdown({
+          families: [family({ hard: -1000, findingCount: 1, typeKeys: ["teacher-clash"] })],
+          total: { hard: -1000, medium: 0, soft: 0 },
+          familiesInForce: ["clashes-and-capacity", "teacher-workload-and-comfort"],
+        })}
+      />,
+    );
+    expect(
+      screen.getByText(/rules in force that found nothing: teacher-workload-and-comfort/),
+    ).toBeTruthy();
+  });
+
+  it("says a stored breakdown cannot know which rules are in force now", () => {
+    // `familiesInForce` is empty with no meaning for a stored breakdown, so the screen must not
+    // read it as "no rule is running".
+    render(
+      <BreakdownPanel
+        breakdown={breakdown({
+          source: "STORED",
+          families: [family({ hard: -1000, findingCount: 1 })],
+          total: { hard: -1000, medium: 0, soft: 0 },
+        })}
+      />,
+    );
+    expect(screen.getByText(/cannot say which rules are in force now/)).toBeTruthy();
+    // And it must not claim every other family is switched off.
+    expect(screen.queryByText(/found nothing:/)).toBeNull();
+  });
+
+  it("reports a rule from a newer build rather than attributing it to a guess", () => {
+    render(
+      <BreakdownPanel
+        breakdown={breakdown({
+          unknown: family({
+            key: "unknown",
+            label: "Rules this version cannot evaluate",
+            soft: -7,
+            findingCount: 1,
+            typeKeys: ["a-rule-from-a-newer-build"],
+          }),
+          total: { hard: 0, medium: 0, soft: -7 },
+        })}
+      />,
+    );
+    expect(screen.getByText("Rules this version cannot evaluate")).toBeTruthy();
+    // In its own row and in the total: an unattributable cost is still part of the score, so it
+    // must reconcile rather than being shown beside a total that excludes it.
+    expect(screen.getAllByText("-7")).toHaveLength(2);
+  });
+
+  it("says so loudly when the parts do not add up to the score they describe", () => {
+    // Not a state — a defect. Showing a table that does not reconcile without saying so would
+    // leave a reader to notice the arithmetic themselves.
+    render(
+      <BreakdownPanel
+        breakdown={breakdown({
+          reconciles: false,
+          families: [family({ hard: -1000, findingCount: 1 })],
+          total: { hard: -1000, medium: 0, soft: 0 },
+        })}
+      />,
+    );
+    expect(screen.getByText(/do not add up to the score they describe/)).toBeTruthy();
+    expect(screen.getByText(/defect in Evara/)).toBeTruthy();
+  });
+
+  it("has an accessible caption saying the severities are never added", () => {
+    render(
+      <BreakdownPanel
+        breakdown={breakdown({
+          families: [family({ hard: -1, findingCount: 1 })],
+          total: { hard: -1, medium: 0, soft: 0 },
+        })}
+      />,
+    );
+    const table = screen.getByRole("table");
+    expect(table.querySelector("caption")?.textContent).toContain("never added together");
   });
 });

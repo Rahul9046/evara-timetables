@@ -47,6 +47,8 @@ use crate::scheduling::placement::PlacementSpan;
 use crate::scheduling::population::{DisjointnessDeclaration, ExpectedAttendance, Overlap};
 use crate::scheduling::problem::{GroupKind, Problem};
 
+use super::scale::Scale;
+
 /// Every fixture the catalogue can generate.
 ///
 /// Addressed by a stable kebab-case name, which `evara fixture` takes on the command line
@@ -125,6 +127,13 @@ pub enum FixtureKind {
     NoDayOff,
     /// A day with no unbroken free run long enough to be a block.
     NoFreeBlock,
+    /// One of the benchmark-scale schools, which are **not** part of the catalogue.
+    ///
+    /// Reached by [`FixtureKind::benchmarks`] and by name, never by [`FixtureKind::all`]: the
+    /// catalogue is swept by the differential gate, the loader tests and the solver's property
+    /// tests, and a five-thousand-occurrence school in those sweeps would cost a great deal and
+    /// prove nothing any of them is about. See [`super::scale`].
+    Scale(Scale),
 }
 
 impl FixtureKind {
@@ -170,6 +179,23 @@ impl FixtureKind {
         ]
     }
 
+    /// The benchmark-scale fixtures, smallest first.
+    ///
+    /// A second list rather than an extension of [`FixtureKind::all`] — see [`FixtureKind::Scale`]
+    /// for why. `evara bench --scale` is what reaches it, and
+    /// [`from_name`](FixtureKind::from_name) resolves these too, so every command that takes a
+    /// fixture name takes one of these.
+    #[must_use]
+    pub const fn benchmarks() -> &'static [Self] {
+        &[
+            Self::Scale(Scale::Hundred),
+            Self::Scale(Scale::FiveHundred),
+            Self::Scale(Scale::Thousand),
+            Self::Scale(Scale::TwoThousand),
+            Self::Scale(Scale::FiveThousand),
+        ]
+    }
+
     /// The stable name this fixture is addressed by.
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -209,6 +235,7 @@ impl FixtureKind {
             Self::RoomHopping => "room-hopping",
             Self::NoDayOff => "no-day-off",
             Self::NoFreeBlock => "no-free-block",
+            Self::Scale(which) => which.name(),
         }
     }
 
@@ -219,6 +246,12 @@ impl FixtureKind {
     /// which `every_fixture_states_its_purpose` fails on.
     #[must_use]
     pub fn purpose(self) -> &'static str {
+        // A scale fixture carries its own, because it is not in `PURPOSES`: that table is keyed
+        // by name so a reader can compare the catalogue against the ADRs in one place, and a
+        // benchmark school carries no ADR acceptance test to compare.
+        if let Self::Scale(which) = self {
+            return which.purpose();
+        }
         let name = self.name();
         PURPOSES
             .iter()
@@ -265,13 +298,18 @@ impl FixtureKind {
             Self::RoomHopping => room_hopping(seed),
             Self::NoDayOff => no_day_off(seed),
             Self::NoFreeBlock => no_free_block(seed),
+            Self::Scale(which) => super::scale::scale(which, seed),
         }
     }
 
     /// Looks a fixture up by its stable name.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::all().iter().copied().find(|k| k.name() == name)
+        Self::all()
+            .iter()
+            .chain(Self::benchmarks())
+            .copied()
+            .find(|k| k.name() == name)
     }
 }
 

@@ -1569,7 +1569,7 @@ occurrence, and putting the previous state back. The rules answer against a real
   implemented and the gate holds them to cell closure and footprint completeness; the other
   seven owe their own evidence, so this risk is reduced rather than retired.
 
-### R2 — Solver quality is open-ended work — *measured in M6, baselines still owed*
+### R2 — Solver quality is open-ended work — *baselines committed in M14 Stage 6; the risk itself stays open*
 
 "Generate a timetable" is binary; "generate a timetable a timetabler accepts" is years of
 refinement, and incumbents have had decades. **Mitigation:** benchmark fixtures with
@@ -1595,6 +1595,22 @@ fixtures at seed 42, with determinism evidence. Two things it shows: every fixtu
 inputs reaches `0, 0, 0` complete, and **the soft column is zero everywhere because no soft rule
 exists** — nothing in that table says anything about quality. `evara bench` and the committed
 baselines are M14 Stage 6, and R2 is discharged there and not before.
+
+> **M14 Stage 6 paid the mitigation. ✅** `evara bench` exists and **fifty baselines are
+> committed** — all thirty-five catalogue fixtures under the nine mandatory rules, twelve small
+> ones under all twenty-two, and three benchmark-scale ones — verified by
+> `every_committed_baseline_is_met` on every build and by `evara bench --verify` by hand.
+> [BENCHMARKS.md](BENCHMARKS.md) is the record. A baseline compares **counters and scores and never
+> elapsed time**, the placement figures are a floor and a ceiling and the score is a floor so a real
+> improvement cannot fail the suite, and nine negative controls assert the comparison can actually
+> fail. There is no `--bless`: a baseline is edited by hand in the commit that moved it.
+>
+> **The mitigation is discharged; the risk is not closed.** What was owed was *"progress and
+> regressions measurable rather than argued about"*, and that is now true. What R2 is *about* —
+> *"generate a timetable a timetabler accepts is years of refinement"* — is unchanged, and a
+> baseline being met is a floor having been reached and not a statement that any of these
+> timetables is good. The honest status is: **the measurement gap is closed, the quality problem
+> is open**, and it stays on this list for that reason rather than being ticked off.
 
 ### R3 — Constraint count is the real scope
 

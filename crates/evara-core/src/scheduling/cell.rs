@@ -273,6 +273,51 @@ impl CellKey {
         }
     }
 
+    /// Whether one section's occurrences could contribute to this cell **at all**.
+    ///
+    /// # What this answers, and what it deliberately over-approximates
+    ///
+    /// A footprint says which cells an occurrence is in *as the arrangement stands*. This says
+    /// which cells it could **ever** be in, over every placement it could take — so for every
+    /// cell rule and every occurrence `a` of a section,
+    ///
+    /// > `footprint(any arrangement, a) ⊆ { K : K.could_hold(…) }`
+    ///
+    /// which differential property C asserts over the catalogue rather than taking on trust. The
+    /// containment holds because a cell rule's footprint is built from the section's own
+    /// `teachers` and `audience`: an occurrence is in a cell only through an entity it has.
+    ///
+    /// It is a deliberate **over**-approximation on two axes, and over-approximating is the safe
+    /// direction for the caller it has:
+    ///
+    /// - **the day is ignored**, because the occurrence could be placed on any day;
+    /// - **the subject is ignored**, so a [`CellKind::GroupSubjectDay`] cell of another subject
+    ///   matches when the group is right. Narrowing it would mean restating `max-per-day`'s key
+    ///   here, which would make this a second opinion about that rule rather than a projection
+    ///   of it.
+    ///
+    /// # Why anything needs it
+    ///
+    /// `IncrementalScorer::relief_is_candidate_independent_for` bounds the relief one unplaced
+    /// occurrence can obtain from a rule whose relief depends on *where* it goes, by summing what
+    /// that rule currently charges over the cells the occurrence could reach. A superset of those
+    /// cells gives a larger bound, which makes the certificate decline more often and can never
+    /// make it accept wrongly.
+    ///
+    /// The entity lists are passed as dense indices rather than read from a
+    /// [`SectionFact`](super::SectionFact) so that this module keeps depending on nothing: a
+    /// `CellKey` is a key and knows about no other part of a problem.
+    #[must_use]
+    pub fn could_hold(&self, section_at: u32, teachers: &[u32], audience: &[u32]) -> bool {
+        match self.kind {
+            CellKind::TeacherDay | CellKind::TeacherCycle => teachers.contains(&self.entity),
+            CellKind::GroupDay | CellKind::GroupCycle | CellKind::GroupSubjectDay => {
+                audience.contains(&self.entity)
+            }
+            CellKind::Section => self.entity == section_at,
+        }
+    }
+
     /// Whether the day is present exactly when the kind requires one.
     ///
     /// A per-day cell with no day, or a cycle-wide cell carrying one, would make two different

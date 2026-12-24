@@ -1103,7 +1103,7 @@ that *can* gate are the counters above.
 | **3** | `preferred-time`; the availability fixture | **D52** |
 | **4** | `LocalSearch`, LAHC, the move set, `SolveLimits` and `SolveStatistics` counters, Phase C, the monotonicity test | — (next) |
 | **5** | `spread-across-days`, `max-per-day`, `teacher-max-consecutive`, `teacher-min-gaps`, `group-min-gaps`, `teacher-room-stability`, `subject-time-window`, `teacher-free-day`, `free-block`. One per commit, one fixture each | **D51** for `spread-across-days` alone; `SectionFact::subject` lands with the first of them |
-| **6** | `evara bench`, committed per-fixture baselines (closing **R2**), the score breakdown by family in the Generate screen and the findings panel | Stages 3–5 |
+| **6** ✅ | `evara bench`, committed per-fixture baselines (closing **R2**), the score breakdown by family in the Generate screen and the findings panel — plus two measured optimisations, the arithmetic inventory's enforcement and the JSON Schema decision. §19 | — |
 
 The probe-cost measurement §4.2 promised is **done** and is in `stage2_budget.rs` rather than
 in `evara bench`, which is still Stage 6's. §16 carries the figures.
@@ -1513,5 +1513,67 @@ different budget, and `max_candidate_evaluations` is reached in none of them.
   those three are not monotonic. A completeness limit, reported truthfully, never as
   impossibility. ADR 0073 §5.
 - **M14 is not complete.** Stage 6 — `evara bench`, committed baselines, the score breakdown by
-  family — remains.
+  family — remains. *(It landed; §19 below is the record.)*
 
+
+---
+
+## 19. What Stage 6 built, and §15.2 answered
+
+Stage 6 is the last of the six. It adds **no constraint type, no move family, no solver algorithm,
+no migration, no dependency and no capability**, and it closes M14.
+[BENCHMARKS.md](BENCHMARKS.md) is the measurement record,
+[adr/0074](adr/0074-the-construction-certificate-is-asked-per-occurrence.md),
+[adr/0075](adr/0075-the-scoring-entry-point-inventory-is-enforced.md) and
+[adr/0076](adr/0076-the-parameter-parser-stays-dependency-free.md) are the decisions, and
+`prompt-runs/M14-STAGE6-COMPLETION-REPORT.md` is the full account.
+
+### 19.1 §15.2's acceptance criteria, answered
+
+| | Criterion | State |
+| --- | --- | --- |
+| 1 | a `DISCOURAGED` slot is avoided when an alternative exists, and the finding says so in the rule's own words | ✅ Stage 3's `preferred-time`, optimised by Stage 4's search; `explain()` is the rule's own |
+| 2 | a teacher over a stored ceiling is reported; a course short of its target is reported | ✅ Stage 2's `teacher-max-per-day`, `teacher-max-per-cycle`, `periods-per-cycle` |
+| 3 | repeated lessons of one course spread across days with no per-school rule hand-written | ✅ Stage 5's `spread-across-days`, pair semantics (**D51**) |
+| 4 | every fixture's committed baseline is met or beaten; determinism holds | ✅ fifty baselines, verified on every build; determinism asserted separately |
+| 5 | **no generated timetable breaks a hard rule**, asserted from outside the engine | ✅ every baseline comparison re-runs the reference evaluator and fails on a disagreement |
+| 6 | the local search's returned best is **never worse** than the construction it started from | ✅ `the_returned_best_is_never_worse_than_the_construction_it_started_from`, and every baseline carries both floors |
+| 7 | the differential gate green, property 4's exemption list still empty, and D50's two cell properties asserted beside the five | ✅ 38 differential tests, `EXEMPT_FROM_COVERAGE` empty, properties A and B green over all twenty-two |
+
+### 19.2 Where §12's measurements became baselines
+
+§12 said *"these are measurements of the construction solver as it stands today, not targets.
+Stage 6 turns the ones worth committing into baselines."* It also said *"`medium` is the only
+fixture where a committed baseline would mean anything today; the rest reach a perfect score in a
+handful of evaluations."*
+
+**That turned out to be half right, and the correction is worth stating.** Under the nine mandatory
+rules it is true — twenty of the twenty-four fixtures §12 measured reach `0, 0, 0` in single-digit
+candidate evaluations. What makes a baseline mean something on those fixtures is the **rule set**,
+not the fixture: under all twenty-two, `four-a-cycle-one-day` and `no-free-block` have real scores,
+real counters and real regressions available to them. So the committed set is thirty-five fixtures
+under `defaults` **and** twelve small ones under `all`, and the second group is where the thirteen
+optional rules are guarded.
+
+### 19.3 The three risks §14.2 left to Stage 6
+
+| | |
+| --- | --- |
+| **R2** | mitigation **discharged**: `evara bench` exists, fifty baselines are committed and verified on every build. The risk itself stays open, because a floor being reached is not a statement that a timetable is good |
+| **Probe cost of a cell rule** (*"new, unmeasured"*) | **measured**, and the estimate was wrong in an interesting direction: a cell rule's probe cost is 5–15% of a probe and the *local* rules' narrowed queries are 75–87%. §4.2's cost paragraph worried about the wrong half |
+| **Weight calibration** (*"thirteen rules at weight 1 will not produce a sensible trade-off"*) | **confirmed and left as data.** It is true, and the mitigation is still the one §14.2 named: the weights are data a school changes, and all thirteen ship off. Stage 6 adds `--weight` so the trade-off can be measured, and deliberately ships **no** recommended profile — `CONSTRAINTS.md` §5 refuses one and a benchmark configuration is not one |
+
+### 19.4 What Stage 6 did not do
+
+- **No migration and no persisted-format change.** `V18` is untouched, `SearchTermination` is still
+  unpersisted, and **D53** is still M15's: a stored run reports the optimisation figures as *not
+  recorded* and never as zero.
+- **No new constraint type.** Twenty-two, of fifty-four catalogued. Not commercial parity.
+- **No new move family and no change to LAHC.** The Stage 4 budgets are unchanged, because on every
+  fixture measured a larger one buys nothing.
+- **No validator dependency.** ADR 0076 is the comparison and the decision; the parity suite is
+  what carries the weight instead.
+- **No GUI acceptance testing.** Manual acceptance remains M22's.
+- **The cross-campus limitation stands**, unchanged from ADR 0073 §3: a teacher working two bell
+  schedules on one day has their runs and free time measured **per lane**, and the two gap rules
+  **over-report** rather than under-report. Nothing in Stage 6 narrows or widens it.

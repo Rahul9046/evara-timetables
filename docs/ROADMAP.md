@@ -1346,7 +1346,7 @@ is the matching policy, in one sentence: *a code matches, a name asks*.
 
 ## After Milestone 1 — the proposed remaining roadmap
 
-**M13 is implemented; M14 onwards are approved and not yet started.** The full analysis, with
+**M13 and M14 are implemented; M15 onwards are approved and not yet started.** The full analysis, with
 the repository evidence behind every row and the competitor documentation behind every
 comparison, is
 [POST-M12-FUNCTIONAL-GAP-ANALYSIS.md](POST-M12-FUNCTIONAL-GAP-ANALYSIS.md). What follows is
@@ -1355,7 +1355,7 @@ its conclusion, not a second version of its reasoning.
 | | Milestone | Scope in one line | Migration | Complexity |
 | --- | --- | --- | --- | --- |
 | **M13** | ✅ Constraint configuration surface | the screens Phase 4 owed — severity, weight, term, parameters from each type's JSON Schema. Nine commands, no migration. [adr/0069](adr/0069-the-configuration-surface-reads-the-registry.md) | — | **S** |
-| **M14** | **Soft constraints *and* local search** — ◐ **Stages 1–5 of 6 done** | **thirteen** soft/medium types (the catalogue's count, not the eleven this row used to carry), LAHC behind the existing `SolverEngine` seam, and `evara bench` with committed baselines (**R2**). [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) | — | **XL** |
+| **M14** | **Soft constraints *and* local search** — ✅ **done** | **thirteen** soft/medium types (the catalogue's count, not the eleven this row used to carry), LAHC behind the existing `SolverEngine` seam, and `evara bench` with committed baselines (**R2**). [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) | — | **XL** |
 | **M15** | Relationships, resources, non-lesson activities, multi-campus | `line` + `same-period`, `activity_link`, `resource-clash`, room candidates, `activity.kind` for assemblies and duties, campus travel, the first narrowable type | `V19` | **L** |
 | **M16** | Individual student sectioning and course requests | `course_request`, a sectioning solver, elective-line generation, request reports | `V20` | **XL** |
 | **M17** | Solver intelligence | alternatives by multi-start, relaxation-based suggestions (SOLVER.md §8 Layer 3), conflicting-pair identification, scale | — | **L** |
@@ -1376,7 +1376,7 @@ and `max_periods_per_week` — and discards all three, because no soft constrain
 and nothing optimises. M13 makes a soft level *configurable*; it does not make one *mean*
 anything, and nothing in this repository should say otherwise until M14 lands.
 
-### M14 — six stages, the first five done
+### M14 — six stages, all six done
 
 [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) is the
 plan and the evidence.
@@ -1388,7 +1388,36 @@ plan and the evidence.
 | 3 | `preferred-time` | ✅ **done** — **D52 resolved** |
 | 4 | LAHC local search and the move set | ✅ **done** — **D39's optimisation requirement satisfied**, **D53 raised** |
 | 5 | The remaining nine distribution and comfort rules | ✅ **done** — **D51 resolved**, **D40 resolved** |
-| 6 | `evara bench`, committed baselines, the score breakdown by family | **next**, and the last |
+| 6 | `evara bench`, committed baselines, the score breakdown by family | ✅ **done** — **R2 closed**; D53 carried to M15 |
+
+**Stage 6 closed M14.** `evara bench` measures the production path — the fixture generator,
+`Registry::compile`, `check_arithmetic` and `generate_with` — with the timings taken **around** the
+engine and construction separated from search by running twice at one seed. **Fifty committed
+baselines** close **R2**, the risk that solver quality is open-ended and unmeasured: all
+thirty-five catalogue fixtures under the nine mandatory rules, twelve small ones under all
+twenty-two, and three of the five new benchmark-scale fixtures, verified on every build. A baseline
+compares counters and scores and **never** elapsed time.
+
+Two measured optimisations, **both chosen by profiling and neither changing a score**: the probe's
+dominant cost turned out to be the *local* rules' narrowed queries (75–87%, against 0.5% for the
+cell machinery Stage 5 added), and `measure` was paying it twice across two arrangement states; and
+the construction's early-exit certificate is now asked **per occurrence** rather than per
+configuration, because a relieved rule can only be relieved where it is already charging. On
+`medium`, `teacher-min-gaps` went from 369 432 candidate evaluations and 2.27 s to **58 851 and
+0.33 s** and `free-block` from 4.65 s to **1.06 s**, with every score identical.
+[adr/0074](adr/0074-the-construction-certificate-is-asked-per-occurrence.md) is the record and
+[BENCHMARKS.md](BENCHMARKS.md) the figures.
+
+Also Stage 6's: the **score breakdown by family** in the Generate screen and the findings panel,
+grouped by `ConstraintType::family` and never recombined in TypeScript; the arithmetic gate's
+caller list **enforced** rather than written in prose
+([adr/0075](adr/0075-the-scoring-entry-point-inventory-is-enforced.md)); and the decision **not**
+to add a JSON Schema validator, with the comparison
+([adr/0076](adr/0076-the-parameter-parser-stays-dependency-free.md)). **No migration, no new
+dependency, no new capability, and the Stage 4 budgets unchanged.**
+
+**M14 implements 22 of the 54 catalogued constraint types.** That is not commercial parity and
+nothing in this repository says it is.
 
 **Stage 5 took the registry to twenty-two implemented types** — nine mandatory and **thirteen**
 optional, every optional one still off until a row turns it on, so installing this build changes

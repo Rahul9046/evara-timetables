@@ -1,15 +1,16 @@
-//! The solver limit flags, parsed in one place for the two commands that take them.
+//! The solver limit flags, parsed in one place for the three commands that take them.
 //!
 //! # Why this module exists
 //!
-//! `evara generate` and `evara save` take the identical set of limit flags, and they must:
-//! the two commands differ in whether they write, not in how the engine is configured, and a
-//! user who has learnt one should not find the other spelled differently. Before M14 Stage 4
+//! `evara generate`, `evara save` and `evara bench` take the identical set of limit flags,
+//! and they must: the three differ in whether they write and in what they report, not in how the
+//! engine is configured, and a user who has learnt one should not find another spelled
+//! differently. Before M14 Stage 4
 //! that was three flags duplicated across two `match` arms, which was survivable. Stage 4 makes
 //! it six, and six duplicated arms is how `--max-unimproved-moves` ends up meaning one thing in
 //! one command and another in the other.
 //!
-//! So the arm is written once here and both parsers call it. The same reasoning
+//! So the arm is written once here and every parser calls it. The same reasoning
 //! `evara_solver::SolveLimits` itself is built on — one definition, several callers — applied to
 //! the surface that fills it in.
 
@@ -67,7 +68,7 @@ fn number<'a, T: std::str::FromStr>(
 ///
 /// Listed rather than derived, because the match in [`take`] cannot be enumerated at runtime.
 /// What keeps the two in step is the pair of tests: one drives every name here through [`take`]
-/// and checks it is recognised, the other checks both commands document every one.
+/// and checks it is recognised, the other checks every command documents every one.
 #[cfg(test)]
 const FLAGS: &[&str] = &[
     "--max-candidates",
@@ -113,13 +114,37 @@ mod tests {
     }
 
     #[test]
+    fn the_documented_defaults_are_the_shipped_defaults() {
+        // **A defect M14 Stage 6 found by doing what §11 asked**: *"Verify actual current
+        // defaults against the code before benchmarking."* Both usage texts said
+        // `--history-length` defaults to 500 and `SolveLimits::DEFAULT` has said 200 since Stage
+        // 4 chose it by measurement — so every reader of either command's help was told the
+        // wrong figure for the one parameter Late Acceptance Hill Climbing has.
+        //
+        // Three usage texts now quote it, so the figure is asserted against the constant rather
+        // than against itself: a future change to the default that forgot a help text fails here.
+        for (command, usage) in [
+            ("generate", crate::generate::USAGE),
+            ("save", crate::save::USAGE),
+            ("bench", crate::bench::USAGE),
+        ] {
+            let said = format!("Default {}.", SolveLimits::DEFAULT.late_acceptance_history);
+            assert!(
+                usage.contains(&said),
+                "`evara {command}` does not document {said:?}, which is the shipped default",
+            );
+        }
+    }
+
+    #[test]
     fn both_commands_document_every_limit_flag() {
-        // One parser, two usage texts. A flag the parser accepts and a command does not mention
+        // One parser, three usage texts. A flag the parser accepts and a command does not mention
         // is a flag nobody can find, which is the failure the shared parser was meant to end
         // rather than merely halve.
         for (command, usage) in [
             ("generate", crate::generate::USAGE),
             ("save", crate::save::USAGE),
+            ("bench", crate::bench::USAGE),
         ] {
             for flag in FLAGS {
                 assert!(

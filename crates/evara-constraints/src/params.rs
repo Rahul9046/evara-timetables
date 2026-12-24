@@ -291,14 +291,19 @@ pub fn schema_of(constraint_type: ConstraintType) -> &'static str {
 ///
 /// # Validated against the schema's intent, not by a schema engine
 ///
-/// There is no JSON Schema validator in the dependency tree, and adding one to validate two
-/// shapes — an empty object, and an object with one optional boolean — would be a licence
-/// review and a dependency for no gain. What the schemas above are *for* is the configuration
-/// form; what a write needs is this function, and the two are kept honest by a test that reads
-/// each schema's declared `properties` and asserts this parser accepts exactly those.
+/// There is no JSON Schema validator in the dependency tree, and
+/// [ADR 0076](../../../../docs/adr/0076-the-parameter-parser-stays-dependency-free.md) is the
+/// review that decided to keep it that way now that **eleven** of the twenty-two types are
+/// parameterised. The decisive argument is not size or licence: two of the eight constructs these
+/// schemas use — nullability and UUID format — are not expressible as assertions in draft
+/// 2020-12, so a validator would leave both hand-written here and the choice is *"a parser"*
+/// against *"a parser **and** a validator"*.
 ///
-/// When a third parameterised type arrives, that calculus changes and a validator earns its
-/// place. Recorded here so the decision is visible rather than inferred from its absence.
+/// What keeps the two honest is the parity suite in this module's tests, which drives **every**
+/// bound, enumeration, required field, array and nullable field **from the schema** through this
+/// parser — the boundary value accepted and one step outside refused, in both directions. ADR
+/// 0076 §4 states the conditions under which the decision should be revisited; *"a third
+/// parameterised type"*, which the previous note named, turned out to be the wrong trigger.
 ///
 /// # Errors
 ///
@@ -1025,5 +1030,327 @@ mod tests {
         let error =
             parse(ConstraintType::TeacherClash, "{\"allowBreakSpan\": true}").expect_err("refused");
         assert!(error.to_string().contains("not a parameter"));
+    }
+
+    // ===================================================================================
+    // Schema/parser parity at the level of the *constraints*, not only the field names
+    // ===================================================================================
+    //
+    // M14 Stage 6 §18 reviewed whether a standards-compliant JSON Schema validator should be
+    // added now that eight of the twenty-two types are parameterised and three take arrays. The
+    // decision — ADR 0076 — was to keep the dependency-free parser and make these tests carry
+    // the weight a validator would have carried. These are that strengthening: every bound,
+    // every enumeration and every required field in every schema is driven through the parser
+    // **from the schema**, so a schema that declares a limit the parser does not enforce is a
+    // test failure rather than a latent divergence.
+
+    /// Every `(type, field, property)` the registry declares.
+    ///
+    /// Read from the schemas rather than listed, which is the whole technique: a parameter added
+    /// to a schema is automatically covered by every test below, and one added to the parser
+    /// without a schema is caught by `the_parser_accepts_exactly_the_fields_the_schema_declares`.
+    fn declared_properties() -> Vec<(ConstraintType, String, serde_json::Value)> {
+        let mut found = Vec::new();
+        for kind in ConstraintType::all() {
+            let schema: serde_json::Value =
+                serde_json::from_str(schema_of(*kind)).expect("the schema parses");
+            let Some(properties) = schema["properties"].as_object() else {
+                continue;
+            };
+            for (field, property) in properties {
+                found.push((*kind, field.clone(), property.clone()));
+            }
+        }
+        found
+    }
+
+    /// The whole object for one type with `field` set to `value`, completing any required peers.
+    fn object_with(kind: ConstraintType, field: &str, value: &str) -> String {
+        let schema: serde_json::Value =
+            serde_json::from_str(schema_of(kind)).expect("the schema parses");
+        complete_object(kind, &schema, field, value)
+    }
+
+    #[test]
+    fn every_numeric_bound_the_schema_declares_is_enforced_by_the_parser() {
+        // **The clause a validator would have given for free.** `minimum` and `maximum` appear
+        // ten times each across the registry and are not decoration: half of R13's proof that a
+        // score cannot overflow is that one violation contributes at most
+        // `MAX_WEIGHT x MAX_PERIODS`, and the schema plus `parse` is where the second factor is
+        // enforced. A schema that declared a bound the parser ignored would leave that
+        // arithmetic resting on nothing.
+        //
+        // Both sides are checked: the boundary value itself is **accepted** and one step outside
+        // is **refused**. Checking only the refusal would pass for a parser that rejected
+        // everything.
+        let mut checked = 0_usize;
+        for (kind, field, property) in declared_properties() {
+            let numeric = matches!(property["type"].as_str(), Some("integer" | "number"));
+            if !numeric {
+                continue;
+            }
+            if let Some(minimum) = property["minimum"].as_i64() {
+                let at = object_with(kind, &field, &minimum.to_string());
+                assert!(
+                    parse(kind, &at).is_ok(),
+                    "{} declares `{field}` with a minimum of {minimum} and the parser refused \
+                     that very value: {at}",
+                    kind.key()
+                );
+                let below = object_with(kind, &field, &(minimum - 1).to_string());
+                assert!(
+                    parse(kind, &below).is_err(),
+                    "{} declares `{field}` with a minimum of {minimum} and the parser accepted \
+                     {}",
+                    kind.key(),
+                    minimum - 1
+                );
+                checked += 1;
+            }
+            if let Some(maximum) = property["maximum"].as_i64() {
+                let at = object_with(kind, &field, &maximum.to_string());
+                assert!(
+                    parse(kind, &at).is_ok(),
+                    "{} declares `{field}` with a maximum of {maximum} and the parser refused \
+                     that very value: {at}",
+                    kind.key()
+                );
+                let above = object_with(kind, &field, &(maximum + 1).to_string());
+                assert!(
+                    parse(kind, &above).is_err(),
+                    "{} declares `{field}` with a maximum of {maximum} and the parser accepted \
+                     {}",
+                    kind.key(),
+                    maximum + 1
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            checked >= 20,
+            "only {checked} numeric bounds were exercised; the registry declares at least twenty, \
+             so this test has stopped reading the schemas"
+        );
+    }
+
+    #[test]
+    fn every_enumeration_the_schema_declares_is_enforced_by_the_parser() {
+        // The second construct a validator would have covered. Every value in an `enum` is
+        // accepted and a value outside it is refused — and the refusal matters more than it
+        // looks: an unrecognised `sense` or `scope` silently defaulting would change which
+        // lessons a rule charges for.
+        let mut checked = 0_usize;
+        for (kind, field, property) in declared_properties() {
+            let Some(choices) = property["enum"].as_array() else {
+                continue;
+            };
+            for choice in choices {
+                let json = object_with(kind, &field, &choice.to_string());
+                assert!(
+                    parse(kind, &json).is_ok(),
+                    "{} declares `{field}` may be {choice} and the parser refused it",
+                    kind.key()
+                );
+                checked += 1;
+            }
+            let outside = object_with(kind, &field, "\"NOT-A-VALUE\"");
+            assert!(
+                parse(kind, &outside).is_err(),
+                "{} accepted a value outside `{field}`'s enumeration",
+                kind.key()
+            );
+        }
+        assert!(checked > 0, "no enumeration was exercised");
+    }
+
+    #[test]
+    fn every_required_field_the_schema_declares_is_required_by_the_parser() {
+        // `required` appears seven times, and it is the construct whose absence is least visible:
+        // a parser that treated a required field as optional would silently substitute a default
+        // for something the school was asked to state, which is the behaviour
+        // `malformed_parameters_are_refused_with_a_reason_rather_than_defaulted` exists to
+        // prevent in its other form.
+        let mut checked = 0_usize;
+        for kind in ConstraintType::all() {
+            let schema: serde_json::Value =
+                serde_json::from_str(schema_of(*kind)).expect("the schema parses");
+            let Some(required) = schema["required"].as_array() else {
+                continue;
+            };
+            let names: Vec<&str> = required
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            assert!(!names.is_empty(), "{}: an empty `required`", kind.key());
+
+            for omitted in &names {
+                // Every required field except this one, which is the minimal object that is
+                // still incomplete.
+                let parts: Vec<String> = names
+                    .iter()
+                    .filter(|name| *name != omitted)
+                    .map(|name| {
+                        let sample = sample_for(*kind, &schema["properties"][*name], name);
+                        format!("\"{name}\": {sample}")
+                    })
+                    .collect();
+                let json = format!("{{{}}}", parts.join(", "));
+                assert!(
+                    parse(*kind, &json).is_err(),
+                    "{} declares `{omitted}` required and the parser accepted {json}",
+                    kind.key()
+                );
+                checked += 1;
+            }
+            // And the complete object is accepted, so the test above is about the omission and
+            // not about the parser refusing this shape generally.
+            let parts: Vec<String> = names
+                .iter()
+                .map(|name| {
+                    let sample = sample_for(*kind, &schema["properties"][*name], name);
+                    format!("\"{name}\": {sample}")
+                })
+                .collect();
+            let complete = format!("{{{}}}", parts.join(", "));
+            assert!(
+                parse(*kind, &complete).is_ok(),
+                "{} refused an object holding every field it requires: {complete}",
+                kind.key()
+            );
+        }
+        assert!(
+            checked >= 5,
+            "only {checked} required fields were exercised"
+        );
+    }
+
+    #[test]
+    fn every_array_parameter_refuses_a_scalar_and_a_wrongly_typed_item() {
+        // The construct Stage 5 added, and the one a validator would most plausibly have been
+        // bought for. `items` is a single scalar schema in all three cases — ADR 0073's
+        // deliberate narrowness — so the checks are: a bare scalar where an array belongs, and an
+        // item of the wrong type inside the array.
+        let mut checked = 0_usize;
+        for (kind, field, property) in declared_properties() {
+            if property["type"].as_str() != Some("array") {
+                continue;
+            }
+            let scalar = object_with(kind, &field, "1");
+            assert!(
+                parse(kind, &scalar).is_err(),
+                "{} declares `{field}` an array and the parser accepted a bare number",
+                kind.key()
+            );
+            // The wrong item type, chosen as the one the item schema is not.
+            let wrong = if property["items"]["type"].as_str() == Some("string") {
+                "[1]"
+            } else {
+                "[\"x\"]"
+            };
+            let json = object_with(kind, &field, wrong);
+            assert!(
+                parse(kind, &json).is_err(),
+                "{} declares `{field}`'s items and the parser accepted {json}",
+                kind.key()
+            );
+            // `minItems` is what makes "nonempty" a schema fact rather than only a parser one,
+            // and an empty selection is the shape that matters: a window naming no subject would
+            // apply to nothing, which is a rule somebody configured and that does nothing.
+            if let Some(minimum) = property["minItems"].as_u64()
+                && minimum > 0
+            {
+                let empty = object_with(kind, &field, "[]");
+                assert!(
+                    parse(kind, &empty).is_err(),
+                    "{} declares `{field}` needs at least {minimum} item(s) and the parser                      accepted an empty array",
+                    kind.key()
+                );
+            }
+            checked += 1;
+        }
+        assert_eq!(
+            checked, 2,
+            "the registry declares exactly two array parameters, both on `subject-time-window` — \
+             `subjects` and `periodOrdinals` — and this test found {checked}. A third is a new \
+             construct for the generated form, and ADR 0073's deliberate narrowness there wants \
+             re-examining before one is added"
+        );
+    }
+
+    #[test]
+    fn every_parameter_whose_choices_come_from_the_school_says_where() {
+        // `x-evara-choices` is the one vendor construct in these schemas, and it exists because
+        // *a schema cannot know a school's subjects*: it names **which list** and the Constraints
+        // area supplies the options. An array of identifiers that did not say where its choices
+        // come from would be drawn as a free-text box somebody pastes a UUID into, which is not a
+        // subject picker.
+        for (kind, field, property) in declared_properties() {
+            if property["type"].as_str() != Some("array") {
+                continue;
+            }
+            if property["items"]["type"].as_str() != Some("string") {
+                continue;
+            }
+            assert!(
+                property["x-evara-choices"].is_string(),
+                "{} declares `{field}` as an array of strings and does not say where its choices \
+                 come from, so the generated form has no list to draw",
+                kind.key()
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrongly_typed_value_is_refused_for_every_field_the_registry_declares() {
+        // The broadest of the parity checks, and the cheapest: for every declared field, a value
+        // of a type the schema does not declare is refused. A parser that read a boolean out of
+        // a string, or a count out of `true`, would be accepting a configuration the form could
+        // never have produced and the screen could never show back.
+        for (kind, field, property) in declared_properties() {
+            let declared = property["type"].as_str().unwrap_or("");
+            // An object is a type no parameter has and every parser arm should refuse.
+            let json = object_with(kind, &field, "{}");
+            assert!(
+                parse(kind, &json).is_err(),
+                "{} accepted an object for `{field}`, which it declares as {declared}",
+                kind.key()
+            );
+            // And a string where a number or a boolean belongs.
+            if matches!(declared, "integer" | "number" | "boolean") {
+                let json = object_with(kind, &field, "\"1\"");
+                assert!(
+                    parse(kind, &json).is_err(),
+                    "{} accepted a string for `{field}`, which it declares as {declared}",
+                    kind.key()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_field_the_schema_marks_nullable_accepts_null() {
+        // §19's *null versus omitted*. `maxPeriods` is the one field where `null` is the explicit
+        // *"no override"* — a form that clears the input sends it, and reading it as an error
+        // would make clearing the box impossible. Every other field refuses it, because a null
+        // there is a value nobody stated rather than a stated absence.
+        for (kind, field, _) in declared_properties() {
+            let json = object_with(kind, &field, "null");
+            let nullable = field == "maxPeriods"
+                || (kind == ConstraintType::TeacherMinGaps && field == "maxGapsPerDay")
+                || (kind == ConstraintType::GroupMinGaps && field == "maxGapsPerDay");
+            if nullable {
+                assert!(
+                    parse(kind, &json).is_ok(),
+                    "{} should accept a null `{field}` as the stated absence of an override",
+                    kind.key()
+                );
+            } else {
+                assert!(
+                    parse(kind, &json).is_err(),
+                    "{} accepted a null `{field}`, which is not a value anything stated",
+                    kind.key()
+                );
+            }
+        }
     }
 }

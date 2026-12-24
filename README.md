@@ -41,6 +41,7 @@ with the solver and constraint engine compiled in rather than running as a servi
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | System shape, layering rules, what the current repository gets wrong |
 | [DATA-MODEL.md](docs/DATA-MODEL.md) | SQLite schema, domain boundaries, calendar/cycle model |
 | [SOLVER.md](docs/SOLVER.md) | Solver architecture, scoring, manual-move validation, repair, infeasibility explanation |
+| [BENCHMARKS.md](docs/BENCHMARKS.md) | What `evara bench` measures, the committed per-fixture baselines and what they do and do not guarantee |
 | [CONSTRAINTS.md](docs/CONSTRAINTS.md) | Constraint registry, levels, vendor mapping |
 | [PROJECT-FORMAT.md](docs/PROJECT-FORMAT.md) | The portable `*.evara` transfer format: container, integrity, export, import, replacement, recovery |
 | [IMPORT.md](docs/IMPORT.md) | Importing a roster from a spreadsheet: formats, mapping, matching |

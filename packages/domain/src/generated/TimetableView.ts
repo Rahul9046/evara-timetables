@@ -2,6 +2,7 @@
 import type { FindingCounts } from "./FindingCounts";
 import type { FindingView } from "./FindingView";
 import type { RunView } from "./RunView";
+import type { ScoreBreakdownView } from "./ScoreBreakdownView";
 import type { ScoringView } from "./ScoringView";
 import type { SharedEntity } from "./SharedEntity";
 import type { TimetableProjection } from "./TimetableProjection";
@@ -56,6 +57,14 @@ findings: Array<FindingView>,
  * How many findings there are at each level.
  */
 counts: FindingCounts, 
+/**
+ * The same findings attributed to the families that produced them.
+ *
+ * `null` when there is no score to break down at all, which is a timetable that has never
+ * been scored — a different state from one whose score is nought. See
+ * [`ScoreBreakdownView`] for the four states and which field distinguishes each.
+ */
+breakdown: ScoreBreakdownView | null, 
 /**
  * How the engine ran, where a run is recorded.
  */

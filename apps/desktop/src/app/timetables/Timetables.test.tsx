@@ -136,6 +136,9 @@ function aView(over: Partial<TimetableView> = {}): TimetableView {
     storedEntries: 6,
     findings: [],
     counts: { hard: 0, medium: 0, soft: 0, unknown: 0 },
+    // M14 Stage 6's breakdown. `null` is the state a timetable that has never been scored is
+    // in, which is what these fixtures are describing.
+    breakdown: null,
     run: null,
     ...over,
   };

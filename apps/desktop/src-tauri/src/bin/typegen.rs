@@ -689,9 +689,10 @@ fn timetables() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
         GenerateStatus, OptimisationEvent, ProgressEvent, SavedView, ValidationView,
     };
     use evara_desktop_lib::commands::views::{
-        DeletedView, OptimisationView, OutcomeView, RunView, ScoringView, SharedEntity,
-        TimetableSummary, TimetableView, UnscheduledView,
+        DeletedView, OptimisationView, OutcomeView, RunView, ScoreBreakdownView, ScoringView,
+        SharedEntity, TimetableSummary, TimetableView, UnscheduledView,
     };
+    use evara_report::breakdown::{BreakdownTotal, FamilyScore};
     use evara_report::findings::{FindingCounts, FindingEntity, FindingSource, FindingView};
     use evara_report::projection::{
         CellContent, CellLines, GridConflict, GridPanel, LessonFlags, PinReason, ProjectedCellRef,
@@ -752,6 +753,12 @@ fn timetables() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
         OptimisationView,
         RunView,
         DeletedView,
+        // The score attributed to the families that produced it -- M14 Stage 6. The grouping
+        // is `ConstraintType::family`'s and is never restated in TypeScript, which is ADR
+        // 0069's rule about the configuration surface applied to the findings surface.
+        ScoreBreakdownView,
+        FamilyScore,
+        BreakdownTotal,
         // Manual editing — M9A. Every verdict in here is the registry's; the interface
         // renders them and computes none.
         EditStateView,

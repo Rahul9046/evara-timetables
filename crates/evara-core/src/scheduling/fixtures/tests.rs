@@ -1989,3 +1989,242 @@ fn first_period_intervals(problem: &Problem) -> BTreeSet<(u16, u16)> {
         })
         .collect()
 }
+
+// =======================================================================================
+// The benchmark-scale fixtures
+// =======================================================================================
+
+/// Every benchmark-scale fixture at one seed.
+fn scale_fixtures() -> Vec<SchedulingFixture> {
+    FixtureKind::benchmarks()
+        .iter()
+        .map(|kind| kind.generate(SEED))
+        .collect()
+}
+
+#[test]
+fn the_scale_fixtures_are_not_in_the_catalogue() {
+    // The whole reason they are a second list: `all_fixtures` is swept by the differential
+    // gate, the loader tests and the solver's property tests, and a five-thousand-occurrence
+    // school in those sweeps would cost a great deal and prove nothing any of them is about. A
+    // future change that quietly extended `all()` would make every one of those sweeps
+    // dramatically slower, which is the kind of regression nobody attributes correctly.
+    let catalogue: BTreeSet<&str> = fixture_names().into_iter().collect();
+    assert_eq!(catalogue.len(), 35, "the catalogue is thirty-five fixtures");
+    for kind in FixtureKind::benchmarks() {
+        assert!(
+            !catalogue.contains(kind.name()),
+            "{} is in the catalogue, which makes every catalogue-wide sweep pay for it",
+            kind.name()
+        );
+    }
+    assert_eq!(FixtureKind::benchmarks().len(), 5);
+}
+
+#[test]
+fn a_scale_fixture_is_reachable_by_name_like_any_other() {
+    // `from_name` searches both lists, so every command that takes a fixture name takes one of
+    // these without each command needing to know there are two lists.
+    for kind in FixtureKind::benchmarks() {
+        let found = fixture(kind.name(), SEED)
+            .unwrap_or_else(|| panic!("{} should resolve by name", kind.name()));
+        assert_eq!(found.name, kind.name());
+        assert!(!found.purpose.is_empty(), "{}", kind.name());
+    }
+}
+
+#[test]
+fn the_scale_fixtures_land_near_the_sizes_they_are_named_for() {
+    // Named for a round number and generated from a class count, so the two have to be checked
+    // against each other: a change to the occurrence count or to the double-and-triple rules
+    // would otherwise leave `scale-1000` holding four hundred occurrences under a name that
+    // says otherwise. "Near" is +/- 15%, which is what *approximately* buys.
+    for (kind, target) in FixtureKind::benchmarks()
+        .iter()
+        .zip([100_usize, 500, 1000, 2000, 5000])
+    {
+        let found = kind.generate(SEED);
+        let held = found.problem().activities.len();
+        let lower = target * 85 / 100;
+        let upper = target * 115 / 100;
+        assert!(
+            (lower..=upper).contains(&held),
+            "{} holds {held} occurrences, which is outside {lower}..={upper}",
+            kind.name()
+        );
+    }
+}
+
+#[test]
+fn every_scale_fixture_is_internally_consistent_at_every_seed() {
+    // The same property the catalogue is held to, and it matters more here: these problems are
+    // generated from arithmetic over a class count rather than written out, so an off-by-one in
+    // a room index or a teacher index would produce a dangling reference rather than a compile
+    // error.
+    for seed in SEEDS {
+        for kind in FixtureKind::benchmarks() {
+            let found = kind.generate(seed);
+            assert!(
+                found.integrity().is_empty(),
+                "{} at seed {seed}: {:?}",
+                kind.name(),
+                found.integrity()
+            );
+        }
+    }
+}
+
+#[test]
+fn every_scale_fixture_is_deterministic() {
+    for seed in SEEDS {
+        for kind in FixtureKind::benchmarks() {
+            assert_eq!(
+                kind.generate(seed),
+                kind.generate(seed),
+                "{} at seed {seed} is not reproducible",
+                kind.name()
+            );
+        }
+    }
+}
+
+#[test]
+fn every_scale_fixture_carries_the_features_it_is_built_for() {
+    // The list in `scale.rs`'s header, asserted rather than described. A fixture that lost its
+    // co-teaching or its second bell schedule would still be large and would stop being the
+    // thing the benchmark matrix is a matrix of.
+    for found in scale_fixtures() {
+        let problem = found.problem();
+        let name = found.name;
+
+        assert_eq!(problem.context.campuses.len(), 2, "{name}: two campuses");
+        assert_eq!(
+            problem.context.bell_schedules.len(),
+            2,
+            "{name}: two bell schedules"
+        );
+        assert_eq!(
+            first_period_intervals(problem).len(),
+            2,
+            "{name}: the two schedules must NOT agree on when their first period runs, or the \
+             fixture would not distinguish overlapping minutes from a shared slot"
+        );
+        assert!(
+            problem.sections.iter().any(|s| s.teachers.len() > 1),
+            "{name}: co-teaching"
+        );
+        assert!(
+            problem.sections.iter().any(|s| s.audience.len() > 1),
+            "{name}: a combined class"
+        );
+        assert!(
+            problem
+                .activities
+                .iter()
+                .any(|a| a.duration.as_usize() == 2),
+            "{name}: a double period"
+        );
+        assert!(
+            problem
+                .activities
+                .iter()
+                .any(|a| a.duration.as_usize() == 3),
+            "{name}: a triple period"
+        );
+        assert!(
+            problem.rooms.iter().any(|r| r.campuses.len() > 1),
+            "{name}: a room both campuses reach"
+        );
+        assert!(
+            problem.rooms.iter().any(|r| !r.is_bookable),
+            "{name}: a room that is not bookable"
+        );
+        assert!(
+            problem
+                .teachers
+                .iter()
+                .any(|t| t.max_periods_per_day.is_some()),
+            "{name}: a stored daily ceiling"
+        );
+        assert!(
+            problem
+                .teachers
+                .iter()
+                .any(|t| t.max_periods_per_cycle.is_some()),
+            "{name}: a stored cycle ceiling"
+        );
+        assert!(
+            problem.pinned.iter().any(Option::is_some),
+            "{name}: at least one pinned placement"
+        );
+        assert_eq!(
+            problem.pinned.len(),
+            problem.activities.len(),
+            "{name}: a pinned vector must be exactly as long as the occurrence list"
+        );
+    }
+}
+
+#[test]
+fn every_scale_fixture_states_both_kinds_of_preference_and_a_refusal() {
+    // `preferred-time` reads PREFERRED and DISCOURAGED and charges nothing for UNAVAILABLE,
+    // because `entity-unavailable` already refuses that -- so a fixture for it needs all three
+    // present, and the two preferences have to compete rather than agree.
+    use crate::scheduling::availability::{AvailabilityEntity, SlotAvailability};
+    use crate::scheduling::index::TeacherIx;
+
+    for found in scale_fixtures() {
+        let problem = found.problem();
+        // `SlotAvailability` is deliberately not `Ord` -- the four states are not ranked -- so
+        // the three are counted into named flags rather than gathered into a set.
+        let (mut refused, mut asked_for, mut asked_against) = (false, false, false);
+        for at in 0..problem.timeslots.len() {
+            let slot = TimeslotIx::new(u32::try_from(at).unwrap_or(0));
+            for teacher in 0..problem.teachers.len() {
+                let entity = AvailabilityEntity::Teacher {
+                    teacher: TeacherIx::new(u32::try_from(teacher).unwrap_or(0)),
+                };
+                match problem.unavailable.status(entity, slot) {
+                    SlotAvailability::Unavailable => refused = true,
+                    SlotAvailability::Preferred => asked_for = true,
+                    SlotAvailability::Discouraged => asked_against = true,
+                    SlotAvailability::Unconstrained => {}
+                }
+            }
+        }
+        assert!(
+            refused,
+            "{}: no teacher is unavailable anywhere",
+            found.name
+        );
+        assert!(asked_for, "{}: no teacher prefers a slot", found.name);
+        assert!(
+            asked_against,
+            "{}: no teacher is discouraged from a slot",
+            found.name
+        );
+    }
+}
+
+#[test]
+fn no_scale_fixture_claims_a_timetable_exists() {
+    // `evara_core::lessons`' rule, applied to a fixture: only a solver can say a timetable
+    // exists, so a benchmark school attaches no known-feasible arrangement -- not even the
+    // comfortable ones, whose notes say "by design and not proven so".
+    for found in scale_fixtures() {
+        assert!(
+            found.expectations.feasible.is_none(),
+            "{}: a benchmark fixture must attach no arrangement",
+            found.name
+        );
+        assert!(
+            found
+                .expectations
+                .notes
+                .iter()
+                .any(|note| note.contains("not proven") || note.contains("NOT claimed")),
+            "{}: the notes must say what is not proven",
+            found.name
+        );
+    }
+}
