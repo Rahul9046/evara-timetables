@@ -498,6 +498,13 @@ fn every_move_family_can_be_generated_and_executed_by_the_production_code() {
             // Needs an arrangement with something unplaced; covered by its own test below.
             continue;
         }
+        if *family == MoveFamily::Line {
+            // Needs a problem with a binding line, which this fixture has none of -- and
+            // `MoveFamily::needs_a_line` is what keeps it out of the rotation here. Covered by
+            // `the_line_family_moves_a_whole_simultaneity_group_at_once` below, over the
+            // `elective-line` fixture.
+            continue;
+        }
         let (mv, after, score) = draw_one(problem, &rules, &start, *family, 11, 400)
             .unwrap_or_else(|| panic!("{} produced no move in 400 draws", family.key()));
 
@@ -510,6 +517,77 @@ fn every_move_family_can_be_generated_and_executed_by_the_production_code() {
         );
         assert_ne!(after, start, "{}: the move changed nothing", family.key());
     }
+}
+
+#[test]
+fn the_line_family_moves_a_whole_simultaneity_group_at_once() {
+    // M15's family, and the property that makes it worth having: `line-simultaneous` holds a
+    // group's occurrences to one start slot, so every single-occurrence family is refused for
+    // every member and a pairwise swap moves two of three. Without this family a line is frozen
+    // wherever the construction left it.
+    //
+    // What is asserted is the **shape** of what it draws — every target is a member of one
+    // simultaneity group, they all end at the same start slot, and none of them was unplaced
+    // before or after — plus the same incremental-versus-reference agreement every other family
+    // is held to.
+    let found = at("elective-line");
+    let problem = found.problem();
+    let rules = evara_constraints::Registry::defaults();
+    let start = run(
+        &ConstructionSolver,
+        problem,
+        &rules,
+        42,
+        SolveLimits::without_search(),
+    )
+    .assignment;
+
+    let (mv, after, score) = draw_one(problem, &rules, &start, MoveFamily::Line, 11, 400)
+        .expect("a line move is generated over a fixture that has a line");
+
+    assert_eq!(mv.family, MoveFamily::Line);
+    assert!(
+        mv.targets.len() >= 2,
+        "a line move is a whole group: {:?}",
+        mv.targets
+    );
+
+    // Every target is in one group of one line, and they all land on one slot.
+    let group: Vec<_> = mv.targets.iter().map(|(activity, _)| *activity).collect();
+    assert!(
+        problem.lines.iter().any(|line| line
+            .groups
+            .iter()
+            .any(|held| group.iter().all(|activity| held.contains(activity)))),
+        "the targets are not one simultaneity group: {group:?}"
+    );
+    let slots: std::collections::BTreeSet<_> = mv
+        .targets
+        .iter()
+        .map(|(_, placement)| placement.timeslot)
+        .collect();
+    assert_eq!(slots.len(), 1, "a line move puts the group in ONE slot");
+
+    // It is a relocation and never a change to the placed set, which is what makes it eligible
+    // in Phase C and what keeps `changes_placed_set` true for exactly one family.
+    for (activity, _) in &mv.targets {
+        assert!(
+            start.placement(*activity).is_some(),
+            "a line move only moves occurrences that were already placed"
+        );
+        assert!(
+            after.placement(*activity).is_some(),
+            "and leaves them placed"
+        );
+    }
+    assert!(!MoveFamily::Line.changes_placed_set());
+
+    assert_eq!(
+        score,
+        reference(problem, &after, &rules),
+        "the incremental score after a line move disagreed with the reference"
+    );
+    assert_ne!(after, start, "the move changed nothing");
 }
 
 #[test]

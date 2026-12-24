@@ -708,6 +708,10 @@ impl School {
                     name: name.to_owned(),
                     code: None,
                     campus_id: campus.map(|at| self.campuses[at]),
+                    // Unstated, which is the ordinary case: the loader derives one from the
+                    // attending groups' sizes. A fixture that wants the explicit column says
+                    // so with a second call.
+                    expected_attendance: None,
                 },
             )
             .expect("create class section")

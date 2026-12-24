@@ -25,9 +25,14 @@
 //!
 //! | | |
 //! | --- | --- |
-//! | [`Registry::types`] | every type this build implements — **twelve** |
-//! | [`Registry::mandatory`] | the ones no row can disable or weaken — **nine** |
-//! | [`Registry::defaults`] | what an unconfigured project evaluates — **nine**, because all three optional types ship **off** |
+//! | [`Registry::types`] | every type this build implements — **thirty-one** |
+//! | [`Registry::mandatory`] | the ones no row can disable or weaken — **seventeen** |
+//! | [`Registry::defaults`] | what an unconfigured project evaluates — **seventeen**, because every optional type ships **off** |
+//!
+//! M15's eight mandatory additions are each **vacuous** in a project that holds no line, no
+//! lesson relationship, no explicit room list and no resource requirement — which is every
+//! project written before `V19`. Mandatory and inert is not a contradiction: it is what makes
+//! a line enforced the moment a school builds one, with no second step and no row to delete.
 //!
 //! Two defects were latent in the old shape and both are fixed here, because neither was
 //! reachable until an optional type existed:
@@ -60,10 +65,15 @@ use crate::completeness::ActivityScheduled;
 use crate::course::PeriodsPerCycle;
 use crate::distribution::{MaxPerDay, SpreadAcrossDays, SubjectTimeWindow};
 use crate::facilities::RoomTypeRequired;
+use crate::facilities::{RoomCandidateOnly, RoomCapacity};
 use crate::freedom::{FreeBlock, TeacherFreeDay};
 use crate::params;
 use crate::pinning::ActivityFixed;
 use crate::preference::PreferredTime;
+use crate::relationships::{
+    self, DIFFERENT_DAY, DIFFERENT_PERIOD, LineSimultaneous, SAME_DAY, SAME_PERIOD,
+};
+use crate::resources::ResourceClash;
 use crate::timing::{DurationContiguous, NoTeachingInPeriod};
 use crate::workload::{TeacherMaxPerCycle, TeacherMaxPerDay};
 
@@ -98,6 +108,18 @@ pub fn evaluator_for(constraint_type: ConstraintType) -> &'static dyn Constraint
         ConstraintType::TeacherRoomStability => &TeacherRoomStability,
         ConstraintType::TeacherFreeDay => &TeacherFreeDay,
         ConstraintType::FreeBlock => &FreeBlock,
+        // M15's nine. The five relationship rules share one evaluator parameterised by kind
+        // -- one implementation, five registrations -- which is why they are constants here
+        // rather than five unit structs.
+        ConstraintType::LineSimultaneous => &LineSimultaneous,
+        ConstraintType::LessonConsecutive => &relationships::CONSECUTIVE,
+        ConstraintType::LessonSamePeriod => &SAME_PERIOD,
+        ConstraintType::LessonDifferentPeriod => &DIFFERENT_PERIOD,
+        ConstraintType::LessonSameDay => &SAME_DAY,
+        ConstraintType::LessonDifferentDay => &DIFFERENT_DAY,
+        ConstraintType::RoomCandidateOnly => &RoomCandidateOnly,
+        ConstraintType::ResourceClash => &ResourceClash,
+        ConstraintType::RoomCapacity => &RoomCapacity,
     }
 }
 
@@ -341,8 +363,8 @@ mod tests {
     }
 
     #[test]
-    fn all_twenty_two_keys_are_registered_and_dispatch_to_their_own_evaluator() {
-        assert_eq!(Registry::types().len(), 22);
+    fn all_thirty_one_keys_are_registered_and_dispatch_to_their_own_evaluator() {
+        assert_eq!(Registry::types().len(), 31);
         for kind in Registry::types() {
             assert_eq!(
                 evaluator_for(*kind).constraint_type(),
@@ -380,18 +402,20 @@ mod tests {
     }
 
     #[test]
-    fn an_unconfigured_project_evaluates_the_nine_mandatory_rules() {
+    fn an_unconfigured_project_evaluates_the_seventeen_mandatory_rules() {
         // The mandatory model: no rows, every *mandatory* rule running. Since M14 Stage 2
-        // that is nine of twelve rather than all of them — see this module's header.
+        // that is a subset rather than all of them — see this module's header. M15's eight
+        // join the mandatory set and are **vacuous** in a project that holds no line, no
+        // lesson relationship, no named room list and no resource requirement.
         let defaults = Registry::defaults();
-        assert_eq!(defaults.len(), 9);
+        assert_eq!(defaults.len(), 17);
         assert!(defaults.iter().all(|c| c.id.is_none()));
         assert_eq!(
             defaults
                 .iter()
                 .filter(|c| c.level == ConstraintLevel::Hard)
                 .count(),
-            8
+            16
         );
         assert_eq!(
             defaults
@@ -416,7 +440,7 @@ mod tests {
         tuned.weight = 9;
         let compiled = Registry::compile(&[tuned], None).expect("valid");
 
-        assert_eq!(compiled.len(), 9, "still one rule per type");
+        assert_eq!(compiled.len(), 17, "still one rule per type");
         assert!(
             compiled.iter().all(|c| c.constraint_type.is_mandatory()),
             "tuning a mandatory rule turns nothing optional on"
@@ -446,14 +470,17 @@ mod tests {
 
     #[test]
     fn an_unimplemented_type_is_an_error_and_not_a_skip() {
-        // A school that configured `room-capacity` is entitled to know this build cannot run
-        // it, rather than having the row quietly ignored.
-        let error = Registry::compile(&[row("room-capacity")], None).expect_err("refused");
+        // A school that configured `campus-travel-time` is entitled to know this build cannot
+        // run it, rather than having the row quietly ignored.
+        //
+        // The key changed in M15: `room-capacity` used to stand here and is now implemented,
+        // which is exactly the kind of graduation this assertion is meant to make visible.
+        let error = Registry::compile(&[row("campus-travel-time")], None).expect_err("refused");
         assert!(
             matches!(error, ConstraintError::UnknownType { .. }),
             "{error:?}"
         );
-        assert!(error.to_string().contains("room-capacity"));
+        assert!(error.to_string().contains("campus-travel-time"));
     }
 
     #[test]
@@ -609,14 +636,14 @@ mod tests {
     }
 
     #[test]
-    fn nine_of_the_twenty_two_are_mandatory_and_all_thirteen_optional_types_ship_off() {
+    fn seventeen_of_the_thirty_one_are_mandatory_and_all_fourteen_optional_types_ship_off() {
         // The distinction M14 Stage 2 forced, asserted as three separate figures because
         // conflating them is what produced both defects this module's header records.
-        assert_eq!(Registry::types().len(), 22, "the catalogue");
-        assert_eq!(Registry::mandatory().len(), 9, "no row can disable these");
+        assert_eq!(Registry::types().len(), 31, "the catalogue");
+        assert_eq!(Registry::mandatory().len(), 17, "no row can disable these");
         assert_eq!(
             Registry::defaults().len(),
-            9,
+            17,
             "and an unconfigured project evaluates exactly those"
         );
 
@@ -643,6 +670,10 @@ mod tests {
             "teacher-room-stability",
             "teacher-free-day",
             "free-block",
+            // M15's one. Its eight siblings are mandatory because each reads a row that
+            // cannot exist in an older project; this one reads an attendance ADR 0034
+            // **derives**, so an existing project already has the number.
+            "room-capacity",
         ] {
             assert!(
                 !defaults.contains(&optional),
@@ -651,8 +682,8 @@ mod tests {
         }
         assert_eq!(
             Registry::types().len() - Registry::mandatory().len(),
-            13,
-            "thirteen optional types, every one of them off until a row turns it on"
+            14,
+            "fourteen optional types, every one of them off until a row turns it on"
         );
     }
 
@@ -662,7 +693,7 @@ mod tests {
         on.weight = 4;
         let compiled = Registry::compile(&[on], None).expect("valid");
 
-        assert_eq!(compiled.len(), 10, "the nine defaults plus this one");
+        assert_eq!(compiled.len(), 18, "the seventeen defaults plus this one");
         let ceiling = compiled
             .iter()
             .find(|c| c.constraint_type == ConstraintType::TeacherMaxPerDay)
@@ -807,7 +838,7 @@ mod tests {
             Registry::compile(&[next_term], Some(Uuid::from_u128(77)))
                 .expect("valid")
                 .len(),
-            10,
+            18,
             "and its own term's does"
         );
     }
@@ -890,10 +921,16 @@ mod tests {
     }
 
     #[test]
-    fn exactly_the_two_ceilings_and_the_course_target_are_partitioned() {
+    fn exactly_the_two_ceilings_the_course_target_and_resource_clash_are_partitioned() {
         // The division the scorer makes, asserted once so a new rule cannot quietly join the
-        // wrong half. Ten local, three partitioned — and `periods-per-cycle` is partitioned
-        // with an **empty** footprint, which is a third state and not a fourth kind of rule.
+        // wrong half. `periods-per-cycle` is partitioned with an **empty** footprint, which is
+        // a third state and not a fourth kind of rule.
+        //
+        // **`resource-clash` is M15's one addition to the partitioned half**, and the reason is
+        // ADR 0071's criterion rather than a preference: a resource carries a quantity, so
+        // "more lessons hold it than exist" is a threshold over a set whose multilinear degree
+        // is above two. `room-clash`, whose supply is always one, stays pairwise and local --
+        // which is the comparison that makes the criterion legible.
         let found =
             evara_core::scheduling::fixtures::fixture("tiny", 2026).expect("in the catalogue");
         let problem = found.problem();
@@ -915,6 +952,7 @@ mod tests {
             partitioned,
             vec![
                 "periods-per-cycle",
+                "resource-clash",
                 "teacher-max-per-cycle",
                 "teacher-max-per-day"
             ]

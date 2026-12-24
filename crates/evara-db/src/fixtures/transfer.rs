@@ -182,6 +182,19 @@ pub struct Built {
     pub students: Vec<Uuid>,
     /// How many updates the history pass applied, for the T-60 report.
     pub updates_applied: usize,
+    /// The `V19` line holding two of the main school's sections together.
+    ///
+    /// Carried so a round-trip test can assert the line **and its membership** survive. A
+    /// line whose members were dropped would still be a line, and the capability would still
+    /// be declared — which is exactly the shape a preservation test has to be able to refuse.
+    pub line: Uuid,
+    /// The `V19` relationship between two of the main school's sections.
+    pub relationship: Uuid,
+    /// The section carrying an explicitly entered expected attendance.
+    ///
+    /// The column **D41** settled on. A derived attendance travels for free because the groups
+    /// do; this is the one an older build has nowhere to put.
+    pub attendance_stated_on: Uuid,
 }
 
 /// Builds the project, returning the open workspace and what it holds.
@@ -492,6 +505,12 @@ pub fn build_named(shape: Shape, stem: &str) -> (Project, Built) {
         .set_school_logo(main.id, &logo_png(64, 64, 4096))
         .expect("store a logo");
 
+    // ---- `V19`: a line, a relationship, a named room, a resource and a stated attendance ----
+    //
+    // One of each, because the round-trip tests assert that every row survives and four
+    // identical lines prove that no better than one. What each is *for* is in `structures`.
+    let structures = structures(&mut project, &main);
+
     let updates_applied = apply_history(&mut project, &main, shape);
 
     let built = Built {
@@ -502,8 +521,152 @@ pub fn build_named(shape: Shape, stem: &str) -> (Project, Built) {
         shared_room,
         students,
         updates_applied,
+        line: structures.line,
+        relationship: structures.relationship,
+        attendance_stated_on: structures.attendance_stated_on,
     };
     (project, built)
+}
+
+/// What [`structures`] created, so the caller can thread the identifiers into [`Built`].
+struct Structures {
+    line: Uuid,
+    relationship: Uuid,
+    attendance_stated_on: Uuid,
+}
+
+/// Creates one of each `V19` structure on the main school.
+///
+/// # Why one of each, and why these ones
+///
+/// A round trip asserts that **every row survives**, and the shape that can fail is a row with
+/// a reference the snapshot has to carry — a membership row, a pair of section identifiers, a
+/// room, a resource. So the fixture holds:
+///
+/// | Row | What it would catch |
+/// | --- | --- |
+/// | a line of **two** members | a line that travelled without its membership, which would still declare the capability |
+/// | a `DIFFERENT_DAY` relationship | a pair of section identifiers rewritten, which `UUIDv7` identity forbids and nothing else would notice |
+/// | a named room | a `class_section_room` row pointing at a room reached through `room_campus` |
+/// | a resource requirement with `quantity = 2` | a quantity silently defaulting to 1, which is the kind of loss a count-only census misses |
+/// | a stated attendance of 24 | the **column**, which is the only one of the five that is not a table |
+///
+/// `DIFFERENT_DAY` rather than `SAME_PERIOD`, deliberately: the two sections here share a
+/// teacher, so a same-period relationship would be a configuration no timetable satisfies and
+/// the fixture would be carrying a contradiction rather than a relationship.
+fn structures(project: &mut Project, main: &School) -> Structures {
+    use crate::repo::relationships::{
+        LessonRelationshipInput, LineInput, LineMemberInput, SectionResourceInput, SectionRoomInput,
+    };
+
+    let line = project
+        .db()
+        .relationships()
+        .create_line(&LineInput {
+            school_id: main.id,
+            name: String::from("Year 10 Line A"),
+            code: Some(String::from("L10A")),
+        })
+        .expect("create a line")
+        .id;
+    for section in main.sections.iter().take(2) {
+        project
+            .db()
+            .relationships()
+            .add_line_member(
+                main.id,
+                &LineMemberInput {
+                    line_id: line,
+                    class_section_id: *section,
+                },
+            )
+            .expect("add a line member");
+    }
+
+    let relationship = project
+        .db()
+        .relationships()
+        .create_relationship(&LessonRelationshipInput {
+            school_id: main.id,
+            kind: String::from("DIFFERENT_DAY"),
+            first_class_section_id: main.sections[2],
+            second_class_section_id: main.sections[3],
+            reason: Some(String::from("the same class, twice a cycle")),
+        })
+        .expect("relate two lessons")
+        .id;
+
+    project
+        .db()
+        .relationships()
+        .add_permitted_room(
+            main.id,
+            &SectionRoomInput {
+                class_section_id: main.sections[0],
+                room_id: main.rooms[1],
+            },
+        )
+        .expect("name a room");
+
+    // The school holds no `resource` row until something asks for one; `School` carries no
+    // resource list because nothing before M15 needed it, so the fixture creates one here
+    // rather than widening a struct eleven other fixtures read.
+    let resource = project
+        .db()
+        .structure()
+        .create_resource(&crate::ResourceInput {
+            school_id: main.id,
+            campus_id: None,
+            name: String::from("Laptop trolley"),
+            code: String::from("TROLLEY-1"),
+            quantity: 3,
+        })
+        .expect("create a resource")
+        .id;
+    project
+        .db()
+        .relationships()
+        .require_resource(
+            main.id,
+            &SectionResourceInput {
+                class_section_id: main.sections[1],
+                resource_id: resource,
+                quantity: 2,
+            },
+        )
+        .expect("require a resource");
+
+    // Through `update_class_section`, which is the **one** writer of the column -- the figure
+    // is an ordinary field of the section rather than a second entry point of its own.
+    let attendance_stated_on = main.sections[4];
+    let current = project
+        .db()
+        .lessons()
+        .class_section(attendance_stated_on)
+        .expect("read a section")
+        .expect("it exists");
+    project
+        .db()
+        .lessons()
+        .update_class_section(
+            main.id,
+            attendance_stated_on,
+            Expected::Rev(current.rev),
+            &crate::ClassSectionInput {
+                course_id: current.course_id,
+                name: current.name.clone(),
+                code: current.code.clone(),
+                campus_id: current.campus_id,
+                expected_attendance: Some(24),
+            },
+        )
+        .expect("state an attendance");
+
+    Structures {
+        line,
+        relationship,
+        attendance_stated_on,
+    }
 }
 
 /// Edits what was just created, so the change feed grows by *use*.

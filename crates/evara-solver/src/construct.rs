@@ -620,13 +620,24 @@ fn cause_of(verdict: &PlacementVerdict) -> UnplacedCause {
     let mut cause = UnplacedCause::BlockedByPlacements;
     for violation in &verdict.blocking {
         match violation.constraint_type {
+            // `resource-clash` shares this arm because it is the same statement: a
+            // resource over its quantity is a clash with what is already placed, and nothing
+            // about it is a property of the problem -- another lesson could release the
+            // trolley. Pre-solve is where a demand above the quantity itself is refused.
             ConstraintType::TeacherClash
             | ConstraintType::StudentClash
-            | ConstraintType::RoomClash => return UnplacedCause::BlockedByPlacements,
+            | ConstraintType::RoomClash
+            | ConstraintType::ResourceClash => return UnplacedCause::BlockedByPlacements,
             ConstraintType::EntityUnavailable => {
                 cause = UnplacedCause::AllCandidatesUnavailable;
             }
-            ConstraintType::RoomTypeRequired => cause = UnplacedCause::NoCandidateRoom,
+            // Both room rules say the same thing a required type does: the rooms this lesson
+            // may use are taken or unsuitable. `room-candidate-only` in particular refuses a
+            // *roomless* candidate for a section whose rooms were named, which is exactly
+            // "no candidate room".
+            ConstraintType::RoomTypeRequired | ConstraintType::RoomCandidateOnly => {
+                cause = UnplacedCause::NoCandidateRoom;
+            }
             ConstraintType::DurationContiguous | ConstraintType::NoTeachingInPeriod => {
                 cause = UnplacedCause::NoContiguousRun;
             }
@@ -697,7 +708,27 @@ fn cause_of(verdict: &PlacementVerdict) -> UnplacedCause {
             | ConstraintType::GroupMinGaps
             | ConstraintType::TeacherRoomStability
             | ConstraintType::TeacherFreeDay
-            | ConstraintType::FreeBlock => {
+            | ConstraintType::FreeBlock
+            // M15's relationship rules and `room-capacity` reach the same arm for the same
+            // reason, and the reason is worth stating once more because a line looks like an
+            // impossibility and is not. A line member that cannot be co-placed has discovered
+            // that *this* arrangement left no slot where every member fits: moving the
+            // partner, or the lesson occupying the room the partner needs, frees it. The
+            // `LineMove` family exists to do exactly that. `room-capacity` is the same shape
+            // -- the big room is taken, not absent.
+            //
+            // **Still no eighth cause.** ADR 0050 keeps `V18` additive by not widening this
+            // enum, and M15's own scope forbids a persisted-format change. What a school is
+            // told instead is pre-solve: a line whose members resolve to different bell
+            // schedules, or whose member counts differ, is a stored-row finding the loader
+            // reports before a solve ever runs.
+            | ConstraintType::LineSimultaneous
+            | ConstraintType::LessonConsecutive
+            | ConstraintType::LessonSamePeriod
+            | ConstraintType::LessonDifferentPeriod
+            | ConstraintType::LessonSameDay
+            | ConstraintType::LessonDifferentDay
+            | ConstraintType::RoomCapacity => {
                 cause = UnplacedCause::BlockedByPlacements;
             }
         }

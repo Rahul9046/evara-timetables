@@ -171,7 +171,8 @@ impl ConstraintEvaluator for PreferredTime {
     /// ```
     ///
     /// `entities(occurrence)` is bounded by `|teachers of its section| + |audience groups| +
-    /// 1 room + 1 campus`, computed per section rather than from the problem's totals, which
+    /// |resources it holds| + 1 room + 1 campus`, computed per section rather than from the
+    /// problem's totals, which
     /// is tighter and no harder. The duration factor is the occurrence's **own** declared
     /// duration: `resolve_span` takes `wanted` slots, so a span is never longer, and the
     /// Stage 2 audit's rule applies — the number of distinct timeslots in the cycle is **not**
@@ -194,7 +195,10 @@ impl ConstraintEvaluator for PreferredTime {
                         // The room and the campus: at most one each, and counted whether or not
                         // this arrangement assigns them, because the bound must hold for every
                         // accepted arrangement rather than for one.
-                        section.teachers.len() + section.audience.len() + 2
+                        section.teachers.len()
+                            + section.audience.len()
+                            + section.resources.len()
+                            + 2
                     });
             let periods = i64::try_from(activity.duration.as_usize()).ok()?;
             pairs = pairs.checked_add(periods.checked_mul(i64::try_from(entities).ok()?)?)?;
@@ -281,7 +285,7 @@ fn charge_one(
     let mut discouraged: Vec<(EntityRef, Vec<TimeslotIx>)> = Vec::new();
     let mut unpreferred: Vec<(EntityRef, Vec<TimeslotIx>)> = Vec::new();
 
-    for (entity, reference) in occupied_entities(problem, section, placed, true) {
+    for (entity, reference) in occupied_entities(problem, section, placed) {
         // Asked only when it can change an answer. With `unpreferredWeight` at zero — the
         // shipped default — the guard is never computed at all, which keeps the ordinary
         // configuration's probe cost to one index lookup per (entity, period).

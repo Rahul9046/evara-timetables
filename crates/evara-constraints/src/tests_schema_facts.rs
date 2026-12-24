@@ -59,12 +59,17 @@ fn adr_0076s_table_still_describes_the_registry() {
 
     assert_eq!(
         ConstraintType::all().len(),
-        22,
-        "the registry is twenty-two types"
+        31,
+        "the registry is thirty-one types"
     );
+    // **M15 added nine types and no parameters**, which is the fact ADR 0076's decision now
+    // has to survive: a validator would still be checking the same eleven schemas, so the
+    // comparison it was decided on has not moved. What a line is, which lessons are related,
+    // which rooms a lesson may use and how much of a resource it needs are all *data a school
+    // enters against its own rows*, never parameters of a rule.
     assert_eq!(
         parameterised, 11,
-        "ADR 0076 §1 says eleven of the twenty-two types are parameterised"
+        "ADR 0076 §1 says eleven of the registry's types are parameterised, and M15 added none"
     );
     assert_eq!(
         fields, 16,

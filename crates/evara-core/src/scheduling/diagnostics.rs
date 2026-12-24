@@ -123,6 +123,14 @@ pub enum EntityKind {
     /// the middle would reorder findings that nothing had changed. Added for `V16`'s
     /// `constraint_ref`, whose `entity_kind` lists it.
     YearLevel,
+    /// A line: a named set of sections whose corresponding lessons run together.
+    ///
+    /// Appended for the reason [`EntityKind::YearLevel`] was, and the note there is the
+    /// standing rule: this enum derives `Ord`, reports sort by it, and a variant inserted in
+    /// the middle would reorder findings that nothing had changed.
+    Line,
+    /// One stored relationship between two sections' lessons.
+    LessonLink,
 }
 
 /// A thing a finding names, by stored identity.
@@ -374,6 +382,83 @@ pub enum DiagnosticCode {
     /// overrode it would be refusing a true statement. The difference is reported as advice
     /// (ADR 0034 §3).
     ExpectedAttendanceDisagreesWithGroups,
+    /// A line's members do not all draw from one bell schedule.
+    ///
+    /// **Refuses the solve.** `line-simultaneous` compares start slots, and two bell schedules
+    /// hold disjoint slot sets — so no placement can satisfy the line, and the occurrences of
+    /// every member would go unplaced one by one with no explanation of why. Reported from the
+    /// problem, before a solve, because it is a property of the inputs and not of an
+    /// arrangement.
+    ///
+    /// *Remedy: give every member of the line the same campus, or split the line.*
+    LineSpansBellSchedules,
+    /// A line's members do not all last the same number of periods.
+    ///
+    /// **Refuses the solve.** Simultaneity is the same start slot, so a single and a double
+    /// starting together do not finish together — a student taking the first would be free
+    /// while a student taking the second is not, which is not an option block. Refused rather
+    /// than warned about because the rule cannot express it: it compares starts, so it would
+    /// report the line as satisfied.
+    ///
+    /// *Remedy: make every member's lessons the same length, or split the line.*
+    LineMembersDifferInDuration,
+    /// A line's members do not all have the same number of lessons.
+    ///
+    /// The surplus at the long end is paired with nothing and is **unconstrained** — see
+    /// `pair_positionally`. A warning rather than a refusal: the lessons that *are* paired are
+    /// enforced normally, and a school running an option block where one subject meets more
+    /// often than the others is a real arrangement.
+    LineMembersDifferInCount,
+    /// A line binds nothing — it has fewer than two members with lessons.
+    ///
+    /// A half-built line is ordinary and is not an error, so this is `Info`. It exists so a
+    /// school that built a line and forgot to add the second option is told, rather than
+    /// generating a timetable that quietly honoured nothing.
+    LineBindsNothing,
+    /// A line's members share a teacher, or share an audience group.
+    ///
+    /// **Refuses the solve.** Two lessons that must run at one time and need one person, or
+    /// one class, is a contradiction between `line-simultaneous` and `teacher-clash` or
+    /// `student-clash` — and the clash rules are mandatory, so the line is the thing that
+    /// cannot be honoured. Named here rather than discovered as an unplaceable lesson.
+    ///
+    /// *Remedy: give the two members different teachers, or different option groups.*
+    LineMembersCannotCoexist,
+    /// Two related sections do not have the same number of lessons.
+    ///
+    /// The surplus is paired with nothing, exactly as in a line. A warning for the same
+    /// reason.
+    RelatedSectionsDifferInCount,
+    /// A stored lesson relationship names a kind this build does not implement.
+    ///
+    /// A project written by a newer Evara holds relationships this one cannot evaluate. The
+    /// row is kept and **not** evaluated, which is the same contract an unknown `type_key`
+    /// has — a build that pretended to evaluate it would be worse than one that says it
+    /// cannot.
+    RelationshipKindNotImplemented,
+    /// A lesson requires more of a resource than the school holds.
+    ///
+    /// **Refuses the solve.** One occurrence demanding four of a resource the school has
+    /// three of is over its quantity wherever it is placed, which is a property of the
+    /// problem. Counted per occurrence, never across them: two lessons each wanting two of
+    /// three is a scheduling difficulty, not an impossibility.
+    ///
+    /// *Remedy: lower the amount this lesson needs, or record more of the resource.*
+    ResourceDemandExceedsQuantity,
+    /// A lesson's permitted rooms admit nothing.
+    ///
+    /// **Refuses the solve.** Every named room is unbookable, unreachable from the section's
+    /// campus, or of the wrong type — so the lesson has nowhere to go. The same shape as
+    /// `no-room-of-required-type` and reported with the same severity.
+    ///
+    /// *Remedy: add a room the lesson can use, or remove the room list.*
+    PermittedRoomsAdmitNothing,
+    /// A lesson's expected attendance exceeds every room it may use.
+    ///
+    /// A warning and not a refusal, because `room-capacity` is **optional and off**: a school
+    /// that has not switched it on will get a timetable, in a room too small. Saying so before
+    /// the solve is the honest answer; refusing would enforce a rule the school did not enable.
+    AttendanceExceedsEveryCandidateRoom,
 }
 
 impl DiagnosticCode {
@@ -408,6 +493,16 @@ impl DiagnosticCode {
             Self::ExpectedAttendanceDisagreesWithGroups => {
                 "expected-attendance-disagrees-with-groups"
             }
+            Self::LineSpansBellSchedules => "line-spans-bell-schedules",
+            Self::LineMembersDifferInDuration => "line-members-differ-in-duration",
+            Self::LineMembersDifferInCount => "line-members-differ-in-count",
+            Self::LineBindsNothing => "line-binds-nothing",
+            Self::LineMembersCannotCoexist => "line-members-cannot-coexist",
+            Self::RelatedSectionsDifferInCount => "related-sections-differ-in-count",
+            Self::RelationshipKindNotImplemented => "relationship-kind-not-implemented",
+            Self::ResourceDemandExceedsQuantity => "resource-demand-exceeds-quantity",
+            Self::PermittedRoomsAdmitNothing => "permitted-rooms-admit-nothing",
+            Self::AttendanceExceedsEveryCandidateRoom => "attendance-exceeds-every-candidate-room",
         }
     }
 
@@ -429,7 +524,18 @@ impl DiagnosticCode {
             | Self::EmptyCandidateSet
             | Self::TeacherLoadExceedsSlots
             | Self::GroupDemandExceedsSlots
-            | Self::TeacherNotEligibleForCampus => Severity::Blocking,
+            | Self::TeacherNotEligibleForCampus
+            // M15's five refusals. Each is a property of the **problem** rather than of an
+            // arrangement, which is the test `UnplacedCause::is_impossible` applies on the
+            // solver side and the one this list has always applied here: a line spanning two
+            // bell schedules, a line of unequal durations, a line whose members need one
+            // teacher, a demand above a resource's quantity and an empty permitted-room list
+            // are each unsatisfiable wherever a lesson is put.
+            | Self::LineSpansBellSchedules
+            | Self::LineMembersDifferInDuration
+            | Self::LineMembersCannotCoexist
+            | Self::ResourceDemandExceedsQuantity
+            | Self::PermittedRoomsAdmitNothing => Severity::Blocking,
 
             Self::SharedEntityAcrossSchools
             | Self::GroupOverlapIndeterminate
@@ -440,11 +546,22 @@ impl DiagnosticCode {
             | Self::GroupSizeUnknownWithMembers
             | Self::BookableRoomZeroCapacity
             | Self::TeacherUnderSeveralBellSchedules
-            | Self::OrphanAvailabilityReference => Severity::Warning,
+            | Self::OrphanAvailabilityReference
+            // A ragged pairing leaves the surplus unconstrained, which is a real arrangement
+            // and not an error; a room too small for the class is a warning because
+            // `room-capacity` ships off, so a school that never switched it on will get the
+            // timetable and should be told what is in it.
+            | Self::LineMembersDifferInCount
+            | Self::RelatedSectionsDifferInCount
+            | Self::AttendanceExceedsEveryCandidateRoom => Severity::Warning,
 
             Self::AvailabilityEntityKindNotScheduled
             | Self::DeclaredPeriodsDisagree
-            | Self::ExpectedAttendanceDisagreesWithGroups => Severity::Info,
+            | Self::ExpectedAttendanceDisagreesWithGroups
+            // A half-built line is ordinary, and an unimplemented relationship kind is a fact
+            // about this build rather than about the school's data.
+            | Self::LineBindsNothing
+            | Self::RelationshipKindNotImplemented => Severity::Info,
         }
     }
 
@@ -478,6 +595,16 @@ impl DiagnosticCode {
             Self::AvailabilityEntityKindNotScheduled,
             Self::DeclaredPeriodsDisagree,
             Self::ExpectedAttendanceDisagreesWithGroups,
+            Self::LineSpansBellSchedules,
+            Self::LineMembersDifferInDuration,
+            Self::LineMembersDifferInCount,
+            Self::LineBindsNothing,
+            Self::LineMembersCannotCoexist,
+            Self::RelatedSectionsDifferInCount,
+            Self::RelationshipKindNotImplemented,
+            Self::ResourceDemandExceedsQuantity,
+            Self::PermittedRoomsAdmitNothing,
+            Self::AttendanceExceedsEveryCandidateRoom,
         ]
     }
 }
@@ -532,6 +659,16 @@ impl Diagnostic {
     #[must_use]
     pub fn with_related(mut self, entity: EntityRef) -> Self {
         self.related.push(entity);
+        self
+    }
+
+    /// Adds several related references at once.
+    ///
+    /// A finding about a line names every member, and chaining [`Diagnostic::with_related`]
+    /// over a list is the shape that invites somebody to forget one.
+    #[must_use]
+    pub fn with_related_all(mut self, entities: Vec<EntityRef>) -> Self {
+        self.related.extend(entities);
         self
     }
 

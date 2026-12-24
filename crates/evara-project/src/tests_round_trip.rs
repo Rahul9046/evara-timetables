@@ -42,6 +42,8 @@ struct RoundTrip {
     import: ImportReport,
     /// The source project's facts, read before the export.
     source: evara_db::transfer::ProjectFacts,
+    /// What the structural fixture built, so a test can name a row rather than count rows.
+    built: evara_db::fixtures::transfer::Built,
 }
 
 /// Builds a fixture, exports it, imports it, and hands back everything.
@@ -83,6 +85,7 @@ fn round_trip(shape: Shape) -> RoundTrip {
         export: export.expect("seal the archive"),
         import: import_report,
         source,
+        built: fixture.built,
     }
 }
 
@@ -275,6 +278,97 @@ fn lineage_and_locks_survive_and_are_declared() {
             trip.export.manifest.capabilities
         );
     }
+}
+
+// M15 — `V19`'s five structures, and the capabilities derived from them
+#[test]
+fn the_v19_structures_survive_and_are_declared() {
+    // A line, a relationship, a named room, a resource requirement and a stated attendance,
+    // each created by the fixture and each asserted on the **imported** project rather than on
+    // the source. The row counts are compared whole by
+    // `every_table_has_the_same_row_count_after_the_round_trip`; what this adds is that the
+    // *references inside* them survived — a line that travelled without its membership would
+    // pass a census and be a different line.
+    let trip = round_trip(Shape::Varied);
+    let after = facts_of(&trip.destination).expect("read the imported project's facts");
+
+    for feature in [
+        PayloadFeature::ElectiveLines,
+        PayloadFeature::LessonRelationships,
+        PayloadFeature::ResourceRequirements,
+        PayloadFeature::NamedRooms,
+        PayloadFeature::StatedAttendance,
+    ] {
+        assert!(
+            after.features.contains(&feature),
+            "{} must be derived from the imported data",
+            feature.as_capability()
+        );
+    }
+    for capability in [
+        "structure:line",
+        "structure:lesson-link",
+        "demand:resource",
+        "demand:named-room",
+        "attendance:stated",
+    ] {
+        assert!(
+            trip.export
+                .manifest
+                .capabilities
+                .contains(&capability.to_owned()),
+            "the archive must declare `{capability}`, so a build with no `V19` refuses rather              than dropping the rows: {:?}",
+            trip.export.manifest.capabilities
+        );
+    }
+
+    // The membership and the pair, read back through the repository rather than through a
+    // census: a count of two `line_member` rows says nothing about which sections they name.
+    let settings_path = trip.destination.with_extension("settings.sqlite");
+    let settings = evara_db::Settings::open_at(&settings_path).expect("settings database");
+    let mut workspace =
+        evara_db::Workspace::with_settings_at(&settings_path, APP_VERSION).expect("workspace");
+    drop(settings);
+    workspace
+        .open_project(&trip.destination)
+        .expect("open the imported project");
+    let line = workspace
+        .relationships()
+        .expect("repo")
+        .line(trip.built.line)
+        .expect("read the line")
+        .expect("the line survived with its identity");
+    assert_eq!(line.name, "Year 10 Line A");
+    let members = workspace
+        .relationships()
+        .expect("repo")
+        .line_members(line.id)
+        .expect("read the membership");
+    assert_eq!(members.len(), 2, "a line travels with its members");
+
+    let relationship = workspace
+        .relationships()
+        .expect("repo")
+        .relationship(trip.built.relationship)
+        .expect("read the relationship")
+        .expect("it survived with its identity");
+    assert_eq!(relationship.kind, "DIFFERENT_DAY");
+    assert_ne!(
+        relationship.first_class_section_id, relationship.second_class_section_id,
+        "both sides are preserved and distinct"
+    );
+
+    let section = workspace
+        .lessons()
+        .expect("repo")
+        .class_section(trip.built.attendance_stated_on)
+        .expect("read the section")
+        .expect("it is there");
+    assert_eq!(
+        section.expected_attendance,
+        Some(24),
+        "the explicitly entered figure travels; a derived one would not be a capability"
+    );
 }
 
 // T-43

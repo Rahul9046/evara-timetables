@@ -1183,7 +1183,13 @@ fn a_v16_project_upgrades_to_v17_with_the_new_tables_empty() {
         .db()
         .write(|tx| {
             tx.execute_batch(
-                "DROP TABLE IF EXISTS violation_ref;
+                "DROP TABLE IF EXISTS class_section_resource;
+                 DROP TABLE IF EXISTS class_section_room;
+                 DROP TABLE IF EXISTS activity_link;
+                 DROP TABLE IF EXISTS line_member;
+                 DROP TABLE IF EXISTS line;
+                 ALTER TABLE class_section DROP COLUMN expected_attendance;
+                 DROP TABLE IF EXISTS violation_ref;
                  DROP TABLE IF EXISTS violation;
                  DROP TABLE IF EXISTS timetable_evaluation;
                  DROP TABLE IF EXISTS solve_run_unscheduled;
@@ -1194,9 +1200,11 @@ fn a_v16_project_upgrades_to_v17_with_the_new_tables_empty() {
             // V18 only ADDS columns to `timetable` and `solve_run` and an index over one of
             // them, so dropping those tables already removed its whole effect -- but its
             // history row has to go too, or reopening would re-run V17 and skip V18, leaving
-            // `timetable` without the lineage column.
+            // `timetable` without the lineage column. V19 is a separate teardown above,
+            // because its four tables and its one column are its own and nothing else drops
+            // them; its history row goes for the same reason V18's does.
             tx.execute(
-                "DELETE FROM refinery_schema_history WHERE version IN (17, 18)",
+                "DELETE FROM refinery_schema_history WHERE version IN (17, 18, 19)",
                 [],
             )?;
             Ok(())

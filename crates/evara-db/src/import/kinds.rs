@@ -1465,6 +1465,9 @@ fn class_sections(
                     name,
                     code,
                     campus_id,
+                    // No `ImportKind` maps the attendance, so a created section has none and
+                    // the loader derives one from the groups -- ADR 0034 Sect. 3, unchanged.
+                    expected_attendance: None,
                 },
             }),
         )),
@@ -1474,6 +1477,7 @@ fn class_sections(
                 name: section.name.clone(),
                 code: section.code.clone(),
                 campus_id: section.campus_id,
+                expected_attendance: section.expected_attendance,
             };
             let proposed = ClassSectionInput {
                 course_id: section.course_id,
@@ -1484,6 +1488,11 @@ fn class_sections(
                 } else {
                     section.campus_id
                 },
+                // **Carried forward, never cleared.** No `ImportKind` maps this column, and
+                // `CLAUDE.md`'s rule is that an unmapped column is silence: the stored value
+                // survives. Writing `None` here would make "importing twice is safe" untrue
+                // for every school that had entered a figure.
+                expected_attendance: section.expected_attendance,
             };
             Ok(unchanged_or_update(
                 row,

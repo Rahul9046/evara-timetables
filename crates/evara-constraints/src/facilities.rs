@@ -24,15 +24,24 @@
 //! reported before a solve from the problem alone — the overlap is deliberate and the two do
 //! not conflict: M3 says *"this can never work"*, and this says *"this placement does not"*.
 //!
-//! # Capacity is not here
+//! # Three rules since M15, and they divide the question cleanly
 //!
-//! `room-capacity` is not in the first constraint set — ADR 0034 defers it because nothing
-//! supplies an evaluable left-hand side. A room of unverified size is a caveat on a timetable,
-//! and this rule says nothing about how many people fit.
+//! | Rule | Asks |
+//! | --- | --- |
+//! | `room-type-required` | is this room bookable, reachable and of the right kind? |
+//! | `room-candidate-only` | is it on the list the school named for this lesson? |
+//! | `room-capacity` | does it seat the people the lesson is expected to hold? |
+//!
+//! Each asks **one** question and reports **one** cause, so a single misconfiguration never
+//! looks like three findings. `room-capacity` is the one of the three that is **optional and
+//! ships off**: ADR 0034 derives `expected_attendance` from group sizes where they are
+//! declared and disjoint, so an existing project already has the number and a mandatory
+//! capacity rule would start refusing placements in schools that never asked for one.
 
 use evara_core::scheduling::{
     ActivityIx, AffectedSet, CellKey, CompiledConstraint, ConstraintType, Dependency, EntityKind,
-    EntityRef, Explanation, Problem, RoomFact, RoomTypeIx, SectionFact, Violation, ViolationSink,
+    EntityRef, Explanation, Problem, RoomFact, RoomIx, RoomTypeIx, SectionFact, Violation,
+    ViolationSink,
 };
 
 use crate::occupancy::{Occupancy, Placed};
@@ -238,4 +247,348 @@ fn type_label(problem: &Problem, room_type: Option<RoomTypeIx>) -> String {
             |t| format!("a {}", t.name),
         ),
     }
+}
+
+// =======================================================================================
+// `room-candidate-only` — M15's A-19
+// =======================================================================================
+
+/// A lesson whose school named the rooms it may use is placed in one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RoomCandidateOnly;
+
+impl ConstraintEvaluator for RoomCandidateOnly {
+    fn constraint_type(&self) -> ConstraintType {
+        ConstraintType::RoomCandidateOnly
+    }
+
+    fn param_schema(&self) -> &'static str {
+        crate::params::schema_of(ConstraintType::RoomCandidateOnly)
+    }
+
+    fn evaluate(
+        &self,
+        problem: &Problem,
+        occupancy: &Occupancy<'_>,
+        constraint: &CompiledConstraint,
+        out: &mut ViolationSink,
+    ) {
+        for placed in occupancy.all() {
+            check_permitted(problem, occupancy, constraint, placed, out);
+        }
+    }
+
+    fn evaluate_involving(
+        &self,
+        problem: &Problem,
+        occupancy: &Occupancy<'_>,
+        constraint: &CompiledConstraint,
+        activity: ActivityIx,
+        out: &mut ViolationSink,
+    ) {
+        if let Some(placed) = occupancy.at(activity) {
+            check_permitted(problem, occupancy, constraint, placed, out);
+        }
+    }
+
+    fn affected(
+        &self,
+        _problem: &Problem,
+        _constraint: &CompiledConstraint,
+        changed: ActivityIx,
+    ) -> AffectedSet {
+        AffectedSet::of(vec![changed])
+    }
+
+    /// One violation per placed occurrence.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        // Zero where no section has an explicit list, which is every project written before
+        // `V19` — so the arithmetic gate's HARD total is unchanged by registering this rule.
+        if problem
+            .sections
+            .iter()
+            .all(|section| section.permitted_rooms.is_none())
+        {
+            return Some(0);
+        }
+        crate::bounds::per_violation(problem.activities.len(), constraint)
+    }
+
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
+    }
+
+    fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
+        explanation(
+            problem,
+            violation,
+            format!("{}: {}.", violation.subject.label, violation.detail),
+        )
+    }
+}
+
+/// Whether one placed occurrence's room is on the list its school named.
+///
+/// Calls [`SectionFact::permits_room`] — the one implementation of the explicit-list
+/// predicate — and nothing else. The other three conditions are `room-type-required`'s, which
+/// is why this rule says nothing about bookability, campus reach or type: two rules reporting
+/// one cause would make a single misconfiguration look like two.
+fn check_permitted(
+    problem: &Problem,
+    occupancy: &Occupancy<'_>,
+    constraint: &CompiledConstraint,
+    placed: &Placed,
+    out: &mut ViolationSink,
+) {
+    let Some(section) = occupancy.section_of(placed.activity) else {
+        return;
+    };
+    let Some(permitted) = section.permitted_rooms.as_ref() else {
+        return;
+    };
+
+    let (detail, related) = match placed.span.room {
+        // A section whose rooms were named and which was given none. Refused rather than
+        // ignored: naming three laboratories and then accepting *no* room would make the list
+        // advisory, and the candidate generator offers no roomless choice for such a section.
+        None => (
+            format!(
+                "no room is booked for it, and only {} may be used",
+                room_names(problem, permitted)
+            ),
+            Vec::new(),
+        ),
+        Some(room) => {
+            if section.permits_room(room) {
+                return;
+            }
+            let Some(fact) = problem.rooms.get(room.get()) else {
+                return;
+            };
+            (
+                format!(
+                    "it is in {} and only {} may be used",
+                    fact.name,
+                    room_names(problem, permitted)
+                ),
+                vec![EntityRef::new(EntityKind::Room, fact.id, fact.name.clone())],
+            )
+        }
+    };
+
+    out.push(Violation {
+        constraint_type: ConstraintType::RoomCandidateOnly,
+        level: constraint.level,
+        constraint_id: constraint.id,
+        penalty: -constraint.weight,
+        activities: vec![placed.activity],
+        subject: EntityRef::new(EntityKind::ClassSection, section.id, section.name.clone()),
+        related,
+        cycle_day: Some(placed.span.cycle_day),
+        span: Some(placed.span.interval),
+        detail,
+    });
+}
+
+/// The permitted rooms, named the way a school would name them.
+fn room_names(problem: &Problem, rooms: &[RoomIx]) -> String {
+    let named: Vec<&str> = rooms
+        .iter()
+        .filter_map(|at| problem.rooms.get(at.get()))
+        .map(|fact| fact.name.as_str())
+        .collect();
+    if named.is_empty() {
+        return String::from("rooms this project no longer holds");
+    }
+    named.join(", ")
+}
+
+// =======================================================================================
+// `room-capacity` — M15's A-20, and the one optional rule M15 adds
+// =======================================================================================
+
+/// A room must seat the people a lesson is expected to hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RoomCapacity;
+
+impl ConstraintEvaluator for RoomCapacity {
+    fn constraint_type(&self) -> ConstraintType {
+        ConstraintType::RoomCapacity
+    }
+
+    fn param_schema(&self) -> &'static str {
+        crate::params::schema_of(ConstraintType::RoomCapacity)
+    }
+
+    fn evaluate(
+        &self,
+        problem: &Problem,
+        occupancy: &Occupancy<'_>,
+        constraint: &CompiledConstraint,
+        out: &mut ViolationSink,
+    ) {
+        for placed in occupancy.all() {
+            check_capacity(problem, occupancy, constraint, placed, out);
+        }
+    }
+
+    fn evaluate_involving(
+        &self,
+        problem: &Problem,
+        occupancy: &Occupancy<'_>,
+        constraint: &CompiledConstraint,
+        activity: ActivityIx,
+        out: &mut ViolationSink,
+    ) {
+        if let Some(placed) = occupancy.at(activity) {
+            check_capacity(problem, occupancy, constraint, placed, out);
+        }
+    }
+
+    fn affected(
+        &self,
+        _problem: &Problem,
+        _constraint: &CompiledConstraint,
+        changed: ActivityIx,
+    ) -> AffectedSet {
+        AffectedSet::of(vec![changed])
+    }
+
+    /// One violation per placed occurrence, carrying the shortfall in seats as its multiple.
+    ///
+    /// The shortfall is bounded by the largest stated attendance, because a room's capacity is
+    /// never negative. Bounded by the problem rather than by a parameter: there is no
+    /// parameter, and the number comes from the data.
+    fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
+        let worst = problem
+            .sections
+            .iter()
+            .filter_map(|section| section.expected_attendance.people())
+            .max()
+            .unwrap_or(0);
+        crate::bounds::per_period(
+            i64::try_from(problem.activities.len())
+                .ok()?
+                .checked_mul(worst)?,
+            constraint,
+        )
+    }
+
+    fn dependency(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn footprint(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _activity: ActivityIx,
+    ) -> Dependency {
+        Dependency::Local
+    }
+
+    fn evaluate_cell(
+        &self,
+        _problem: &Problem,
+        _occupancy: &Occupancy<'_>,
+        _constraint: &CompiledConstraint,
+        _cell: CellKey,
+        _out: &mut ViolationSink,
+    ) {
+    }
+
+    fn explain(&self, problem: &Problem, violation: &Violation) -> Explanation {
+        explanation(
+            problem,
+            violation,
+            format!("{}: {}.", violation.subject.label, violation.detail),
+        )
+    }
+}
+
+/// Whether one placed occurrence's room is big enough.
+///
+/// # Unknown attendance is never zero, and never a violation
+///
+/// [ADR 0034](../../../docs/adr/0034-expected-attendance-is-explicit-and-room-capacity-waits-for-it.md)
+/// is the whole of this function's shape: `ExpectedAttendance::Unknown` carries **no number**,
+/// so there is nothing to compare and the rule is silent. M3's pre-solve
+/// `attendance-not-stated` is what tells a school its capacity checking is not running, which
+/// is the honest answer — a rule that treated unknown as zero would pass every room, and one
+/// that treated it as the floor would refuse rooms on a guess.
+///
+/// `AttendanceFloor` is likewise **not** read here. ADR 0034 §3: a floor derived from member
+/// rows may raise a warning and may never decide a hard constraint.
+fn check_capacity(
+    problem: &Problem,
+    occupancy: &Occupancy<'_>,
+    constraint: &CompiledConstraint,
+    placed: &Placed,
+    out: &mut ViolationSink,
+) {
+    let Some(section) = occupancy.section_of(placed.activity) else {
+        return;
+    };
+    let Some(people) = section.expected_attendance.people() else {
+        return;
+    };
+    let Some(room) = placed.span.room else {
+        // No room is not a capacity failure. `room-type-required` and `room-candidate-only`
+        // are the rules that decide whether a lesson owes a room at all.
+        return;
+    };
+    let Some(fact) = problem.rooms.get(room.get()) else {
+        return;
+    };
+    let short = people - fact.capacity;
+    if short <= 0 {
+        return;
+    }
+
+    out.push(Violation {
+        constraint_type: ConstraintType::RoomCapacity,
+        level: constraint.level,
+        constraint_id: constraint.id,
+        penalty: constraint.penalty(short),
+        activities: vec![placed.activity],
+        subject: EntityRef::new(EntityKind::ClassSection, section.id, section.name.clone()),
+        related: vec![EntityRef::new(EntityKind::Room, fact.id, fact.name.clone())],
+        cycle_day: Some(placed.span.cycle_day),
+        span: Some(placed.span.interval),
+        detail: format!(
+            "it is expected to hold {people} and {} seats {} — {short} too many",
+            fact.name, fact.capacity
+        ),
+    });
 }

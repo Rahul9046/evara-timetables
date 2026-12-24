@@ -32,8 +32,8 @@
 
 use evara_core::scheduling::{
     ActivityFact, AttendanceFloor, DurationPeriods, ExpectedAttendance, GroupFact, GroupIx,
-    GroupMask, MaterialisedGrid, OverlapRelation, RoomFact, SchedulingContext, SectionFact,
-    SubjectFact, TeacherIx,
+    GroupMask, MaterialisedGrid, OverlapRelation, ResourceDemand, RoomFact, RoomIx,
+    SchedulingContext, SectionFact, SubjectFact, TeacherIx,
 };
 use rusqlite::Connection;
 use uuid::Uuid;
@@ -82,6 +82,13 @@ pub(super) struct SectionRow {
     pub(super) declared_periods_per_cycle: Option<i64>,
     /// How many students are named on the roster.
     pub(super) individually_enrolled: i64,
+    /// What the school entered as the number of people a lesson holds.
+    ///
+    /// `class_section.expected_attendance`, the explicit column **D41** settled on, and
+    /// clause 1 of ADR 0034 Sect. 3's derivation: the explicit value wins. `None` is the
+    /// ordinary state and falls through to the group-size derivation, which has always been
+    /// clause 3.
+    pub(super) stated_attendance: Option<i64>,
 }
 
 /// Reads the sections in scope, interning each in listing order.
@@ -93,7 +100,7 @@ pub(super) fn section_rows(
     let mut stmt = conn.prepare(&format!(
         "SELECT cs.id, cs.name, cs.campus_id, co.required_room_type_id, co.periods_per_cycle,
                 (SELECT COUNT(*) FROM class_enrolment ce WHERE ce.class_section_id = cs.id),
-                su.id, su.name
+                su.id, su.name, cs.expected_attendance
          FROM class_section cs
          {SECTION_CHAIN}
          WHERE su.school_id = ?1 AND {IN_SCOPE_TERM}
@@ -111,6 +118,7 @@ pub(super) fn section_rows(
                 row.get::<_, i64>(5)?,
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
+                row.get::<_, Option<i64>>(8)?,
             ))
         },
     )?;
@@ -118,7 +126,17 @@ pub(super) fn section_rows(
     let mut out = Vec::new();
     let mut subjects: Vec<(evara_core::scheduling::SubjectIx, Uuid, String)> = Vec::new();
     for row in rows {
-        let (raw, name, raw_campus, raw_type, declared, enrolled, raw_subject, subject_name) = row?;
+        let (
+            raw,
+            name,
+            raw_campus,
+            raw_type,
+            declared,
+            enrolled,
+            raw_subject,
+            subject_name,
+            stated_attendance,
+        ) = row?;
         let id = parse_id_text("class_section.id", &raw)?;
         // Interned here rather than in a pass of its own, so a subject's index is its first
         // appearance in `SECTION_ORDER` -- which orders by subject name first, making the
@@ -146,6 +164,7 @@ pub(super) fn section_rows(
             required_room_type,
             declared_periods_per_cycle: declared,
             individually_enrolled: enrolled,
+            stated_attendance,
         });
     }
 
@@ -317,35 +336,53 @@ pub(super) fn sections(
     overlap: &OverlapRelation,
     staffing: Vec<Vec<TeacherIx>>,
     audience: Vec<Vec<GroupIx>>,
+    permitted: Vec<Option<Vec<RoomIx>>>,
+    demand: Vec<Vec<ResourceDemand>>,
 ) -> Vec<SectionFact> {
     rows.into_iter()
         .zip(staffing)
         .zip(audience)
-        .map(|((row, teachers), attending)| {
-            let mut audience_mask = GroupMask::with_capacity(groups.len());
-            for group in &attending {
-                audience_mask.insert(*group);
-            }
-            let clash_mask = overlap.clash_mask(&audience_mask);
+        .zip(permitted)
+        .zip(demand)
+        .map(
+            |((((row, teachers), attending), permitted_rooms), resources)| {
+                let mut audience_mask = GroupMask::with_capacity(groups.len());
+                for group in &attending {
+                    audience_mask.insert(*group);
+                }
+                let clash_mask = overlap.clash_mask(&audience_mask);
 
-            SectionFact {
-                id: row.id,
-                name: row.name,
-                subject: row.subject,
-                campus: row.campus,
-                bell_schedule: grid.resolve(context, row.campus),
-                teachers,
-                expected_attendance: attendance(&attending, groups, overlap),
-                attendance_floor: floor(&attending, groups),
-                audience: attending,
-                audience_mask,
-                clash_mask,
-                required_room_type: row.required_room_type,
-                room_candidates: facilities::candidates(rooms, row.campus, row.required_room_type),
-                individually_enrolled: row.individually_enrolled,
-                declared_periods_per_cycle: row.declared_periods_per_cycle,
-            }
-        })
+                SectionFact {
+                    id: row.id,
+                    name: row.name,
+                    subject: row.subject,
+                    campus: row.campus,
+                    bell_schedule: grid.resolve(context, row.campus),
+                    teachers,
+                    expected_attendance: attendance(
+                        row.stated_attendance,
+                        &attending,
+                        groups,
+                        overlap,
+                    ),
+                    attendance_floor: floor(&attending, groups),
+                    audience: attending,
+                    audience_mask,
+                    clash_mask,
+                    required_room_type: row.required_room_type,
+                    room_candidates: facilities::candidates(
+                        rooms,
+                        row.campus,
+                        row.required_room_type,
+                        permitted_rooms.as_deref(),
+                    ),
+                    permitted_rooms,
+                    resources,
+                    individually_enrolled: row.individually_enrolled,
+                    declared_periods_per_cycle: row.declared_periods_per_cycle,
+                }
+            },
+        )
         .collect()
 }
 
@@ -354,15 +391,18 @@ pub(super) fn sections(
 /// [ADR 0034](../../../../docs/adr/0034-expected-attendance-is-explicit-and-room-capacity-waits-for-it.md)
 /// §3's derivation, as far as `V15` permits it:
 ///
-/// 1. **The explicit value wins** — and there is no explicit value yet.
-///    `class_section.expected_attendance` is a FUTURE column (§2,
-///    `SCHEDULING-ARCHITECTURE-DECISIONS.md` §4.1), so this clause reads nothing today and
-///    becomes the first branch when the column lands.
+/// 1. **The explicit value wins.** `class_section.expected_attendance` is `V19`'s column and
+///    **D41**'s answer: explicit, nullable, and never written from a derivation. A stated
+///    figure is used as stated, including a stated zero — ADR 0034 Sect. 5's rule about a
+///    stored number, which is the same reason a capacity of 0 is not reinterpreted.
 /// 2. **No attending group** — `Unknown`.
 /// 3. **Every group's size declared and the groups pairwise `Disjoint`** — `Known(Σ size)`.
 /// 4. **Otherwise** — `Unknown`.
 ///
-/// Clause 3 reaches every pair since M5, and that is the one thing that changed here.
+/// Clause 1 became reachable in M15 and clause 3 reached every pair in M5. Nothing else about
+/// this function has changed, and in particular the explicit column is a **source** for clause
+/// 1 rather than a replacement for the rest: a school that has not entered a figure still gets
+/// the derivation it got before.
 ///
 /// M4 compiled no overlap answers at all, so no *pair* of groups was provably disjoint and
 /// clause 3 could fire only where there were no pairs — a section taught to exactly one sized
@@ -379,10 +419,14 @@ pub(super) fn sections(
 /// and nothing in the first constraint set reads it, because `room-capacity` is not in that
 /// set.
 fn attendance(
+    stated: Option<i64>,
     audience: &[GroupIx],
     groups: &[GroupFact],
     overlap: &OverlapRelation,
 ) -> ExpectedAttendance {
+    if let Some(people) = stated {
+        return ExpectedAttendance::Known { people };
+    }
     if audience.is_empty() {
         return ExpectedAttendance::Unknown;
     }

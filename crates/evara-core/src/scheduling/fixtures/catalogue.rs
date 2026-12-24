@@ -39,13 +39,14 @@ use crate::scheduling::context::{
 };
 use crate::scheduling::diagnostics::{DiagnosticCode, EntityKind};
 use crate::scheduling::index::{
-    ActivityIx, BellScheduleIx, CampusIx, GroupIx, RoomIx, RoomTypeIx, SectionIx, TeacherIx,
-    TimeslotIx,
+    ActivityIx, BellScheduleIx, CampusIx, GroupIx, ResourceIx, RoomIx, RoomTypeIx, SectionIx,
+    SubjectIx, TeacherIx, TimeslotIx,
 };
 use crate::scheduling::outcome::Seed;
 use crate::scheduling::placement::PlacementSpan;
 use crate::scheduling::population::{DisjointnessDeclaration, ExpectedAttendance, Overlap};
 use crate::scheduling::problem::{GroupKind, Problem};
+use crate::scheduling::relationships::RelationshipKind;
 
 use super::scale::Scale;
 
@@ -127,6 +128,12 @@ pub enum FixtureKind {
     NoDayOff,
     /// A day with no unbroken free run long enough to be a block.
     NoFreeBlock,
+    /// An option block: three options a student chooses one of, held together by a line.
+    ElectiveLine,
+    /// The five lesson relationships, over three pairs that do not contradict each other.
+    LinkedLessons,
+    /// A resource over its quantity, a named room list, and a room too small for the class.
+    SharedResources,
     /// One of the benchmark-scale schools, which are **not** part of the catalogue.
     ///
     /// Reached by [`FixtureKind::benchmarks`] and by name, never by [`FixtureKind::all`]: the
@@ -176,6 +183,9 @@ impl FixtureKind {
             Self::RoomHopping,
             Self::NoDayOff,
             Self::NoFreeBlock,
+            Self::ElectiveLine,
+            Self::LinkedLessons,
+            Self::SharedResources,
         ]
     }
 
@@ -235,6 +245,9 @@ impl FixtureKind {
             Self::RoomHopping => "room-hopping",
             Self::NoDayOff => "no-day-off",
             Self::NoFreeBlock => "no-free-block",
+            Self::ElectiveLine => "elective-line",
+            Self::LinkedLessons => "linked-lessons",
+            Self::SharedResources => "shared-resources",
             Self::Scale(which) => which.name(),
         }
     }
@@ -298,6 +311,9 @@ impl FixtureKind {
             Self::RoomHopping => room_hopping(seed),
             Self::NoDayOff => no_day_off(seed),
             Self::NoFreeBlock => no_free_block(seed),
+            Self::ElectiveLine => elective_line(seed),
+            Self::LinkedLessons => linked_lessons(seed),
+            Self::SharedResources => shared_resources(seed),
             Self::Scale(which) => super::scale::scale(which, seed),
         }
     }
@@ -510,6 +526,27 @@ const PURPOSES: &[(&str, &str)] = &[
         "Six single periods over a nine-period day, so the free \
                  periods can be scattered or gathered. A-12 and A-13's fixture for \
                  `free-block`, and where splitting a run *improves* the cell.",
+    ),
+    (
+        "elective-line",
+        "An option block: three options a student chooses one of, each taught to \
+                 its own option group, held together by a line. M15's A-16, and \
+                 positional pairing -- three members meeting twice is two simultaneity \
+                 groups of three, not six pairs.",
+    ),
+    (
+        "linked-lessons",
+        "The five lesson relationships the MVP implements, over three pairs that \
+                 do not contradict one another. M15's A-17, narrowed: same-period and \
+                 different-period on one pair would be a contradiction rather than a \
+                 test.",
+    ),
+    (
+        "shared-resources",
+        "A resource of one with three claimants, a resource of two with three, a \
+                 lesson whose rooms were named, and a class of 34 against rooms of 20 \
+                 and 40. M15's A-18, A-19 and A-20, with an unknown attendance beside \
+                 them as ADR 0034's control.",
     ),
 ];
 
@@ -891,8 +928,14 @@ fn tiny_school(seed: u64) -> (Problem, TinyParts) {
             .on_campus(campus)
             .of_type(general),
     );
+    // Thirty, not twenty-four. Each Year 7 class is 26 and the two science sections state
+    // an attendance of 26, so a laboratory of 24 made the fixture internally inconsistent --
+    // which M15's `attendance-exceeds-every-candidate-room` surfaced the moment it existed.
+    // `tiny` is documented as producing **no** pre-solve finding at all, and the honest repair
+    // is the capacity rather than the check. Nothing in the nine mandatory rules reads a
+    // capacity, so no arrangement, placement count or default-configuration baseline moves.
     let lab = builder.add_room(
-        RoomFactSpec::new("Laboratory 1", 24)
+        RoomFactSpec::new("Laboratory 1", 30)
             .on_campus(campus)
             .of_type(laboratory),
     );
@@ -4413,6 +4456,489 @@ fn no_free_block(seed: u64) -> SchedulingFixture {
                  unbroken run of eight is a single qualifying run and placing a lesson in the \
                  middle of it splits the run in two, so the placement improves the cell. That is \
                  the counterexample Stage 4's construction early exit had to be narrowed for."
+                    .to_owned(),
+            ],
+            ..Expectations::default()
+        },
+    )
+}
+
+/// `elective-line`: an option block, which is what a line is for.
+///
+/// Three options a student chooses one of, each taught to its own option group, each by its own
+/// teacher, each meeting twice a cycle. So the line has **two** simultaneity groups and each
+/// holds three occurrences — which is `pair_positionally`'s whole point: three members meeting
+/// twice is two groups of three, not six pairs of something.
+///
+/// The three option groups are declared **disjoint**, which is what makes the line legal: a
+/// student takes one option, so no two members share students. A line whose members shared an
+/// audience is refused before a solve, and `line-members-cannot-coexist` is the finding.
+///
+/// Two deliberate shapes beyond the plain case. The fourth section is **not** in the line and
+/// is taught to the cohort every option group is part of, so `student-clash` has something to
+/// find and the line's pairs are not the only violations in the fixture. And the line's members
+/// draw from one bell schedule, because a line spanning two cannot be satisfied at all and is
+/// refused by `line-spans-bell-schedules` rather than scored.
+fn elective_line(seed: u64) -> SchedulingFixture {
+    let (mut builder, campus, schedule, _slots, _rooms) = comfort_school(seed, 3);
+
+    let chemistry = builder.add_subject("Chemistry");
+    let economics = builder.add_subject("Economics");
+    let art = builder.add_subject("Art");
+    let english = builder.add_subject("English");
+
+    let cohort = builder.add_group(
+        GroupSpec::new("Year 11", GroupKind::Cohort)
+            .sized(72)
+            .children(DisjointnessDeclaration::Disjoint),
+    );
+    let option_a = builder.add_group(
+        GroupSpec::new("11 Option A", GroupKind::ElectiveSet)
+            .sized(24)
+            .child_of(cohort),
+    );
+    let option_b = builder.add_group(
+        GroupSpec::new("11 Option B", GroupKind::ElectiveSet)
+            .sized(24)
+            .child_of(cohort),
+    );
+    let option_c = builder.add_group(
+        GroupSpec::new("11 Option C", GroupKind::ElectiveSet)
+            .sized(24)
+            .child_of(cohort),
+    );
+    for (a, b) in [
+        (option_a, option_b),
+        (option_a, option_c),
+        (option_b, option_c),
+    ] {
+        builder.declare_overlap(a, b, Overlap::Disjoint);
+    }
+    for option in [option_a, option_b, option_c] {
+        builder.declare_overlap(cohort, option, Overlap::Overlaps);
+    }
+
+    let mut members = Vec::new();
+    for (n, (subject, group, name)) in [
+        (chemistry, option_a, "Chemistry 11"),
+        (economics, option_b, "Economics 11"),
+        (art, option_c, "Art 11"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(40 + n)));
+        let section = builder.add_section(
+            SectionSpec::new(name)
+                .at(campus)
+                .of_subject(subject)
+                .schedule(resolved(schedule))
+                .taught_by(teacher)
+                .taught_to(group)
+                .declares_periods(2),
+        );
+        builder.add_activities(section, &[1, 1]);
+        members.push(section);
+    }
+    builder.add_line("Year 11 Line A", &members);
+
+    // Outside the line, taught to the whole cohort: the control that keeps the line's own
+    // findings from being the only ones in the fixture.
+    let form_teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(43)));
+    let core = builder.add_section(
+        SectionSpec::new("English 11")
+            .at(campus)
+            .of_subject(english)
+            .schedule(resolved(schedule))
+            .taught_by(form_teacher)
+            .taught_to(cohort)
+            .declares_periods(2),
+    );
+    builder.add_activities(core, &[1, 1]);
+
+    one_problem(
+        FixtureKind::ElectiveLine,
+        seed,
+        builder.finish(),
+        Expectations {
+            notes: vec![
+                "A-16's fixture. Three options a student chooses one of, each meeting twice, so \
+                 the line has two simultaneity groups of three occurrences each -- which is \
+                 positional pairing exactly: three members meeting twice is two groups of \
+                 three, not six pairs. The option groups are declared disjoint, which is what \
+                 makes the line legal at all; a line whose members shared an audience is \
+                 refused before a solve. The English section is outside the line and is taught \
+                 to the whole cohort, so student-clash has something to find and the line's \
+                 pairs are not the only violations here."
+                    .to_owned(),
+            ],
+            ..Expectations::default()
+        },
+    )
+}
+
+/// `linked-lessons`: the five lesson relationships, over three pairs that do not contradict.
+///
+/// Five kinds and three pairs, because two of the kinds can share a pair and three cannot:
+///
+/// | Pair | Relationships | Shares |
+/// | --- | --- | --- |
+/// | Mathematics / Mathematics Support | `CONSECUTIVE` **and** `SAME_DAY` — consecutive implies the same day, so the two agree | one teacher, one group |
+/// | Physics 12A / Physics 12B | `SAME_PERIOD` | **nothing** |
+/// | History / Geography | `DIFFERENT_PERIOD` **and** `DIFFERENT_DAY` — a different day implies a different period | one teacher, one group |
+///
+/// Putting `SAME_PERIOD` and `DIFFERENT_PERIOD` on one pair would be a configuration no
+/// timetable satisfies, which is a *contradiction* and not a test of either rule. The same goes
+/// for the third column: two sections that must run **together** and share a teacher are
+/// refused by `teacher-clash`, so the `SAME_PERIOD` pair is two parallel sections of one
+/// subject taught to disjoint halves of a year — which is what a school uses that relationship
+/// for. The other two pairs share a teacher and a group *deliberately*, because `consecutive`
+/// and `different-day` are both statements a school makes about one class's own week.
+///
+/// Each pair has two occurrences a side, so every relationship pairs twice and the positional
+/// rule is exercised rather than only the predicate.
+fn linked_lessons(seed: u64) -> SchedulingFixture {
+    let (mut builder, campus, schedule, _slots, _rooms) = comfort_school(seed, 4);
+
+    // One teacher and one group, which is right for a relationship about one class's own week.
+    let sequential = |builder: &mut SchoolBuilder, first: &str, second: &str, at: usize| {
+        let subject = builder.add_subject(first);
+        let group =
+            builder.add_group(GroupSpec::new(&format!("12{at}"), GroupKind::Class).sized(22));
+        let teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(50 + at)));
+        let one = builder.add_section(
+            SectionSpec::new(first)
+                .at(campus)
+                .of_subject(subject)
+                .schedule(resolved(schedule))
+                .taught_by(teacher)
+                .taught_to(group)
+                .declares_periods(2),
+        );
+        builder.add_activities(one, &[1, 1]);
+        let two = builder.add_section(
+            SectionSpec::new(second)
+                .at(campus)
+                .of_subject(subject)
+                .schedule(resolved(schedule))
+                .taught_by(teacher)
+                .taught_to(group)
+                .declares_periods(2),
+        );
+        builder.add_activities(two, &[1, 1]);
+        (one, two)
+    };
+
+    let (mathematics, support) =
+        sequential(&mut builder, "Mathematics 12", "Mathematics Support 12", 0);
+    let (history, geography) = sequential(&mut builder, "History 12", "Geography 12", 1);
+
+    // Two parallel sections of one subject, sharing **nothing**: the only shape in which
+    // `SAME_PERIOD` is satisfiable at all, and the shape a school actually uses it for.
+    let physics_subject = builder.add_subject("Physics");
+    let set_one =
+        builder.add_group(GroupSpec::new("12 Physics A", GroupKind::TeachingSet).sized(20));
+    let set_two =
+        builder.add_group(GroupSpec::new("12 Physics B", GroupKind::TeachingSet).sized(20));
+    builder.declare_overlap(set_one, set_two, Overlap::Disjoint);
+    let lead_teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(55)));
+    let second_teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(56)));
+    let physics_a = builder.add_section(
+        SectionSpec::new("Physics 12A")
+            .at(campus)
+            .of_subject(physics_subject)
+            .schedule(resolved(schedule))
+            .taught_by(lead_teacher)
+            .taught_to(set_one)
+            .declares_periods(2),
+    );
+    builder.add_activities(physics_a, &[1, 1]);
+    let physics_b = builder.add_section(
+        SectionSpec::new("Physics 12B")
+            .at(campus)
+            .of_subject(physics_subject)
+            .schedule(resolved(schedule))
+            .taught_by(second_teacher)
+            .taught_to(set_two)
+            .declares_periods(2),
+    );
+    builder.add_activities(physics_b, &[1, 1]);
+
+    builder.relate(RelationshipKind::Consecutive, mathematics, support);
+    builder.relate(RelationshipKind::SameDay, mathematics, support);
+    builder.relate(RelationshipKind::SamePeriod, physics_a, physics_b);
+    builder.relate(RelationshipKind::DifferentPeriod, history, geography);
+    builder.relate(RelationshipKind::DifferentDay, history, geography);
+
+    SchedulingFixture {
+        name: FixtureKind::LinkedLessons.name(),
+        seed: Seed::new(seed),
+        purpose: FixtureKind::LinkedLessons.purpose(),
+        problems: vec![builder.finish(), single_slot_school(seed)],
+        expectations: Expectations {
+            notes: vec![
+                "A-17's fixture, narrowed to the five kinds the MVP implements. Three pairs \
+                 rather than five, because consecutive and same-day agree with each other and \
+                 different-period and different-day do too, while same-period and \
+                 different-period on one pair would be a contradiction no timetable satisfies \
+                 -- which tests neither rule. Two occurrences a side, so every relationship \
+                 pairs twice and the positional rule is exercised rather than only the \
+                 predicate. The same-period pair shares no teacher and no students, which is \
+                 the only shape in which that relationship is satisfiable at all -- two \
+                 sections that must run together and share a teacher are refused by \
+                 teacher-clash, and the whole configuration would be unsatisfiable rather \
+                 than a test of anything. The other two pairs share a teacher and a group \
+                 deliberately, because consecutive and different-day are both statements a \
+                 school makes about one class's own week."
+                    .to_owned(),
+                "Problem 1 is a one-day, two-period school whose two related sections last two                  periods each, so there is exactly ONE run and every arrangement the                  differential gate builds puts both of them in it. That makes                  lesson-different-period and lesson-different-day fire **unconditionally**                  rather than when a random draw happens to collide: on the five-day grid of                  problem 0 a pair coincides about one time in forty, which would leave two                  registered rules verified by luck. A second problem is how the catalogue                  already expresses a case one school cannot -- the cross-school fixtures do                  the same thing for the same reason."
+                    .to_owned(),
+            ],
+            ..Expectations::default()
+        },
+    }
+}
+
+/// A one-day, two-period school whose two related sections have exactly one place to go.
+///
+/// The second problem of [`linked_lessons`], and it exists for a reason the first cannot
+/// serve: `lesson-different-period` and `lesson-different-day` fire when two related lessons
+/// **coincide**, and on a forty-slot grid a random arrangement collides about one time in
+/// forty. Two registered rules would then be verified by luck.
+///
+/// Here the arithmetic removes the luck. One cycle day, two teaching periods, and two sections
+/// whose occurrences last two periods each: `runs_on` yields exactly one run, so every
+/// arrangement the gate builds from it puts both sections in the same slot on the same day —
+/// and both relationships are violated by construction.
+fn single_slot_school(seed: u64) -> Problem {
+    let mut builder =
+        SchoolBuilder::new(seed, school_name(seed, 1), "Single day", CycleKind::Custom);
+    builder.term("Autumn");
+    let campus = builder.add_campus("Annexe");
+    builder.add_cycle_days(&["Day 1"], 1);
+    let schedule = builder.add_bell_schedule(
+        "Annexe Day",
+        Some(campus),
+        &[
+            PeriodSpec::teaching("Period 1", "09:00", "10:00"),
+            PeriodSpec::teaching("Period 2", "10:00", "11:00"),
+        ],
+    );
+    builder.materialise(schedule);
+
+    let general = builder.add_room_type("General Classroom");
+    builder.add_room(
+        RoomFactSpec::new("Annexe Room", 30)
+            .on_campus(campus)
+            .of_type(general),
+    );
+
+    // **Separate teachers and disjoint groups**, which is what keeps the two relationships the
+    // *only* thing wrong here. A shared teacher would ask one person for four periods on a
+    // two-period day, which `teacher-load-exceeds-slots` refuses before a solve, and a shared
+    // group would be a student clash -- either way the fixture would be reporting something
+    // other than the rules it exists to exercise.
+    let subject = builder.add_subject("Combined Studies");
+    let groups = [
+        builder.add_group(GroupSpec::new("Annexe Set A", GroupKind::TeachingSet).sized(18)),
+        builder.add_group(GroupSpec::new("Annexe Set B", GroupKind::TeachingSet).sized(18)),
+    ];
+    builder.declare_overlap(groups[0], groups[1], Overlap::Disjoint);
+
+    let mut made = Vec::new();
+    for (at, name) in ["Combined Studies A", "Combined Studies B"]
+        .into_iter()
+        .enumerate()
+    {
+        let teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(57 + at)));
+        let section = builder.add_section(
+            SectionSpec::new(name)
+                .at(campus)
+                .of_subject(subject)
+                .schedule(resolved(schedule))
+                .taught_by(teacher)
+                .taught_to(groups[at])
+                .declares_periods(2),
+        );
+        builder.add_activities(section, &[2]);
+        made.push(section);
+    }
+    builder.relate(RelationshipKind::DifferentPeriod, made[0], made[1]);
+    builder.relate(RelationshipKind::DifferentDay, made[0], made[1]);
+    builder.finish()
+}
+
+/// Three sections that each hold one of a resource, each with its own teacher and group.
+///
+/// Split out of [`shared_resources`] so neither is over this workspace's line budget, and
+/// parameterised rather than written twice because the only difference between the two groups
+/// of three is which resource they claim.
+fn claimants(
+    builder: &mut SchoolBuilder,
+    campus: CampusIx,
+    schedule: BellScheduleIx,
+    subject: SubjectIx,
+    resource: ResourceIx,
+    prefix: &str,
+    first_teacher: usize,
+) {
+    for n in 0..3 {
+        let teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(first_teacher + n)));
+        let group = builder
+            .add_group(GroupSpec::new(&format!("{prefix}{n} set"), GroupKind::Class).sized(18));
+        let section = builder.add_section(
+            SectionSpec::new(&format!("{prefix}{n}"))
+                .at(campus)
+                .of_subject(subject)
+                .schedule(resolved(schedule))
+                .taught_by(teacher)
+                .taught_to(group)
+                .requires_resource(resource, 1)
+                .declares_periods(2),
+        );
+        builder.add_activities(section, &[1, 1]);
+    }
+}
+
+/// `shared-resources`: a resource over its quantity, a named room list, and a room too small.
+///
+/// The three facility rules M15 adds, in one school, because each needs the same shape — a
+/// section, a room and a stated figure — and three fixtures would differ only in which figure
+/// was wrong.
+///
+/// - **`resource-clash`.** One trolley, three sections that each need it. Any two overlapping
+///   is one over, which the crowded arrangement reaches constantly. A second resource with a
+///   quantity of **two** is the control: two of its three claimants may coexist and the third
+///   may not, which is the threshold a pairwise rule would get wrong.
+/// - **`room-candidate-only`.** Two sections name the rooms they may use. The arrangement
+///   generators leave an occurrence roomless one time in four or five, and a section whose
+///   rooms were named and which was given none is a violation — which is the case a list-only
+///   check would miss.
+/// - **`room-capacity`.** One section states an attendance of 34 and the school has a room of
+///   20 and a room of 40, so the rule fires on one room and not the other. A section whose
+///   attendance is **unknown** sits beside it and is never judged, which is the control ADR
+///   0034 exists for: unknown carries no number and is never read as zero.
+fn shared_resources(seed: u64) -> SchedulingFixture {
+    let mut builder = SchoolBuilder::new(
+        seed,
+        school_name(seed, 0),
+        "Standard week",
+        CycleKind::Weekly,
+    );
+    builder.term("Autumn");
+    let campus = builder.add_campus("Main Campus");
+    builder.add_cycle_days(WEEKDAYS, 5);
+    let schedule = builder.add_bell_schedule("Standard Day", Some(campus), &eight_period_day());
+    let _slots = builder.materialise(schedule);
+
+    let general = builder.add_room_type("General Classroom");
+    let small = builder.add_room(
+        RoomFactSpec::new("Room 1", 20)
+            .on_campus(campus)
+            .of_type(general),
+    );
+    let large = builder.add_room(
+        RoomFactSpec::new("Room 2", 40)
+            .on_campus(campus)
+            .of_type(general),
+    );
+
+    let trolley = builder.add_resource("Laptop trolley", 1);
+    let microscopes = builder.add_resource("Microscope set", 2);
+
+    let computing = builder.add_subject("Computing");
+    let biology = builder.add_subject("Biology");
+
+    // Three claimants on a resource of one, so any overlap is one over; then three on a
+    // resource of two, which is the threshold a pairwise rule gets wrong -- two of them may
+    // coexist and the third may not.
+    claimants(
+        &mut builder,
+        campus,
+        schedule,
+        computing,
+        trolley,
+        "Computing 9",
+        60,
+    );
+    claimants(
+        &mut builder,
+        campus,
+        schedule,
+        biology,
+        microscopes,
+        "Biology 10",
+        70,
+    );
+
+    // A named room list, and the roomless case the generators reach.
+    let named_teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(80)));
+    let named_group = builder.add_group(GroupSpec::new("11N", GroupKind::Class).sized(18));
+    let named = builder.add_section(
+        SectionSpec::new("Computing 11N")
+            .at(campus)
+            .of_subject(computing)
+            .schedule(resolved(schedule))
+            .taught_by(named_teacher)
+            .taught_to(named_group)
+            .permitted_rooms(&[large])
+            .declares_periods(2),
+    );
+    builder.add_activities(named, &[1, 1]);
+
+    // A stated attendance of 34: too many for Room 1 and not for Room 2.
+    let big_teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(81)));
+    let big_group = builder.add_group(GroupSpec::new("11B", GroupKind::Class).sized(34));
+    let big = builder.add_section(
+        SectionSpec::new("Biology 11B")
+            .at(campus)
+            .of_subject(biology)
+            .schedule(resolved(schedule))
+            .taught_by(big_teacher)
+            .taught_to(big_group)
+            .attendance(ExpectedAttendance::Known { people: 34 })
+            .declares_periods(2),
+    );
+    builder.add_activities(big, &[1, 1]);
+
+    // The control: attendance unknown, so the capacity rule never judges it.
+    let quiet_teacher = builder.add_teacher(TeacherFactSpec::new(&teacher_name(82)));
+    let quiet_group = builder.add_group(
+        GroupSpec::new("11Q", GroupKind::Class)
+            .size_unstated()
+            .with_members(0),
+    );
+    let quiet = builder.add_section(
+        SectionSpec::new("Biology 11Q")
+            .at(campus)
+            .of_subject(biology)
+            .schedule(resolved(schedule))
+            .taught_by(quiet_teacher)
+            .taught_to(quiet_group)
+            .attendance(ExpectedAttendance::Unknown)
+            .declares_periods(2),
+    );
+    builder.add_activities(quiet, &[1, 1]);
+
+    let _ = small;
+
+    one_problem(
+        FixtureKind::SharedResources,
+        seed,
+        builder.finish(),
+        Expectations {
+            notes: vec![
+                "A-18, A-19 and A-20 in one school, because each needs the same shape -- a \
+                 section, a room and a stated figure -- and three fixtures would differ only in \
+                 which figure was wrong. One trolley with three claimants makes any overlap one \
+                 over; a microscope set of two with three claimants is the threshold a pairwise \
+                 rule gets wrong, since two of them may coexist and the third may not. One \
+                 section names the rooms it may use, and the arrangement generators leave an \
+                 occurrence roomless often enough that the named-and-given-none case is \
+                 reached. One section states an attendance of 34 against rooms of 20 and 40, so \
+                 the capacity rule fires on one room and not the other; the section beside it \
+                 has an unknown attendance and is never judged, which is ADR 0034's control -- \
+                 unknown carries no number and is never read as zero."
                     .to_owned(),
             ],
             ..Expectations::default()

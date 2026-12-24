@@ -524,6 +524,13 @@ fn is_supported_capability(capability: &str) -> bool {
         "lock" => value == "placement",
         "placement" => value == "manual",
         "logo" => value == "embedded",
+        // M15's five. Each is a `V19` structure an older build has nowhere to put, which is
+        // why `PayloadFeature` derives them from the data and why an older Evara refuses the
+        // archive by name rather than dropping the rows: a project with an elective line read
+        // by a build that has no `line` table would show the options as unrelated lessons.
+        "structure" => matches!(value, "line" | "lesson-link"),
+        "demand" => matches!(value, "resource" | "named-room"),
+        "attendance" => value == "stated",
         _ => false,
     }
 }
@@ -551,6 +558,11 @@ mod tests {
             "lock:placement",
             "placement:manual",
             "logo:embedded",
+            "structure:line",
+            "structure:lesson-link",
+            "demand:resource",
+            "demand:named-room",
+            "attendance:stated",
         ] {
             assert!(is_supported_capability(capability));
         }
@@ -562,6 +574,9 @@ mod tests {
             "constraint:teacher-must-like-mondays",
             "cycle-kind:FORTNIGHTLY",
             "lineage:merge",
+            "structure:duty",
+            "demand:travel-time",
+            "attendance:derived",
             "something-new:value",
             "no-colon-at-all",
             "",

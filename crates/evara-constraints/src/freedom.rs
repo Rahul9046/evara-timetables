@@ -655,7 +655,7 @@ impl ConstraintEvaluator for FreeBlock {
             CellKind::GroupDay | CellKind::GroupCycle => {
                 DayEntity::Group(GroupIx::new(cell.entity))
             }
-            CellKind::Section | CellKind::GroupSubjectDay => return,
+            CellKind::Section | CellKind::GroupSubjectDay | CellKind::ResourceDay => return,
         };
         // The scope has to agree with the kind, or the cell belongs to a differently configured
         // instance of this rule and scoring it here would double-count the entity.

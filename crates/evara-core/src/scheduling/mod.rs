@@ -69,6 +69,7 @@ pub mod overlap;
 pub mod placement;
 pub mod population;
 pub mod problem;
+pub mod relationships;
 pub mod repair;
 pub mod resolve;
 pub mod rng;
@@ -87,6 +88,7 @@ pub mod fixtures;
 pub use availability::{
     AvailabilityEntity, AvailabilityEntityKind, AvailabilityRule, AvailabilityScope,
     AvailabilityStatus, EffectiveWindow, SlotAvailability, SlotMask, UnavailabilityIndex,
+    entities_occupied,
 };
 pub use cancel::{Cancel, NeverCancel};
 pub use cell::{CellKey, CellKind, Dependency};
@@ -106,8 +108,8 @@ pub use diagnostics::{
 pub use display::{LabelSet, RoomLabel, SectionLabel, StudentLabel};
 pub use hierarchy::{Hierarchy, MAX_GROUP_DEPTH};
 pub use index::{
-    ActivityIx, BellScheduleIx, CampusIx, CycleDayIx, GroupIx, PeriodIx, RoomIx, RoomTypeIx,
-    SectionIx, StudentIx, SubjectIx, TeacherIx, TimeslotIx,
+    ActivityIx, BellScheduleIx, CampusIx, CycleDayIx, GroupIx, LineIx, PeriodIx, RelationshipIx,
+    ResourceIx, RoomIx, RoomTypeIx, SectionIx, StudentIx, SubjectIx, TeacherIx, TimeslotIx,
 };
 pub use outcome::{
     HardViolationCount, ProblemIdentity, Score, SearchTermination, Seed, SolveOutcome,
@@ -125,6 +127,10 @@ pub use population::{
 pub use problem::{
     ActivityFact, GroupFact, GroupKind, IntegrityError, OtherSchool, Problem, RoomFact,
     RoomTypeFact, SectionFact, SubjectFact, TeacherFact, TimeslotFact,
+};
+pub use relationships::{
+    LineFact, RelationshipFact, RelationshipKind, RelationshipRef, ResourceDemand, ResourceFact,
+    pair_positionally, pair_two,
 };
 pub use repair::{
     FrozenMismatch, MovableSet, MovableSetError, RepairScope, ScopeError, derive_movable,

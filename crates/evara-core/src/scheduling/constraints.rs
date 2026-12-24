@@ -142,6 +142,24 @@ pub enum ConstraintType {
     TeacherFreeDay,
     /// A teacher or a group should get an unbroken free run of a stated length.
     FreeBlock,
+    /// Every occurrence of a line must run at the same time as its partners.
+    LineSimultaneous,
+    /// Two related lessons must run in consecutive periods of one day.
+    LessonConsecutive,
+    /// Two related lessons must start in the same period.
+    LessonSamePeriod,
+    /// Two related lessons must not start in the same period.
+    LessonDifferentPeriod,
+    /// Two related lessons must fall on the same cycle day.
+    LessonSameDay,
+    /// Two related lessons must fall on different cycle days.
+    LessonDifferentDay,
+    /// A lesson must be placed in one of the rooms its school named for it.
+    RoomCandidateOnly,
+    /// A resource may not be held by more lessons at once than the school owns.
+    ResourceClash,
+    /// A room must seat the people a lesson is expected to hold.
+    RoomCapacity,
 }
 
 impl ConstraintType {
@@ -171,6 +189,15 @@ impl ConstraintType {
             Self::TeacherRoomStability => "teacher-room-stability",
             Self::TeacherFreeDay => "teacher-free-day",
             Self::FreeBlock => "free-block",
+            Self::LineSimultaneous => "line-simultaneous",
+            Self::LessonConsecutive => "lesson-consecutive",
+            Self::LessonSamePeriod => "lesson-same-period",
+            Self::LessonDifferentPeriod => "lesson-different-period",
+            Self::LessonSameDay => "lesson-same-day",
+            Self::LessonDifferentDay => "lesson-different-day",
+            Self::RoomCandidateOnly => "room-candidate-only",
+            Self::ResourceClash => "resource-clash",
+            Self::RoomCapacity => "room-capacity",
         }
     }
 
@@ -215,6 +242,15 @@ impl ConstraintType {
             Self::TeacherRoomStability,
             Self::TeacherFreeDay,
             Self::FreeBlock,
+            Self::LineSimultaneous,
+            Self::LessonConsecutive,
+            Self::LessonSamePeriod,
+            Self::LessonDifferentPeriod,
+            Self::LessonSameDay,
+            Self::LessonDifferentDay,
+            Self::RoomCandidateOnly,
+            Self::ResourceClash,
+            Self::RoomCapacity,
         ]
     }
 
@@ -266,7 +302,24 @@ impl ConstraintType {
             | Self::EntityUnavailable
             | Self::DurationContiguous
             | Self::NoTeachingInPeriod
-            | Self::ActivityFixed => ConstraintLevel::Hard,
+            | Self::ActivityFixed
+            // M15's nine, every one HARD. A line that is not enforced is not a line, a
+            // relationship a school entered is a statement about what a timetable may be, a
+            // room the school did not name is one it said no to, a resource held by more
+            // lessons than exist is a timetable nobody can run, and a room too small for the
+            // class is the same. None of the nine is a preference, which is the test
+            // `SOLVER.md` §3 sets for the HARD level -- and all but the first two of
+            // `is_mandatory`'s M15 list are inert until a school enters a row, so shipping
+            // them HARD changes no existing project's timetable.
+            | Self::LineSimultaneous
+            | Self::LessonConsecutive
+            | Self::LessonSamePeriod
+            | Self::LessonDifferentPeriod
+            | Self::LessonSameDay
+            | Self::LessonDifferentDay
+            | Self::RoomCandidateOnly
+            | Self::ResourceClash
+            | Self::RoomCapacity => ConstraintLevel::Hard,
         }
     }
 
@@ -291,7 +344,22 @@ impl ConstraintType {
             | Self::DurationContiguous
             | Self::NoTeachingInPeriod
             | Self::ActivityFixed
-            | Self::ActivityScheduled => true,
+            | Self::ActivityScheduled
+            // M15's eight data-driven rules. Each is mandatory and each is **vacuous until a
+            // school enters the row it reads**: no line, no relationship, no named room and
+            // no resource requirement exists in any project written before V19, so installing
+            // this build reshapes nothing. Mandatory is the right answer for exactly that
+            // reason -- a line a school built and the engine ignored would be worse than no
+            // line at all, and ADR 0039's rule is that a rule whose absence makes a timetable
+            // wrong lives in the registry rather than in a row somebody can delete.
+            | Self::LineSimultaneous
+            | Self::LessonConsecutive
+            | Self::LessonSamePeriod
+            | Self::LessonDifferentPeriod
+            | Self::LessonSameDay
+            | Self::LessonDifferentDay
+            | Self::RoomCandidateOnly
+            | Self::ResourceClash => true,
             // M14's three. A school that has not asked for a workload ceiling or a
             // periods-per-cycle check has not asked for its timetable to be reshaped, so these
             // are off until a row turns them on -- see [`ConstraintType::runs_unconfigured`].
@@ -315,7 +383,15 @@ impl ConstraintType {
             | Self::GroupMinGaps
             | Self::TeacherRoomStability
             | Self::TeacherFreeDay
-            | Self::FreeBlock => false,
+            | Self::FreeBlock
+            // **`room-capacity` is the one M15 rule that is optional**, and the asymmetry is
+            // deliberate. The other eight read a row that cannot exist in an older project;
+            // this one reads `expected_attendance`, which ADR 0034 §3 **derives** from group
+            // sizes where they are declared and disjoint -- so an existing project already
+            // has the number, and a mandatory capacity rule would start refusing placements
+            // in schools that never asked for one. It ships off, at HARD, and a school that
+            // wants its room sizes enforced switches it on.
+            | Self::RoomCapacity => false,
         }
     }
 
@@ -372,9 +448,16 @@ impl ConstraintType {
     #[must_use]
     pub const fn family(self) -> ConstraintFamily {
         match self {
-            Self::TeacherClash | Self::StudentClash | Self::RoomClash | Self::RoomTypeRequired => {
-                ConstraintFamily::ClashesAndCapacity
-            }
+            Self::TeacherClash
+            | Self::StudentClash
+            | Self::RoomClash
+            | Self::RoomTypeRequired
+            // All three are "two things in one place at one time, and whether a place will do
+            // at all", which is this family's description word for word: a resource over its
+            // quantity is a clash, and the two room rules are whether a place will do.
+            | Self::ResourceClash
+            | Self::RoomCandidateOnly
+            | Self::RoomCapacity => ConstraintFamily::ClashesAndCapacity,
             Self::EntityUnavailable
             | Self::NoTeachingInPeriod
             | Self::ActivityFixed
@@ -387,7 +470,17 @@ impl ConstraintType {
             | Self::ActivityScheduled
             | Self::PeriodsPerCycle
             | Self::SpreadAcrossDays
-            | Self::MaxPerDay => ConstraintFamily::FrequencyAndDistribution,
+            | Self::MaxPerDay
+            // M15's structural rules. A line and a lesson relationship are both statements
+            // about **how a section's occurrences sit against each other and against another
+            // section's**, which is this family's own heading; neither is a clash, and
+            // neither is a preference about a time window.
+            | Self::LineSimultaneous
+            | Self::LessonConsecutive
+            | Self::LessonSamePeriod
+            | Self::LessonDifferentPeriod
+            | Self::LessonSameDay
+            | Self::LessonDifferentDay => ConstraintFamily::FrequencyAndDistribution,
             Self::TeacherMaxPerDay
             | Self::TeacherMaxPerCycle
             | Self::TeacherMaxConsecutive
@@ -436,6 +529,15 @@ impl ConstraintType {
             Self::TeacherRoomStability => "Room changes for a teacher",
             Self::TeacherFreeDay => "Whole days free for a teacher",
             Self::FreeBlock => "Unbroken free time",
+            Self::LineSimultaneous => "Lines run together",
+            Self::LessonConsecutive => "One lesson straight after another",
+            Self::LessonSamePeriod => "Related lessons at the same time",
+            Self::LessonDifferentPeriod => "Related lessons at different times",
+            Self::LessonSameDay => "Related lessons on the same day",
+            Self::LessonDifferentDay => "Related lessons on different days",
+            Self::RoomCandidateOnly => "Only the rooms chosen for a lesson",
+            Self::ResourceClash => "Shared resources are not over-booked",
+            Self::RoomCapacity => "A room big enough for the class",
         }
     }
 
@@ -479,6 +581,46 @@ impl ConstraintType {
             Self::ActivityScheduled => {
                 "Every occurrence the school has asked for is placed somewhere, exactly once."
             }
+            // M14's thirteen, in a function of their own, for the reason M15's nine are:
+            // one arm per registered type is over this workspace's line budget at thirty-one
+            // types, and a crate-level `allow` is what `CLAUDE.md` refuses.
+            Self::TeacherMaxPerDay
+            | Self::TeacherMaxPerCycle
+            | Self::PeriodsPerCycle
+            | Self::PreferredTime
+            | Self::SubjectTimeWindow
+            | Self::SpreadAcrossDays
+            | Self::MaxPerDay
+            | Self::TeacherMaxConsecutive
+            | Self::TeacherMinGaps
+            | Self::GroupMinGaps
+            | Self::TeacherRoomStability
+            | Self::TeacherFreeDay
+            | Self::FreeBlock => self.m14_description(),
+            // M15's nine, in a function of their own. Not a stylistic split: `description`
+            // is one arm per registered type and thirty-one of them exceed the line budget
+            // every lint in this workspace is configured with, so the choice was a split or a
+            // crate-level `allow` -- and `CLAUDE.md` forbids the second.
+            Self::LineSimultaneous
+            | Self::LessonConsecutive
+            | Self::LessonSamePeriod
+            | Self::LessonDifferentPeriod
+            | Self::LessonSameDay
+            | Self::LessonDifferentDay
+            | Self::RoomCandidateOnly
+            | Self::ResourceClash
+            | Self::RoomCapacity => self.m15_description(),
+        }
+    }
+
+    /// The sentences for the thirteen types M14 registered.
+    ///
+    /// Split out of [`ConstraintType::description`] for the same reason
+    /// [`ConstraintType::m15_description`] is, and the empty fallback is unreachable for the
+    /// same reason: that function routes only M14's thirteen here.
+    #[must_use]
+    const fn m14_description(self) -> &'static str {
+        match self {
             Self::TeacherMaxPerDay => {
                 "A teacher is not timetabled for more periods on one cycle day than their \
                  record allows. Counted within the school being solved."
@@ -543,6 +685,47 @@ impl ConstraintType {
                  Runs are counted whole: one long free run is one run and not several \
                  overlapping ones, and a run never crosses from one day into the next."
             }
+            _ => "",
+        }
+    }
+
+    /// The sentences for the nine types M15 registered.
+    ///
+    /// Split out of [`ConstraintType::description`] for the reason that arm says: one function
+    /// holding one arm per registered type is over this workspace's line budget at thirty-one
+    /// types, and a crate-level `allow` is what `CLAUDE.md` refuses.
+    ///
+    /// # Panics
+    ///
+    /// Never, for a type M15 registered. The fallback arm is unreachable by construction —
+    /// [`ConstraintType::description`] routes only M15's nine here — and returns the empty
+    /// string rather than panicking, because a `const fn` cannot panic and a description is not
+    /// worth a non-`const` signature.
+    #[must_use]
+    const fn m15_description(self) -> &'static str {
+        match self {
+            Self::LineSimultaneous => {
+                "Every lesson of a line runs at the same time as the other lessons of that                  line. The first lesson of each member runs with the first of the others, the                  second with the second, and so on. A member with fewer lessons than the                  others leaves the surplus unconstrained, which is reported before a solve."
+            }
+            Self::LessonConsecutive => {
+                "The second lesson of a related pair starts in the period straight after the                  first one finishes, on the same day and with no break between them."
+            }
+            Self::LessonSamePeriod => {
+                "Two related lessons start in the same period of the same day."
+            }
+            Self::LessonDifferentPeriod => "Two related lessons never start in the same period.",
+            Self::LessonSameDay => "Two related lessons fall on the same day of the cycle.",
+            Self::LessonDifferentDay => "Two related lessons fall on different days of the cycle.",
+            Self::RoomCandidateOnly => {
+                "A lesson whose school named the rooms it may use is placed in one of them,                  and is never left without a room."
+            }
+            Self::ResourceClash => {
+                "No more of a shared resource is in use at one time than the school owns.                  Lessons running over the same minutes are counted together, including                  across campuses on different bell schedules."
+            }
+            Self::RoomCapacity => {
+                "A lesson is given a room that seats the people it is expected to hold. A                  lesson whose attendance has not been entered and cannot be worked out is                  never judged - it is reported as unchecked rather than treated as empty."
+            }
+            _ => "",
         }
     }
 

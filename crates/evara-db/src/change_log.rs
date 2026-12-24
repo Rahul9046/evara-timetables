@@ -217,6 +217,18 @@ pub const TRACKED_TABLES: &[&str] = &[
     "timetable_entry",
     "solve_run",
     "timetable_evaluation",
+    // V19 -- lines, lesson relationships, permitted rooms and resource demand. All four are
+    // entity tables and all four carry a school's own scheduling decisions, which is ADR
+    // 0040's test: "a table whose rows carry a school's configuration decisions is exactly a
+    // table a future synchronisation has to reconcile."
+    //
+    // `class_section.expected_attendance` needs no entry -- a column on a table already
+    // tracked, like V16's `children_are_disjoint` and V18's three.
+    "line",
+    "line_member",
+    "activity_link",
+    "class_section_room",
+    "class_section_resource",
 ];
 
 /// Where the project's history stood at a moment in time.

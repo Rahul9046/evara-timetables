@@ -44,6 +44,19 @@ const IMPLEMENTED: &[DiagnosticCode] = &[
     DiagnosticCode::TeacherUnderSeveralBellSchedules,
     DiagnosticCode::DeclaredPeriodsDisagree,
     DiagnosticCode::ExpectedAttendanceDisagreesWithGroups,
+    // M15's nine. Every one is derived from facts a compiled `Problem` carries -- a line's
+    // members and their resolved schedules, an occurrence's duration, a section's teachers
+    // and audience masks, a resource's quantity, a section's candidate rooms -- which is
+    // ADR 0037's test for whether a finding is the validator's.
+    DiagnosticCode::LineSpansBellSchedules,
+    DiagnosticCode::LineMembersDifferInDuration,
+    DiagnosticCode::LineMembersDifferInCount,
+    DiagnosticCode::LineBindsNothing,
+    DiagnosticCode::LineMembersCannotCoexist,
+    DiagnosticCode::RelatedSectionsDifferInCount,
+    DiagnosticCode::ResourceDemandExceedsQuantity,
+    DiagnosticCode::PermittedRoomsAdmitNothing,
+    DiagnosticCode::AttendanceExceedsEveryCandidateRoom,
 ];
 
 /// Codes M3 deliberately produces no finding for, and who owns each.
@@ -58,6 +71,10 @@ const DEFERRED: &[(DiagnosticCode, &str)] = &[
     (DiagnosticCode::AvailabilityEntityKindNotScheduled, "M4"),
     // A violated database invariant, reported as corruption by whatever reads the rows.
     (DiagnosticCode::TeacherNotEligibleForCampus, "M4"),
+    // About a stored row a compiled problem has already dropped -- ADR 0037 again. A
+    // relationship whose `kind` this build does not implement is not in `Problem`, so there
+    // is nothing left here to report from.
+    (DiagnosticCode::RelationshipKindNotImplemented, "M4"),
 ];
 
 fn codes_in(problem: &Problem) -> BTreeSet<DiagnosticCode> {

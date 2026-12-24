@@ -187,6 +187,7 @@ impl Fixture {
                     name: name.to_owned(),
                     code: Some(code.to_owned()),
                     campus_id: None,
+                    expected_attendance: None,
                 },
             )
             .expect("create class section")

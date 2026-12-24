@@ -63,8 +63,8 @@ const STAGE_FIVE: [&str; 9] = [
     "free-block",
 ];
 
-/// Every optional type: Stage 2's three, Stage 3's one and Stage 5's nine.
-const ALL_OPTIONAL: [&str; 13] = [
+/// Every optional type: Stage 2's three, Stage 3's one, Stage 5's nine and M15's one.
+const ALL_OPTIONAL: [&str; 14] = [
     "teacher-max-per-day",
     "teacher-max-per-cycle",
     "periods-per-cycle",
@@ -78,6 +78,10 @@ const ALL_OPTIONAL: [&str; 13] = [
     "teacher-room-stability",
     "teacher-free-day",
     "free-block",
+    // M15's only optional type. Its eight siblings are mandatory and therefore already in the
+    // set this list is measured on top of -- naming one here would tune its weight rather
+    // than switch it on, which `is_switchable` refuses.
+    "room-capacity",
 ];
 
 /// The four rules whose cells measure the **shape** of a day rather than the load borne on it.
@@ -137,7 +141,7 @@ pub(crate) const ALL: &[Configuration] = &[
     },
     Configuration {
         name: "all",
-        describes: "all twenty-two. Not a recommendation — a measurement of the whole registry",
+        describes: "every optional type. Not a recommendation — a measurement of the registry",
         keys: &ALL_OPTIONAL,
     },
 ];
@@ -306,5 +310,10 @@ pub(crate) fn rows_for(problem: &Problem) -> Vec<(&'static str, String)> {
             "free-block",
             String::from("{\"periods\": 3, \"count\": 1, \"scope\": \"DAY\"}"),
         ),
+        // No parameters: a capacity comparison's two figures both come from the data. What
+        // makes it charge on a realistic arrangement is a fixture whose stated attendance
+        // exceeds one of its candidate rooms -- `shared-resources` and `known-attendance`
+        // both are.
+        ("room-capacity", String::from("{}")),
     ]
 }

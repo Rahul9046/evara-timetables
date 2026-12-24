@@ -283,15 +283,18 @@ fn an_unknown_rule_is_refused_and_the_message_lists_the_known_ones() {
     let mut project = Project::new();
     let school = project.school("Northgate Secondary");
 
+    // `campus-travel-time`, not `room-capacity`: M15 implemented the latter, which is exactly
+    // the graduation this assertion exists to make visible. Campus travel is deferred to the
+    // post-MVP backlog and is a key a school could plausibly have read about and tried.
     let mut input = tuning(school, ConstraintType::TeacherClash);
-    input.type_key = "room-capacity".to_owned();
+    input.type_key = "campus-travel-time".to_owned();
     let error = project
         .db()
         .constraints()
         .create(&input)
-        .expect_err("ADR 0034 deferred room-capacity");
+        .expect_err("campus travel is post-MVP");
     let message = error.to_string();
-    assert!(message.contains("room-capacity"), "{message}");
+    assert!(message.contains("campus-travel-time"), "{message}");
     assert!(
         message.contains("teacher-clash") && message.contains("activity-scheduled"),
         "the message has to say what it does know: {message}"

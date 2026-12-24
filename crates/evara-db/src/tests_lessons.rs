@@ -263,6 +263,7 @@ impl Trust {
                     name: name.to_owned(),
                     code: None,
                     campus_id: campus,
+                    expected_attendance: None,
                 },
             )
             .expect("create class section")
@@ -578,8 +579,17 @@ fn a_project_at_the_previous_schema_keeps_every_row_and_revision() {
             // real upgrade path a V14 project takes today.
             // V17's tables go first: they reference `activity`, which V15 created, so the
             // drops have to unwind in the opposite order to the migrations.
+            // V19's tables go first for the same reason V17's do: they reference
+            // `class_section`, `room` and `resource`, so the drops unwind in the opposite
+            // order to the migrations. `class_section.expected_attendance` goes with them --
+            // V15 recreates the table without it.
             tx.execute_batch(
-                "DROP TABLE IF EXISTS violation_ref;
+                "DROP TABLE IF EXISTS class_section_resource;
+                 DROP TABLE IF EXISTS class_section_room;
+                 DROP TABLE IF EXISTS activity_link;
+                 DROP TABLE IF EXISTS line_member;
+                 DROP TABLE IF EXISTS line;
+                 DROP TABLE IF EXISTS violation_ref;
                  DROP TABLE IF EXISTS violation;
                  DROP TABLE IF EXISTS timetable_evaluation;
                  DROP TABLE IF EXISTS solve_run_unscheduled;
@@ -591,7 +601,7 @@ fn a_project_at_the_previous_schema_keeps_every_row_and_revision() {
                  ALTER TABLE student_group DROP COLUMN children_are_disjoint",
             )?;
             tx.execute(
-                "DELETE FROM refinery_schema_history WHERE version IN (15, 16, 17, 18)",
+                "DELETE FROM refinery_schema_history WHERE version IN (15, 16, 17, 18, 19)",
                 [],
             )?;
             Ok(())
@@ -905,6 +915,7 @@ fn a_section_cannot_be_created_or_edited_from_another_school() {
                 name: "B".to_owned(),
                 code: None,
                 campus_id: None,
+                expected_attendance: None,
             },
         )
         .expect_err("Southmoor may not add a section to Northgate's course");
@@ -931,6 +942,7 @@ fn a_section_cannot_be_created_or_edited_from_another_school() {
                 name: "Renamed".to_owned(),
                 code: None,
                 campus_id: None,
+                expected_attendance: None,
             },
         )
         .expect_err("nor rename it");
@@ -979,6 +991,7 @@ fn a_sections_campus_must_belong_to_its_own_school() {
                 name: "B".to_owned(),
                 code: None,
                 campus_id: Some(south_main),
+                expected_attendance: None,
             },
         )
         .expect_err("a Northgate section is not taught at a Southmoor campus");
@@ -1261,6 +1274,7 @@ fn a_section_cannot_be_moved_to_a_campus_that_would_strand_its_staff() {
                 name: "Floating".to_owned(),
                 code: None,
                 campus_id: Some(main),
+                expected_attendance: None,
             },
         )
         .expect_err("moving the section must not strand the teacher on it");
@@ -1282,6 +1296,7 @@ fn a_section_cannot_be_moved_to_a_campus_that_would_strand_its_staff() {
                 name: "Floating".to_owned(),
                 code: None,
                 campus_id: Some(junior),
+                expected_attendance: None,
             },
         )
         .expect("the junior campus is fine");
@@ -2921,6 +2936,7 @@ fn every_stage_c_update_takes_a_revision() {
                     name: "Renamed".to_owned(),
                     code: None,
                     campus_id: None,
+                    expected_attendance: None,
                 },
             )
             .expect_err("section update"),

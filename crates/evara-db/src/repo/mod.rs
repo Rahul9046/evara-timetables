@@ -60,6 +60,7 @@ pub mod curriculum;
 pub mod lessons;
 pub mod membership;
 pub mod people;
+pub mod relationships;
 pub(crate) mod row;
 pub mod structure;
 pub mod time_model;

@@ -108,6 +108,11 @@ pub use crate::repo::people::{
     GroupKind, People, Student, StudentGroup, StudentGroupInput, StudentGroupMember,
     StudentGroupMemberInput, StudentInput, Teacher, TeacherInput, YearLevel, YearLevelInput,
 };
+pub use crate::repo::relationships::{
+    LessonRelationship, LessonRelationshipInput, Line, LineDependents, LineInput, LineMember,
+    LineMemberInput, LineMemberView, Relationships, SectionResource, SectionResourceInput,
+    SectionResourceView, SectionRoom, SectionRoomInput, SectionRoomView,
+};
 pub use crate::repo::structure::{
     AcademicYear, AcademicYearInput, Building, BuildingInput, BuildingWithCampuses, Campus,
     CampusInput, Resource, ResourceInput, Room, RoomInput, RoomType, RoomTypeInput,
@@ -493,6 +498,17 @@ impl Database {
     /// and `ROADMAP.md`'s Phase 3 note made concrete.
     pub fn lessons(&mut self) -> Lessons<'_> {
         Lessons::new(self)
+    }
+
+    /// Reads and writes `V19`'s structures: lines, lesson relationships, the rooms a school
+    /// named for a lesson, what a lesson holds while it runs, and its expected attendance.
+    ///
+    /// Separate from [`Database::lessons`] for the reason [`Database::curriculum`] is separate
+    /// from [`Database::people`]: these are statements a school makes *about* its lessons
+    /// rather than the lessons themselves, and every one of them is read by a constraint rather
+    /// than by a roster. See [`Relationships`].
+    pub fn relationships(&mut self) -> Relationships<'_> {
+        Relationships::new(self)
     }
 
     /// Reads one school's scheduling inputs and compiles them into a solver `Problem`.
