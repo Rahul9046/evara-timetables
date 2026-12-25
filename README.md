@@ -1,150 +1,153 @@
 # Evara Timetables
 
-Open-source, **local-first desktop** school timetabling. Build complex, constraint-based
-school timetables on your own machine — generate them automatically, edit them by hand,
-and understand exactly why a change is or is not allowed.
+Open-source, **local-first desktop** school timetabling. Build complex, constraint-based school
+timetables on your own machine — generate them automatically, edit them by hand, and understand
+exactly why a change is or is not allowed.
 
 - **Local-first.** All school data lives in a file on your computer.
-- **Offline.** No internet connection is needed to create, edit, generate, view, import
-  or export a timetable.
+- **Offline.** No internet connection is needed to create, edit, generate, view, import or
+  export a timetable.
 - **No accounts.** No login, no cloud backend, no telemetry.
 - **Vendor-neutral.** Features from existing timetabling products are modelled as generic
   scheduling concepts and constraints, not vendor-specific behaviour.
 - **Apache-2.0.** No paid services, no mandatory external dependencies.
 
-> **Status: in development.** Phases 0–10 of Milestone 1 are implemented — a project is
-> created, set up, validated, generated, viewed, edited by hand, repaired, moved between
-> installations as a portable file, and **written out as a CSV, an Excel workbook or a printed
-> page** — the scheduling rules Evara enforces are **configurable** from a Constraints screen,
-> and generation now **improves** the timetable it builds rather than only building one.
-> Packaging is built but unaccepted.
->
-> One limitation is worth knowing before you rely on printing: Evara prints through the
-> operating system's own dialogue, the page layout is measured, and **nobody has yet pressed
-> Print in a real Evara window on either Windows or macOS** — so that half of Phase 10 is
-> implementation-complete with its acceptance pending.
-> [docs/TIMETABLE-OUTPUT.md](docs/TIMETABLE-OUTPUT.md) §8 says exactly which claims are
-> verified and which are not.
->
-> See [docs/ROADMAP.md](docs/ROADMAP.md) for where each phase stands and
-> [docs/OPEN-DECISIONS.md](docs/OPEN-DECISIONS.md) for what is still undecided.
+> **Status: first MVP release in preparation.** Everything below is built and covered by
+> automated tests. Two things are not yet true and this file will say so until they are:
+> the installers are **not code-signed**, and **nobody has yet pressed Print** in a real Evara
+> window on either platform. See *Known limitations*.
 
-## Stack
+**New here? → [docs/USER-GUIDE.md](docs/USER-GUIDE.md)** walks from installing to a finished
+timetable. **Installing → [docs/INSTALLATION.md](docs/INSTALLATION.md).**
 
-React + TypeScript · Tauri 2 · Rust · SQLite — one signed desktop binary per platform,
-with the solver and constraint engine compiled in rather than running as a service.
+## What it does
 
-## Documentation
-
-| Document | Contents |
+| | |
 | --- | --- |
-| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | System shape, layering rules, what the current repository gets wrong |
-| [DATA-MODEL.md](docs/DATA-MODEL.md) | SQLite schema, domain boundaries, calendar/cycle model |
-| [SOLVER.md](docs/SOLVER.md) | Solver architecture, scoring, manual-move validation, repair, infeasibility explanation |
-| [BENCHMARKS.md](docs/BENCHMARKS.md) | What `evara bench` measures, the committed per-fixture baselines and what they do and do not guarantee |
-| [CONSTRAINTS.md](docs/CONSTRAINTS.md) | Constraint registry, levels, vendor mapping |
-| [PROJECT-FORMAT.md](docs/PROJECT-FORMAT.md) | The portable `*.evara` transfer format: container, integrity, export, import, replacement, recovery |
-| [IMPORT.md](docs/IMPORT.md) | Importing a roster from a spreadsheet: formats, mapping, matching |
-| [ROADMAP.md](docs/ROADMAP.md) | Milestone 1, phase by phase |
-| [OPEN-DECISIONS.md](docs/OPEN-DECISIONS.md) | Open decisions and technical risks |
-| [adr/](docs/adr/) | Architecture decision records |
+| **Keep a school in one file** | One `.evaraproj` file per school — or several schools in one, for a trust. Nothing is copied anywhere you cannot see |
+| **Describe the school** | Campuses, buildings, rooms and room types, shared resources, year levels, student groups, teachers, departments, subjects, courses and classes |
+| **Model any cycle** | A 5-day week, a 10-day fortnight, a 6-day rotation. Different bell schedules per campus |
+| **Import from spreadsheets** | Ten kinds of record from `.xlsx` or `.csv`, each previewed before anything is written, each all-or-nothing |
+| **Say how lessons relate** | Option blocks (lines) that run together; lessons that must be consecutive, simultaneous, on the same day or on different days; the rooms a class may use; the equipment a lesson needs |
+| **Enforce the rules that matter** | Clashes, room types, room capacity, unavailable times, long lessons in consecutive periods, locked placements, over-booked equipment — always on, never silently skipped |
+| **Tune the rest** | Teacher load ceilings, when a subject is taught, lesson spread, consecutive periods, gaps, room changes, free days, unbroken free time — all off until you ask for them |
+| **Generate, then improve** | Evara builds a timetable and then spends a bounded, deterministic effort making it better |
+| **Edit by hand, safely** | Drag a lesson and be told precisely why an invalid move is invalid — checked against the same rules the generator used |
+| **Lock and repair** | Pin placements; ask Evara to fix one region while the rest stays frozen |
+| **Hand it out** | Master, teacher, class, room and per-student views as CSV or Excel, or printed through your own operating system's dialogue |
+| **Move it between machines** | Export the whole school to one checksummed `.evara` file and import it elsewhere |
 
-## What Milestone 1 delivers
+### What the generator promises, and what it does not
 
-Create a local school project; define a timetable structure (including rotating and
-multi-week cycles); add teachers, subjects, rooms, student groups and lessons; configure the
-scheduling rules — severity, weight, applicable term and each rule's own parameters; generate
-a timetable locally; view master, teacher and class timetables; move a lesson by hand and be
-told precisely why an invalid move is invalid; save, close and reopen without loss; export the
-whole project and import it into another installation; print and export timetable views.
+Evara builds a timetable and then improves it — moving a lesson to another period or room,
+exchanging two lessons, displacing a short chain to free a slot, rebuilding a small cluster,
+moving a whole option block together, and placing a lesson the first pass could not fit.
 
-> **What "configure the scheduling rules" does and does not mean today.** Evara implements
-> **twenty-two** of the fifty-four types catalogued in
-> [docs/CONSTRAINTS.md](docs/CONSTRAINTS.md), and they divide two ways.
->
-> **Nine are correctness rules** at `HARD` or `MEDIUM`, evaluated whether or not you configure
-> anything — configuring one changes how much it matters, never whether it is checked, and a
-> rule that keeps a timetable usable cannot be weakened below the level Evara ships.
->
-> **Thirteen are optional and ship switched off.** Three are about how much work a timetable
-> asks for: a teacher's maximum teaching periods a day, their maximum a cycle, and whether a
-> course has as many lessons entered as it says it needs. One is about the preferred and
-> discouraged times a school recorded. The **nine new in this version** are about the shape of a
-> week:
->
-> - when a subject is taught — physical education out of first period, mathematics in the
->   morning;
-> - spreading a class's lessons across the cycle rather than piling them into one day;
-> - how often a class meets one subject in a day;
-> - how many periods a teacher teaches in a row;
-> - idle periods in a teacher's day, and in a group's;
-> - how many rooms a teacher is moved between in a day;
-> - whole cycle days with no teaching;
-> - and unbroken free time — a free afternoon, or a real break rather than merely no lesson
->   during the break period.
->
-> Installing this version changes no existing timetable; **not one** of the thirteen does
-> anything until a school turns it on in the Constraints screen, and if you have already entered
-> teacher limits, course targets or availability preferences that screen tells you how many and
-> that nothing is applying them yet.
->
-> **Two things these nine deliberately do not claim.** A finding says what is true and stops: it
-> never says a better arrangement exists, because checking that is a different question from
-> scoring this one. And at a school with two bell schedules, "period 3" means each schedule's own
-> third period — Evara will not say two lessons at two campuses were back to back, because
-> nothing it holds could tell it whether they were.
->
-> **A preferred time is never a reward.** A timetable cannot score better than perfect, so
-> marking a time *preferred* costs nothing and earns nothing; what the new rule charges is a
-> *discouraged* time, and — only if you raise its second setting, and only for somebody who
-> actually marked a preference — a time they did not ask for.
+Three guarantees, and one deliberate refusal to promise:
 
-> **Generation now improves a timetable rather than only building one.** Evara builds a
-> timetable and then spends a bounded, deterministic effort trying to make it better: moving a
-> lesson to another period or room, exchanging two lessons' times or rooms, displacing a short
-> chain of lessons to free a slot, rebuilding a small cluster from scratch, and placing a lesson
-> the first pass could not fit.
->
-> Three things are guaranteed about it, and one deliberately is not. The result is **never worse
-> than the timetable Evara first built** — improving it cannot make it worse, however long or
-> briefly the search runs. A timetable with no clash **stays** clash-free: no improvement is ever
-> bought with a rule violation. And a lesson that was placed is **never unplaced** to win a
-> preference. What is *not* claimed is that the result is the best possible one. Stopping is a
-> budget being spent, not a proof that nothing better exists, and Evara says which.
->
-> Generation is still **reproducible**: the same project, the same settings and the same seed
-> produce the same timetable on every machine. Every limit is a count of decisions rather than a
-> stopwatch, so a faster computer searches no further than a slower one — it just waits less.
-> Pressing Stop is the one thing that makes a run unrepeatable, and that is said where the seed
-> is shown.
->
-> **Nothing optimises a preference yet.** Evara now *finds, reports and scores* a discouraged
-> placement rather than moving a lesson to avoid one: a timetable with fewer of them scores
-> better, and nothing yet goes looking for that timetable. The optimiser is later work in the
-> same milestone, and this file will say so until it lands.
+- the result is **never worse** than the timetable first built;
+- a timetable with no clash **stays** clash-free — no improvement is bought with a rule violation;
+- a placed lesson is **never unplaced** to win a preference;
+- it is **not** claimed to be the best possible timetable. Stopping is a budget being spent, not
+  a proof that nothing better exists, and Evara says which.
+
+Generation is **reproducible**: the same school, settings and seed produce the same timetable on
+every machine, because every limit is a count of decisions rather than a stopwatch. Pressing Stop
+is the one thing that makes a run unrepeatable.
+
+### Scheduling rules
+
+Evara implements **31** of the 54 types catalogued in
+[docs/CONSTRAINTS.md](docs/CONSTRAINTS.md), in two kinds:
+
+- **Seventeen are correctness rules** at `HARD` or `MEDIUM`, evaluated whether or not you
+  configure anything. Configuring one changes how much it matters, never whether it is checked,
+  and none can be weakened below the level Evara ships or switched off.
+- **Fourteen are optional and ship switched off.** Not one does anything until a school turns it
+  on, so installing a new version never silently reshapes an existing timetable.
+
+Two things the rules deliberately do not claim. A finding says what is true and stops — it never
+says a better arrangement exists, because that is a different question from scoring this one. And
+at a school with two bell schedules, "period 3" means each schedule's own third period: Evara
+will not say two lessons at two campuses were back to back, because nothing it holds could tell
+it whether they were.
 
 ## Platforms
 
-Windows and macOS.
+Windows 10/11 x64, and macOS 11 or later (Apple Silicon and Intel, one universal build).
 
 ## Installing
 
-[**docs/INSTALLATION.md**](docs/INSTALLATION.md) — which Windows installer to choose, the DMG
-on Apple Silicon and Intel, WebView2, checksum verification, where your data lives, and what
+[**docs/INSTALLATION.md**](docs/INSTALLATION.md) — which Windows installer to choose, the DMG on
+Apple Silicon and Intel, WebView2, checksum verification, where your data lives, and what
 uninstalling does and does not remove.
 
-**The current installers are unsigned test builds.** They install and run, but Windows
-SmartScreen warns and macOS Gatekeeper refuses the first launch until you allow it in *System
-Settings ▸ Privacy & Security*. That is covered in §6 of the installation guide, and signing is
-an open decision ([D11](docs/OPEN-DECISIONS.md)). Which checks have been run against an
-*installed* application — and which are still outstanding — is
-[§16 of the packaging record](docs/M12-PACKAGING-DISTRIBUTION-PROPOSAL.md#16-acceptance-criteria).
+**The installers are unsigned.** They install and run, but Windows SmartScreen warns and macOS
+Gatekeeper refuses the first launch until you allow it in *System Settings ▸ Privacy & Security*.
+§6 of the installation guide shows exactly what to click. Code signing needs paid certificates
+and is an open decision ([D11](docs/OPEN-DECISIONS.md)).
+
+## Known limitations
+
+The full list, with what each means in practice, is
+[§10 of the user guide](docs/USER-GUIDE.md). The headlines:
+
+| | |
+| --- | --- |
+| **Unsigned installers** | SmartScreen and Gatekeeper warnings on first launch |
+| **Printing unverified** | The code is finished and the layout is measured by tests, but nobody has pressed Print in an Evara window on either platform. CSV and Excel output are tested |
+| **No PDF writer** | A PDF comes from your system print dialogue, not from Evara |
+| **No student sectioning** | Evara does not allocate students to option classes from their subject choices |
+| **No non-lesson activities** | No assemblies, meetings, homeroom or yard duty |
+| **No daily operations** | No absences, cover, substitutes or holidays |
+| **No automatic updates** | Download and install a new version yourself |
+
+## Reporting a bug
+
+[**GitHub issues**](https://github.com/Rahul9046/evara-timetables/issues). Please include your
+operating system, the Evara version, which installer you used, and any message Evara showed you,
+copied in full — its refusals usually name the remedy.
+
+**Never attach a real school's file, spreadsheet or screenshot.** Issues are public. If a file is
+needed to reproduce the problem, say so and we will work out a synthetic version.
+
+## Stack
+
+React + TypeScript · Tauri 2 · Rust · SQLite — one desktop binary per platform, with the solver
+and constraint engine compiled in rather than running as a service. No server, no port, no
+sidecar process.
+
+## Documentation
+
+**For people using Evara**
+
+| Document | Contents |
+| --- | --- |
+| [USER-GUIDE.md](docs/USER-GUIDE.md) | From installing to a finished timetable, in order |
+| [INSTALLATION.md](docs/INSTALLATION.md) | Downloads, verification, upgrading, uninstalling, where data lives |
+| [IMPORT.md](docs/IMPORT.md) | Importing a roster from a spreadsheet |
+| [CONSTRAINTS.md](docs/CONSTRAINTS.md) | Every scheduling rule and what it checks |
+| [TIMETABLE-OUTPUT.md](docs/TIMETABLE-OUTPUT.md) | What a CSV, workbook and printed page contain |
+| [PROJECT-FORMAT.md](docs/PROJECT-FORMAT.md) | The portable `.evara` format: export, import, integrity |
+
+**For people working on Evara**
+
+| Document | Contents |
+| --- | --- |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | System shape and layering rules |
+| [DATA-MODEL.md](docs/DATA-MODEL.md) | SQLite schema, domain boundaries, calendar/cycle model |
+| [SOLVER.md](docs/SOLVER.md) | Solver architecture, scoring, move validation, repair |
+| [CONSTRAINT-ENGINE.md](docs/CONSTRAINT-ENGINE.md) | The engine behind the catalogue |
+| [BENCHMARKS.md](docs/BENCHMARKS.md) | What `evara bench` measures and the committed baselines |
+| [ROADMAP.md](docs/ROADMAP.md) | What is built, and the post-MVP backlog |
+| [OPEN-DECISIONS.md](docs/OPEN-DECISIONS.md) | Open decisions and technical risks |
+| [adr/](docs/adr/) | Architecture decision records |
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Two rules matter most: keep vendor-specific
-integration code out of the core domain and solver, and **never commit real school,
-teacher or student data** — synthetic fixtures only.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Two rules matter most: keep vendor-specific integration
+code out of the core domain and solver, and **never commit real school, teacher or student
+data** — synthetic fixtures only.
 
 ## Licence
 

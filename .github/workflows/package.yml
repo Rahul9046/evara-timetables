@@ -31,20 +31,15 @@ on:
 
   # The release path, and the ONLY trigger that can produce a GitHub Release. A push to a
   # branch — `develop` or `main` included — produces nothing here.
+  #
+  # M12 Stage 2 carried a second, branch-scoped push trigger here so the workflow could be
+  # proved before anybody merged it: `workflow_dispatch` is only dispatchable once the file
+  # exists on the **default** branch, and this repository integrates through `develop`. That
+  # branch landed and was deleted, and its own comment said to remove the trigger then. Removed
+  # during MVP release preparation — leaving it would mean anyone who recreated a branch of
+  # that name got a full release-profile build of both platforms on every push.
   push:
     tags: ["v*.*.*"]
-    # Pre-merge verification of this workflow itself.
-    #
-    # `workflow_dispatch` is only dispatchable once the workflow file exists on the
-    # **default** branch, which is `main`; this repository integrates through `develop`, so
-    # the dispatch path cannot be exercised from a feature branch at all. A `push` trigger
-    # has no such rule — GitHub runs the workflow definition from the ref being pushed — so
-    # this is the mechanism that lets M12 Stage 2 prove the workflow builds real installers
-    # before anybody merges it, without pushing to a protected branch.
-    #
-    # Scoped to the one branch, and the branch is deleted on merge, so this becomes dead on
-    # the day the PR lands. Remove it then; `M12-STAGE2-COMPLETION-REPORT.md` records that.
-    branches: ["feat/m12-packaging"]
 
 # Read-only by default. The draft-release job raises it for itself and no other job.
 permissions:
@@ -84,13 +79,41 @@ jobs:
       sha: ${{ steps.commit.outputs.sha }}
       is_release: ${{ steps.resolve.outputs.is_release }}
     steps:
+      # Git refs reach the shell through `env`, never through `${{ }}` interpolation.
+      #
+      # `inputs.ref` is free text from a dispatch and `github.ref_name` comes from a tag, and a
+      # git tag name may legally contain `$`, a backtick, `;`, `&`, `|`, `(`, `)` and `"` — the
+      # forbidden set is space, `~`, `^`, `:`, `?`, `*`, `[` and `\`. Interpolating either
+      # directly into a `run:` block substitutes it into the script **before** bash sees it, so
+      # `v1.0.0;id` is two commands rather than one argument. Passing through `env` makes it a
+      # variable the shell expands, which cannot change the script's structure.
+      #
+      # This step in particular runs **before** `check-version.mjs`, which is what would
+      # otherwise refuse a tag that is not exactly `v<version>` — so the guard that exists
+      # cannot be the thing relied on here.
       - name: Resolve what is being built
         id: resolve
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+          GITHUB_REF_VALUE: ${{ github.ref }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
-          REF="${{ inputs.ref }}"
-          if [ -z "$REF" ]; then REF="${{ github.ref }}"; fi
+          set -euo pipefail
+          REF="$INPUT_REF"
+          if [ -z "$REF" ]; then REF="$GITHUB_REF_VALUE"; fi
+
+          # A shape check as well, because an output is a newline-delimited file: a ref
+          # carrying a newline would otherwise append whatever followed it as a second output,
+          # which is the injection one layer down from the shell.
+          case "$REF" in
+            *[!A-Za-z0-9._/+-]* | "" )
+              echo "::error::Refusing ref '$REF' — only A-Z a-z 0-9 . _ / + - are accepted."
+              exit 1
+              ;;
+          esac
+
           echo "ref=$REF" >> "$GITHUB_OUTPUT"
-          if [ "${{ github.ref_type }}" = "tag" ]; then
+          if [ "$REF_TYPE" = "tag" ]; then
             echo "is_release=true" >> "$GITHUB_OUTPUT"
           else
             echo "is_release=false" >> "$GITHUB_OUTPUT"
@@ -102,9 +125,13 @@ jobs:
 
       - name: Record the exact commit being packaged
         id: commit
+        env:
+          BUILD_REF: ${{ steps.resolve.outputs.ref }}
         run: |
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "Packaging $(git rev-parse HEAD) from ${{ steps.resolve.outputs.ref }}"
+          set -euo pipefail
+          SHA=$(git rev-parse HEAD)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Packaging $SHA from $BUILD_REF"
 
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal
@@ -241,9 +268,10 @@ jobs:
       - name: Collect the artefacts under distribution names
         id: collect
         shell: bash
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${{ needs.preflight.outputs.version }}"
           OUT="dist-artifacts"
           mkdir -p "$OUT"
 
@@ -367,9 +395,10 @@ jobs:
 
       - name: Collect the artefacts under distribution names
         id: collect
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
-          VERSION="${{ needs.preflight.outputs.version }}"
           OUT="dist-artifacts"
           mkdir -p "$OUT"
 
@@ -401,8 +430,10 @@ jobs:
       # the architecture and signature claims rest on the binary itself rather than on an
       # inference from `lipo` being asked to make one.
       - name: Inspect the built application bundle
+        env:
+          APP_PATH: ${{ steps.collect.outputs.app_path }}
         run: |
-          APP="${{ steps.collect.outputs.app_path }}"
+          APP="$APP_PATH"
           # Read the executable's name from the bundle rather than assume it. Tauri leaves the
           # binary under its Cargo name — `evara-desktop` — unless `mainBinaryName` is set,
           # which Evara does not set, so the product is "Evara Timetables" and the executable
@@ -443,8 +474,10 @@ jobs:
       # not allowed to print. `udifderez` output is now shown rather than swallowed, and the
       # bundler's own `--eula` argument is the corroborating evidence.
       - name: Does the DMG carry a licence agreement?
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
         run: |
-          DMG="dist-artifacts/Evara-Timetables_${{ needs.preflight.outputs.version }}_macos-universal.dmg"
+          DMG="dist-artifacts/Evara-Timetables_${VERSION}_macos-universal.dmg"
 
           echo "--- hdiutil udifderez (raw resource fork) ---"
           set +e
@@ -516,6 +549,8 @@ jobs:
           path: downloaded
 
       - name: Assemble the release directory
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p release
@@ -524,9 +559,9 @@ jobs:
           find downloaded -type f -name 'build-manifest-*.json' -exec cp {} release/ \;
 
           for EXPECTED in \
-            "Evara-Timetables_${{ needs.preflight.outputs.version }}_windows-x64.msi" \
-            "Evara-Timetables_${{ needs.preflight.outputs.version }}_windows-x64.exe" \
-            "Evara-Timetables_${{ needs.preflight.outputs.version }}_macos-universal.dmg" \
+            "Evara-Timetables_${VERSION}_windows-x64.msi" \
+            "Evara-Timetables_${VERSION}_windows-x64.exe" \
+            "Evara-Timetables_${VERSION}_macos-universal.dmg" \
             "THIRD-PARTY-NOTICES.md" ; do
             if [ ! -f "release/$EXPECTED" ]; then
               echo "::error::Expected release asset missing: $EXPECTED"
@@ -548,12 +583,16 @@ jobs:
           echo "All artefacts match their recorded SHA-256."
 
       - name: Release notes
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          BUILD_SHA: ${{ needs.preflight.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          VERSION="${{ needs.preflight.outputs.version }}"
+          set -euo pipefail
           {
             echo "## Evara Timetables $VERSION"
             echo ""
-            echo "Built from \`${{ needs.preflight.outputs.sha }}\` by [this workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})."
+            echo "Built from \`$BUILD_SHA\` by [this workflow run]($RUN_URL)."
             echo ""
             echo "> **These installers are not code-signed or notarised.** Windows SmartScreen will"
             echo "> warn, and macOS Gatekeeper will refuse the first launch until you allow it in"
@@ -582,17 +621,22 @@ jobs:
 
       # `--draft`, always. Nothing in this repository can publish a release; a human presses
       # Publish after reading the notes and the acceptance record.
+      # The highest-value of the `env` conversions: this is the only job with
+      # `contents: write`, and `github.ref_name` is a tag name somebody chose.
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.preflight.outputs.version }}
         run: |
-          gh release create "${{ github.ref_name }}" \
+          set -euo pipefail
+          gh release create "$TAG" \
             --draft \
-            --title "Evara Timetables ${{ needs.preflight.outputs.version }}" \
+            --title "Evara Timetables $VERSION" \
             --notes-file release-notes.md \
             release/Evara-Timetables_*.msi \
             release/Evara-Timetables_*.exe \
             release/Evara-Timetables_*.dmg \
             release/SHA256SUMS.txt \
             release/THIRD-PARTY-NOTICES.md
-          echo "Draft release created for ${{ github.ref_name }}. It is NOT published."
+          echo "Draft release created for $TAG. It is NOT published."

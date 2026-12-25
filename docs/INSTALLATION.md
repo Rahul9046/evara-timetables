@@ -6,7 +6,13 @@ normal operation uses the internet**. Your timetable files live wherever you cho
 them, like a spreadsheet.
 
 This page covers installing it, what the security warnings mean, where your data lives, and
-what happens when you upgrade or uninstall.
+what happens when you upgrade or uninstall. Once it is installed,
+[USER-GUIDE.md](USER-GUIDE.md) takes you from an empty screen to a finished timetable.
+
+> **One word, two spellings.** The application calls the file it keeps a school in a **campus**
+> — *New campus*, *Open campus…*, *Export campus file…*. On disk it ends in `.evaraproj`. This
+> page says *project file* in a few places for the same thing; they are one and the same, and
+> the application's own word is *campus*.
 
 > ## Read this first: these are test builds
 >
@@ -270,7 +276,9 @@ than a policy: the uninstaller removes only what it installed, and a project fil
 installation folder — it is wherever you saved it.
 
 That is an argument from how the installers are built, and it has **not yet been confirmed by
-somebody uninstalling on a real machine** — see §10. It is the first thing that pass will check.
+somebody uninstalling on a real machine** — see §10. It is row U-3 of
+[acceptance/MVP-ACCEPTANCE-CHECKLIST.md](acceptance/MVP-ACCEPTANCE-CHECKLIST.md), and one of the
+first things that pass will check.
 In the meantime, the advice that costs nothing: **keep a `.evara` export of anything you care
 about**, the same way you would keep a copy of an important spreadsheet.
 
@@ -330,7 +338,8 @@ Two deliberate exceptions, neither of which is the application running:
 | macOS 10.15 Catalina and earlier | No. The minimum is macOS 11. |
 | Automatic updates | **Deliberately not built.** Download a new installer when you want one. |
 | Signed / notarised installers | **Not yet** — see the notice at the top. |
-| A verified clean-machine install, printing, and spreadsheet compatibility | **Not yet verified.** The installers are built and their *contents* are checked automatically, but nobody has yet installed one on a clean machine, pressed Print, or opened an exported workbook in Excel. [§16 of the packaging record](M12-PACKAGING-DISTRIBUTION-PROPOSAL.md#16-acceptance-criteria) lists exactly which checks have been run and which are outstanding. The repository does not claim a check it has not performed. |
+| A verified clean-machine install, printing, and spreadsheet compatibility | **Not yet verified.** The installers are built and their *contents* are checked automatically, but nobody has yet installed one on a clean machine, pressed Print, or opened an exported workbook in Excel. [acceptance/MVP-ACCEPTANCE-CHECKLIST.md](acceptance/MVP-ACCEPTANCE-CHECKLIST.md) is the list somebody will work through, and [§16 of the packaging record](M12-PACKAGING-DISTRIBUTION-PROPOSAL.md#16-acceptance-criteria) records what has been run so far. The repository does not claim a check it has not performed. |
+| Student sectioning, non-lesson activities, daily operations | **Not built.** [§10 of the user guide](USER-GUIDE.md) is the full list of what this release does not do. |
 
 ---
 
@@ -355,6 +364,7 @@ Open an issue at <https://github.com/Rahul9046/evara-timetables/issues> and incl
 ## Related documentation
 
 - [README.md](../README.md) — what Evara is.
+- [USER-GUIDE.md](USER-GUIDE.md) — using it, from a new campus to a printed timetable.
 - [PROJECT-FORMAT.md](PROJECT-FORMAT.md) — the `.evara` portable format.
 - [TIMETABLE-OUTPUT.md](TIMETABLE-OUTPUT.md) — CSV, Excel and printing.
 - [M12-PACKAGING-DISTRIBUTION-PROPOSAL.md](M12-PACKAGING-DISTRIBUTION-PROPOSAL.md) — how the
