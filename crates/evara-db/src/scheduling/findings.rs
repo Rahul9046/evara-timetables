@@ -343,4 +343,9 @@ pub const PRODUCED: &[DiagnosticCode] = &[
     // Added in M5. ADR 0037's table named M5 as its owner because it needs member
     // identities; it is produced here because that is where the member rows are read.
     DiagnosticCode::GroupOverlapContradiction,
+    // Added in M15, and here for ADR 0037's criterion rather than by milestone: a
+    // relationship whose `kind` this build does not implement is **dropped while the problem
+    // is compiled**, so by the time a `Problem` exists there is nothing left for the validator
+    // to report from. The same shape as an orphan availability rule.
+    DiagnosticCode::RelationshipKindNotImplemented,
 ];

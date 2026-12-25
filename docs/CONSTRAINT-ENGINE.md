@@ -57,15 +57,17 @@ evaluators also name.
 
 ---
 
-## 2. The twenty-two rules — nine mandatory, thirteen optional
+## 2. The thirty-one rules — seventeen mandatory, fourteen optional
 
-### The nine mandatory
+### The nine that run on every project
 
 Eight hard, one medium. This is
 [SCHEDULING-ARCHITECTURE-DECISIONS.md](SCHEDULING-ARCHITECTURE-DECISIONS.md) §6's first
 constraint set **in full**: the eight below arrived in M5, and `activity-fixed` arrived with
 M9A's locks — see §3. Every one is evaluated whatever the database holds (§4), and
-`Registry::mandatory()` is the set.
+`Registry::mandatory()` is the set — **seventeen since `V19`**, because M15's eight are mandatory
+too. They are listed separately below because they are the nine that fire on a project holding
+no `V19` rows, which is every project written before M15.
 
 | `type_key` | Level | What it refuses |
 | --- | --- | --- |
@@ -73,10 +75,39 @@ M9A's locks — see §3. Every one is evaluated whatever the database holds (§4
 | `student-clash` | HARD | Two occurrences whose audiences **confirmedly** overlap, at overlapping minutes |
 | `room-clash` | HARD | One `room_id` holding two occurrences at overlapping minutes |
 | `room-type-required` | HARD | A room that is not a candidate for the section — wrong type, unbookable, wrong campus |
-| `entity-unavailable` | HARD | A placement in a slot a stored rule marks `UNAVAILABLE` for the teacher, the audience or the room |
+| `entity-unavailable` | HARD | A placement in a slot a stored rule marks `UNAVAILABLE` for any entity the placement occupies — the teacher, the audience, the room and, **since M15**, the section's campus and the resources the lesson holds. `evara_core::scheduling::entities_occupied` is the one implementation of *which entities*, with four callers ([adr/0080](adr/0080-campus-availability-is-a-hard-refusal.md)) |
 | `duration-contiguous` | HARD | A multi-period occurrence not occupying one unbroken run of teaching periods on one day |
 | `no-teaching-in-period` | HARD | A lesson in a slot whose period is not for teaching |
 | `activity-scheduled` | MEDIUM | Nothing. It reports each occurrence that is **not** placed |
+
+### M15's eight — mandatory, and vacuous until a school enters the row
+
+Every one reads a `V19` row no earlier build can hold, so installing this build **reshapes no
+existing project's timetable** while a line a school builds is enforced from the moment it is
+built. That is why mandatory is the right answer and not the convenient one: a line the engine
+ignored would be worse than no line, which is ADR 0039's test.
+
+| `type_key` | Level | What it refuses | Scored as |
+| --- | --- | --- | --- |
+| `line-simultaneous` | HARD | Two occurrences of one simultaneity group at different start slots | `Local`, **pairwise** — an anchor read from the arrangement breaks ADR 0070's non-interference |
+| `lesson-consecutive` | HARD | A paired second lesson not starting in the period straight after the first ends, in one schedule's lane | `Local`, arity 2 |
+| `lesson-same-period` | HARD | A paired pair at different start slots | `Local`, arity 2 |
+| `lesson-different-period` | HARD | A paired pair at the same start slot | `Local`, arity 2 |
+| `lesson-same-day` | HARD | A paired pair on different cycle days | `Local`, arity 2 |
+| `lesson-different-day` | HARD | A paired pair on one cycle day | `Local`, arity 2 |
+| `room-candidate-only` | HARD | A room the school did not name for this lesson, and the roomless placement | `Local`, arity 1 |
+| `resource-clash` | HARD | More of a resource in use at one time than the school owns | **cells** over *(resource, day)* — a threshold over a set, degree above two |
+
+An **unplaced** side is never a violation of any of the six pair rules, which is
+`activity-fixed`'s reasoning: otherwise the empty arrangement of a problem holding a line would
+start infeasible and greedy construction could make no legal first move.
+[adr/0077](adr/0077-a-line-is-a-set-of-sections-paired-by-position.md),
+[adr/0078](adr/0078-a-resource-clash-is-a-threshold-and-a-room-clash-is-a-pair.md).
+
+`room-capacity` is M15's ninth rule and is **not** in this table: it is **optional and ships
+off**, because ADR 0034 §3 derives `expected_attendance` from group sizes, so an existing project
+already has the number and a mandatory capacity rule would refuse placements nobody asked to have
+refused ([adr/0079](adr/0079-a-lesson-owns-its-rooms-and-its-resources.md) §3).
 
 ### The thirteen optional — M14 Stages 2, 3 and 5
 
@@ -145,7 +176,7 @@ Three facts govern all five, each with a plausible wrong answer, and
 - **A break ends a run of teaching and joins a run of free time.** Unconditionally, and with no
   parameter — unlike `duration-contiguous`, where a lesson is one lesson either side of one.
 
-#### Three of the twenty-two can be *relieved* by where a lesson goes
+#### Three of the thirty-one can be *relieved* by where a lesson goes
 
 `teacher-min-gaps`, `group-min-gaps` and `free-block` can each have their penalty **lowered** by
 a placement, by an amount that depends on *where* the occurrence went — a gap filled, a long free
@@ -536,9 +567,11 @@ an overloaded day is supposed to reduce; recomputing only the new footprint woul
 move as free.
 
 `Dependency::Local` is a variant rather than a second mechanism — the local case is the one
-where a cell is a violation's own occurrence list. **Thirteen of the twenty-two return it and nothing
-about them changed**, which the measurement harness asserts as whole-outcome equality between
-`Registry::mandatory()` and `Registry::defaults()`.
+where a cell is a violation's own occurrence list. **Twenty-one of the thirty-one return it and
+nothing about them changed** — thirteen as of M14 Stage 5 plus M15's eight local ones — which the
+measurement harness asserts as whole-outcome equality between `Registry::mandatory()` and
+`Registry::defaults()`. M15 added exactly one cell rule, `resource-clash`, taking the partitioned
+set to ten.
 
 ### What a cell rule owes, and what holds it there
 
@@ -653,7 +686,7 @@ first version of this section had parts 1 and 3 and called the gap between them 
    gets `ConstraintError::WeightTooLarge` naming the bound, shown against the weight control.
    Rewriting somebody's stored number to make a build start is the silent repair this
    repository refuses everywhere else.
-2. **Every rule declares its own maximum contribution**, because the twenty-two are not alike
+2. **Every rule declares its own maximum contribution**, because the thirty-one are not alike
    and assuming they were is what made the first attempt wrong.
    `ConstraintEvaluator::max_contribution` is a trait member for the same reason `affected`
    and `footprint` are — only the rule knows its shape:
@@ -662,7 +695,7 @@ first version of this section had parts 1 and 3 and called the gap between them 
    | --- | --- | --- |
    | pairwise | `student-clash`, `room-clash` | `n(n−1)/2 × weight` |
    | pairwise, per shared teacher | `teacher-clash` | `n(n−1)/2 × widest team × weight` |
-   | per (occurrence, entity) | `entity-unavailable` | `n × (teachers + groups + 1) × weight` |
+   | per (occurrence, entity) | `entity-unavailable` | `n × (teachers + groups + resources + 2) × weight` since M15 — the campus and the resources widened it, and over-estimating costs headroom where under-estimating would let a problem past the gate |
    | per occurrence | six, including `activity-scheduled` and `activity-fixed` | `n × weight` |
    | per counted teacher-period | the two teacher ceilings | `Σ occurrence duration × its team size × weight` |
    | per section, scaled | `periods-per-cycle` | `sections × largest declared target × weight` |
@@ -820,10 +853,11 @@ apart would undo §2's distinction at the last step.
 | Not implemented | Where it goes |
 | --- | --- |
 | ~~`activity-fixed`~~ | ✅ **Done in M9A** — §3, and [ADR 0045](adr/0045-a-lock-is-a-property-of-a-placement.md). The lock is `timetable_entry.is_locked`, not `activity.is_locked` |
-| `room-capacity` | ADR 0034 — with `class_section.expected_attendance` |
+| ~~`room-capacity`~~ | ✅ **Done in M15.** `class_section.expected_attendance` is the column ADR 0034 §2 specified — **D41** — and the rule ships **optional and off**, because ADR 0034 §3's derivation means an existing project already has the number. An `Unknown` attendance is reported as unchecked and **never judged**. [ADR 0079](adr/0079-a-lesson-owns-its-rooms-and-its-resources.md) |
 | ◐ every soft type (`spread-across-days`, `teacher-min-gaps`, …) | **M14 Stages 5–6**, and the inventory is thirteen rather than the roadmap's approximate eleven — [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §5. **Thirteen are now implemented** — nine mandatory, four optional and off until a row turns one on — and `preferred-time` (Stage 3) is the first `SOFT` occupant. The nine that cannot be written as local rules now can be, as **cell** rules — ADR 0071, **D50 resolved** |
-| ~~nothing optimises~~ | ✅ **Done in M14 Stage 4.** `evara_solver::generate` constructs and then improves, with Late Acceptance Hill Climbing over seven move families. `ConstraintLevel::Soft` is no longer merely selectable: a soft penalty moves lessons. What is **not** claimed is optimality — [ADR 0072](adr/0072-a-move-is-a-target-state-and-the-best-is-not-the-last.md) |
-| `resource-clash`, `same-period`, the workload ceilings | CONSTRAINTS.md §3's `M1` set beyond the first nine |
+| ~~nothing optimises~~ | ✅ **Done in M14 Stage 4**, extended to **eight** move families in M15. `evara_solver::generate` constructs and then improves, with Late Acceptance Hill Climbing. `ConstraintLevel::Soft` is no longer merely selectable: a soft penalty moves lessons. What is **not** claimed is optimality — [ADR 0072](adr/0072-a-move-is-a-target-state-and-the-best-is-not-the-last.md) |
+| ~~`resource-clash`, `same-period`, the workload ceilings~~ | ✅ **Done.** The ceilings in M14 Stage 2; `resource-clash` and the relationship family in M15, where `same-period` became `line-simultaneous` and `lesson-same-period` — a line is a statement over a *set* and a relationship one over a pair, so they are two rules and not one. [ADR 0077](adr/0077-a-line-is-a-set-of-sections-paired-by-position.md), [ADR 0078](adr/0078-a-resource-clash-is-a-threshold-and-a-room-clash-is-a-pair.md) |
+| non-lesson activities, campus travel, `before` / `after`, `min-days-between`, `same-room` / `different-room`, the first narrowable type | the post-MVP backlog in [ROADMAP.md](ROADMAP.md). Each needs a table rebuild, a new decision, or both — **D43** for the first |
 | ~~`IncrementalScorer` and the property test between the two scorers~~ | ✅ **Done in M6** — §4b, and [ADR 0041](adr/0041-the-incremental-scorer-lives-with-the-evaluators.md) |
 | ~~a configuration screen~~ | ✅ **Done in M13** — the Constraints area, nine commands, parameter forms generated from the schemas above. [CONSTRAINTS.md](CONSTRAINTS.md) §5 and [ADR 0069](adr/0069-the-configuration-surface-reads-the-registry.md) |
 | ~~persisted violations~~ | ✅ **Done in M7.** `violation` and `violation_ref` hang off a `timetable_evaluation`, so what the generator found and what is wrong now are different rows — [ADR 0042](adr/0042-a-stored-timetable-is-a-version-and-a-save-refuses-stale-inputs.md) C3 |

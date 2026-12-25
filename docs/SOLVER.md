@@ -436,7 +436,7 @@ LAHC's own definition of its window and the loop's bound: a family whose draw ke
 nothing cannot starve the others, and a rejected or ungeneratable move cannot spin.
 
 Move types, **each a set of target states rather than a `do`/`undo` pair** — ADR 0072 §1, because
-seven implementations of the same two sweeps is how a swap forgets to put the second lesson back:
+eight implementations of the same two sweeps is how a swap forgets to put the second lesson back:
 
 | Move | Effect | Built |
 | --- | --- | --- |
@@ -447,7 +447,7 @@ seven implementations of the same two sweeps is how a swap forgets to put the se
 | `ChainMove` | bounded displacement chain, for tightly packed timetables where no pairwise swap is legal | ✅ — 4 occurrences, 8 homes per displacement, no backtracking |
 | `Ruin&Recreate` | withdraw a small subset and rebuild it | ✅ — 3 occurrences, 24 candidates each |
 | *place an unplaced occurrence* | the one move that improves a MEDIUM score | ✅ |
-| `LineMove` | move every activity in a line/block together | ✗ — `line` is **M15** |
+| `LineMove` | move every lesson of one **simultaneity group** to another start slot, together | ✅ **M15** — 8 start slots tried, one room walk per member, eligible only when the problem holds a binding line |
 
 A move is **applied in two sweeps**: every named occurrence withdrawn, then every named
 occurrence placed. The transient in which A clashes with the B it is swapping with is therefore
@@ -460,6 +460,48 @@ Moves that break a *structural* invariant (a pinned activity, a non-candidate ro
 unavailability) are never generated — filtering is cheaper than scoring and rejecting. A pinned
 or out-of-scope occurrence is **absent from the subject list** rather than filtered out of it,
 which is the stronger statement.
+
+**`MoveFamily::Line` — why an eighth family, and the two properties that keep M14's records
+intact.** `line-simultaneous` holds a group's occurrences to one start slot, so moving any single
+member is a hard violation and **every one-occurrence family is refused for every member**; a
+pairwise swap does not help either, because it moves two where a line has three. Without this
+family a line is frozen wherever construction left it, however bad that slot is for the rest of
+the timetable.
+
+- **It is a relocation and nothing else.** Every member it names is placed before and placed
+  after, so `changes_placed_set` stays true for *place an unplaced occurrence* alone and the
+  family is **eligible in Phase C**. Co-placing a member construction could not place is that
+  family's job and it already does it correctly: it probes each candidate, and
+  `line-simultaneous` refuses every slot but the one the partners hold. A start slot at which
+  some member cannot be roomed is **abandoned**, never partially applied — which is what stops
+  the move shrinking the placed set.
+- **It is in the rotation only when the problem holds a binding line** (`MoveFamily::needs_a_line`).
+  The rotation is a *seeded permutation* of the eligible families, so an ineligible eighth family
+  would reorder the walk of every other family and move all fifty committed baselines for a reason
+  unrelated to quality. With no line, the solver walks exactly M14 Stage 4's seven-family
+  rotation, at the same seeds, in the same order — and all fifty baselines were re-verified
+  unchanged.
+
+A group any of whose members is **pinned, frozen or unplaced** is not drawn at all, which is what
+leaves [ADR 0048](adr/0048-repair-scope-is-a-movable-set.md),
+[0049](adr/0049-a-repairs-verification-is-scope-aware.md),
+[0051](adr/0051-baseline-preference-is-candidate-ordering.md) and
+[0052](adr/0052-an-unexpressible-lock-blocks-a-repair.md) untouched by a repair that now
+optimises inside its scope.
+[adr/0077](adr/0077-a-line-is-a-set-of-sections-paired-by-position.md) §6.
+
+**What M15 added to candidate generation, and what it could not.** `room-candidate-only` joins
+the pre-filtered rules by *calling* `SectionFact::permits_room` — the one implementation — and the
+roomless choice is now withheld from a section whose school **named** its rooms, not only from one
+with a required room type: `requires_a_room` is the predicate, because naming three laboratories
+and then accepting *no room* would make the list advisory. `entity-unavailable`'s pre-filter reads
+`entities_occupied`, so the campus and the resources it gained are pre-filtered too, by the same
+function the hard rule reads ([adr/0080](adr/0080-campus-availability-is-a-hard-refusal.md)).
+
+`resource-clash`, a line's simultaneity and every lesson relationship **cannot** be pre-filtered,
+for the same reason the three clash rules cannot: each is a statement about where some *other*
+occurrence is, and the generator knows nothing about them. Those are the constraint engine's to
+answer per candidate, through `probe`.
 
 **Phase C — Polish.** ✅ **Built in M14 Stage 4**, with Phase B. A soft-only climb that starts
 from Phase B's **best**, over the same compiled rules, the same evaluators and the same legality

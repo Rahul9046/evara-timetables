@@ -579,7 +579,7 @@ milestones. Arity stays asserted, as necessary and not sufficient; never weaken 
 [adr/0070](docs/adr/0070-the-incremental-identity-requires-non-interference.md),
 [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](docs/M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) §3.
 
-**Nine of the twenty-two rules cannot satisfy locality in any phrasing** — the criterion is a
+**Ten of the thirty-one rules cannot satisfy locality in any phrasing** — the criterion is a
 multilinear degree and it is decidable — so **a rule that cannot declares what it *is*
 determined by.** `ConstraintEvaluator::dependency` returns `Dependency::Local` or the
 aggregation **cells** the contribution partitions into; `footprint` says which of them one
@@ -602,11 +602,14 @@ every implemented rule and the verdict is asserted rather than argued — thirte
 partitioned, properties A and B green over both, `EXEMPT_FROM_COVERAGE` still empty. That is **not
 a claim about future rules**: cell closure and footprint completeness remain obligations a rule
 takes on one at a time, so each new counting rule still owes its own evidence. What has changed is
-that the backlog of rules owing it is empty.
+that the backlog of rules owing it is empty. **M15 added one more counting rule, `resource-clash`, and it paid that
+evidence on arrival**: cell closure and footprint completeness over `CellKind::ResourceDay`, both
+green, taking the verdict to twenty-one local and ten partitioned.
 
 **An optional rule ships off, and `mandatory()` is not `defaults()`.** `Registry::mandatory()`
-is what is always evaluated; `Registry::defaults()` is what an unconfigured project runs, and
-M14's **thirteen** optional types are absent from both because every one of them ships **off**. A row with
+is what is always evaluated; `Registry::defaults()` is what an unconfigured project runs, and the
+**fourteen** optional types — M14's thirteen plus M15's `room-capacity` — are absent from both
+because every one of them ships **off**. A row with
 `enabled = 0` is **omitted from the compiled set** rather than compiled to a constraint with
 nowhere to record that it is off, so a disabled rule contributes to no score, rejects no
 candidate and appears in no finding — and its parameters are kept so switching it on restores
@@ -788,7 +791,53 @@ configuration, and no per-slot weight is added.
   [adr/0074](docs/adr/0074-the-construction-certificate-is-asked-per-occurrence.md),
   [adr/0075](docs/adr/0075-the-scoring-entry-point-inventory-is-enforced.md),
   [adr/0076](docs/adr/0076-the-parameter-parser-stays-dependency-free.md),
-  [BENCHMARKS.md](docs/BENCHMARKS.md). **M14 is complete; D53 remains M15's.**
+  [BENCHMARKS.md](docs/BENCHMARKS.md). **M14 is complete.**
+
+- **A line is a set of sections paired by position, a resource clash is a threshold, and a campus
+  closure refuses.** M15, reduced to an **MVP-first** scope, adds the five structures a school
+  cannot express any other way — lines, lesson relationships, permitted rooms, shared resources
+  and campus availability — as **nine** constraint types, taking the registry to **31: seventeen
+  mandatory, fourteen optional, and not one of the fourteen runs unconfigured**. `V19` is
+  **additive** — four tables, one nullable column, nothing rebuilt and no existing row rewritten —
+  and **eight of the nine rules are mandatory *and vacuous***, because each reads a `V19` row no
+  earlier build can hold; `room-capacity` is the one exception and ships **off**, because ADR 0034
+  *derives* `expected_attendance`, so an existing project already has the number and a mandatory
+  capacity rule would refuse placements nobody asked to have refused. **The one observable
+  behaviour change** is `entity-unavailable`'s widening to **five** entity kinds: the campus a
+  school closed was stored and consulted by nothing, and `entities_occupied` is now the **one**
+  implementation of *which entities a placement occupies*, with four callers — the hard rule, the
+  soft rule, the solver's candidate pre-filter and the loader's findings — so `include_campus` is
+  gone and the hard and soft halves cannot disagree about which stored rows apply.
+  **Pairing is positional and derived**: the `i`-th occurrence of each member of a line runs with
+  the `i`-th of the others, in `split_index` order, so three sections meeting four times make
+  **four** simultaneity groups and not twelve pairs; `pair_positionally` is the one
+  implementation, called by the loader and the fixture builder; a **ragged end is unconstrained
+  and reported**, never paired to the last of the shorter side; and a line is scored **pairwise**
+  rather than against an anchor, because an anchor read out of the arrangement changes violations
+  that do not name it — ADR 0070's non-interference failure. An **unplaced** side is never a
+  violation of any of the six pair rules, for `activity-fixed`'s reason. `resource-clash` is the
+  **only** new cell rule, over `CellKind::ResourceDay`: a quantity makes it a threshold over a
+  set, degree above two, while `room-clash`'s supply is always one — and its excess is the **sum
+  over maximal overloaded regions, each charged its peak**, with **one finding per cell**, because
+  two findings for two regions merge under `ViolationKey` and the second would be dropped before
+  the sum. `class_section_room` / `class_section_resource` hang off the **section**, not the
+  activity (the plan's `activity_room_candidate` / `activity_resource` are asserted **absent**),
+  and **zero permitted rooms is not a narrowing to nothing**: `remove_permitted_room` refuses the
+  last and names `clear_permitted_rooms`, so `Option<Vec<RoomIx>>` has no reachable empty state.
+  `MoveFamily::Line` is the eighth move family and a **relocation only**, in the rotation **only
+  when the problem holds a binding line** — the rotation is a seeded *permutation*, so an
+  ineligible family would reorder every other one and move all fifty baselines for a reason
+  unrelated to quality — and **all fifty were re-verified unchanged**, with six rows added over
+  three new fixtures, which is the claim M15 most needed to make. **All nine types take `{}`**,
+  so `reads_options` is unchanged at eleven and the generated parameter form gains no construct.
+  **D41 resolved** (an explicit nullable column, never derived into);
+  **D43 and D53 stay open** — no `activity.school_id`, no `activity.kind` and no `solve_run`
+  rebuild, which is what keeps `V19` additive.
+  [adr/0077](docs/adr/0077-a-line-is-a-set-of-sections-paired-by-position.md),
+  [adr/0078](docs/adr/0078-a-resource-clash-is-a-threshold-and-a-room-clash-is-a-pair.md),
+  [adr/0079](docs/adr/0079-a-lesson-owns-its-rooms-and-its-resources.md),
+  [adr/0080](docs/adr/0080-campus-availability-is-a-hard-refusal.md),
+  [CONSTRAINTS.md](docs/CONSTRAINTS.md) §3.8–§3.9.
 
 ## 5. Process
 
