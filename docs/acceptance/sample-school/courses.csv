@@ -1,0 +1,16 @@
+Course Code,Course Name,Subject Code,Year Level,Periods per Cycle,Periods per Lesson,Required Room Type
+9MAT,Year 9 Mathematics,MAT,Year 9,4,1,
+9SCI,Year 9 Science,SCI,Year 9,4,1,Science Laboratory
+9ENG,Year 9 English,ENG,Year 9,4,1,
+9HIS,Year 9 History,HIS,Year 9,2,1,
+9GEO,Year 9 Geography,GEO,Year 9,2,1,
+9PE,Year 9 Physical Education,PE,Year 9,2,1,Gymnasium
+10MAT,Year 10 Mathematics,MAT,Year 10,4,1,
+10SCI,Year 10 Science,SCI,Year 10,4,1,Science Laboratory
+10ENG,Year 10 English,ENG,Year 10,4,1,
+10HIS,Year 10 History,HIS,Year 10,2,1,
+10GEO,Year 10 Geography,GEO,Year 10,2,1,
+10PE,Year 10 Physical Education,PE,Year 10,2,1,Gymnasium
+10ART,Year 10 Art,ART,Year 10,3,1,Art Room
+10MUS,Year 10 Music,MUS,Year 10,3,1,
+10DT,Year 10 Design and Technology,DT,Year 10,3,1,Workshop

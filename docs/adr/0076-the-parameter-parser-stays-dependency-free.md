@@ -11,7 +11,7 @@
 ## 1. Context
 
 Every `ConstraintType` publishes a JSON Schema, and
-[ADR 0005](0005-constraints-are-data-not-code.md) makes it load-bearing: it *"validates writes
+[ADR 0005](0005-constraints-as-data.md) makes it load-bearing: it *"validates writes
 **and** generates the configuration form"*, and *"a schema that drifts from its evaluator is a
 real defect class"*.
 

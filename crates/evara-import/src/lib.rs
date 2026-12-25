@@ -710,6 +710,10 @@ pub fn suggest_mapping(kind: ImportKind, headers: &[String]) -> ColumnMapping {
     ColumnMapping::suggest(headers, template::accepted_headings(kind))
 }
 
+/// The committed sample school maps itself. See the module's own header for why.
+#[cfg(test)]
+mod tests_sample_school;
+
 #[cfg(test)]
 mod tests {
     use super::{ImportFileError, Limits, SourceFormat, read};
