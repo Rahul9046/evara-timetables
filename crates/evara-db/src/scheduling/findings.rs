@@ -40,6 +40,7 @@ pub(super) fn of(
     unscheduled: &[Orphan],
     contradictions: &[Contradiction],
     students: &[Student],
+    unknown_relationships: usize,
 ) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
     findings.extend(ineligible_teachers(problem));
@@ -50,7 +51,36 @@ pub(super) fn of(
             .filter_map(|found| contradiction(problem, found, students)),
     );
     findings.extend(unscheduled.iter().map(|row| not_scheduled(problem, row)));
+    findings.extend(unimplemented_relationships(problem, unknown_relationships));
     findings
+}
+
+/// Stored lesson relationships whose `kind` this build does not implement.
+///
+/// **The loader's and not the validator's**, for ADR 0037's reason exactly: the row is dropped
+/// while the problem is compiled, so by the time a `Problem` exists there is nothing left to
+/// report from. The same shape as an orphan availability rule.
+///
+/// One finding carrying a count rather than one per row: the remedy is the same for all of
+/// them — open the project in a build that implements the kind — and a school that imported
+/// forty relationships from a newer Evara does not need forty identical sentences.
+fn unimplemented_relationships(problem: &Problem, found: usize) -> Option<Diagnostic> {
+    (found > 0).then(|| {
+        Diagnostic::new(
+            DiagnosticCode::RelationshipKindNotImplemented,
+            EntityRef::new(
+                EntityKind::School,
+                problem.context.school.id,
+                problem.context.school.name.clone(),
+            ),
+            format!(
+                "{found} stored lesson relationship(s) name a kind this version of Evara does                  not implement. They are kept and are not enforced."
+            ),
+        )
+        .with_remedy(String::from(
+            "Open the project in the version of Evara that wrote it, or remove the              relationships this version cannot read.",
+        ))
+    })
 }
 
 /// A declaration the school's own member rows contradict.
@@ -313,4 +343,9 @@ pub const PRODUCED: &[DiagnosticCode] = &[
     // Added in M5. ADR 0037's table named M5 as its owner because it needs member
     // identities; it is produced here because that is where the member rows are read.
     DiagnosticCode::GroupOverlapContradiction,
+    // Added in M15, and here for ADR 0037's criterion rather than by milestone: a
+    // relationship whose `kind` this build does not implement is **dropped while the problem
+    // is compiled**, so by the time a `Problem` exists there is nothing left for the validator
+    // to report from. The same shape as an orphan availability rule.
+    DiagnosticCode::RelationshipKindNotImplemented,
 ];

@@ -155,6 +155,10 @@ The set as shipped:
 | `V13` | shared identities: membership, eligibility, enrolment history, `resource_campus` | no | yes, from what each row already said |
 | `V14` | the Curriculum prerequisites: `department`, `subject`, `teacher_qualification`, `teacher_department` | no | **no** |
 | `V15` | the Lessons group: `course`, `class_section`, `class_teacher`, `class_group`, `class_enrolment`, `activity` | no | **no** |
+| `V16` | constraints as data: `constraint_instance`, `constraint_ref`, and `student_group.children_are_disjoint` | no | **no** — nothing is seeded |
+| `V17` | timetable persistence: the seven tables a stored timetable, its run and its findings need | no | — |
+| `V18` | repair lineage, plus `solve_run.kind` and `solve_run.scope` | no | — |
+| `V19` | M15: `line`, `line_member`, `activity_link`, `class_section_room`, `class_section_resource`, and `class_section.expected_attendance` | no | **no** |
 
 `V12` is the only migration that has ever rebuilt a table, and
 `backup::FIRST_REBUILDING_MIGRATION` is set to 12 because of it: a project below that
@@ -173,6 +177,18 @@ is the ordinary state of a school part-way through setup, so one course per subj
 putting words in its mouth *and* be wrong.
 `tests_lessons::a_project_at_the_previous_schema_keeps_every_row_and_revision` and
 `::the_migration_invents_no_lessons` assert both halves.
+
+`V16` seeds **no constraint rows**, which is ADR 0039's whole point: a mandatory rule lives in
+the registry and a stored row only *tunes* one, so there is nothing to seed and nothing a
+deletion could switch off.
+
+`V19` adds four tables and one nullable column and backfills nothing, which is what makes M15
+installable into an existing project with no change to its timetable: a school that has built no
+line, entered no relationship, named no room and recorded no resource requirement gives M15's
+eight mandatory rules nothing to find, and `room-capacity` — the one that reads a figure an
+existing project already has — ships **off**. `V19`'s header records the two structures it
+deliberately omits (`activity.school_id` / `activity.kind`, and `campus_travel`) and why their
+absence is what keeps it additive.
 
 ### Project metadata and installation identity
 
@@ -933,25 +949,119 @@ difficulty from impossibility. Feasibility is never reported at all, and the scr
 in those words. Before the school has a cycle and a bell schedule, nothing is judged — the
 setup order puts Lessons at section 10 and the time model at 14–17. ADR 0029 §6.
 
-### Lines / blocks and relationships
+### Lines / blocks and relationships — as implemented in `V19`
 
 ```sql
--- An elective line: several activities that must run in the same slot so students
--- choose exactly one.
-line (id, school_id, name, code, term_id NULL, year_level_id NULL)
-line_member (line_id, activity_id, PRIMARY KEY(line_id, activity_id))
+-- An elective line: a named set of class sections whose corresponding lessons run
+-- together so a student chooses exactly one.
+line (id, school_id, name, code NULL, created_at, updated_at, rev)
+  UNIQUE (school_id, name)
+  UNIQUE INDEX line_code_unique ON (school_id, code) WHERE code IS NOT NULL
+line_member (id, line_id, class_section_id, created_at, updated_at, rev)
+  UNIQUE (line_id, class_section_id)
 
+-- One stored relationship between two sections' lessons. Five kinds.
 activity_link (id, school_id,
-               kind TEXT CHECK (kind IN ('SAME_PERIOD','DIFFERENT_PERIOD','CONSECUTIVE',
-                                         'BEFORE','AFTER','SAME_DAY','DIFFERENT_DAY',
-                                         'SAME_ROOM','DIFFERENT_ROOM')),
-               level, weight, gap_periods INTEGER NULL, enabled)
-activity_link_member (activity_link_id, activity_id, ordinal,
-                      PRIMARY KEY(activity_link_id, activity_id))
+               kind TEXT CHECK (kind IN ('CONSECUTIVE','SAME_PERIOD','DIFFERENT_PERIOD',
+                                         'SAME_DAY','DIFFERENT_DAY')),
+               first_class_section_id, second_class_section_id,
+               reason NULL, created_at, updated_at, rev)
+  CHECK (first_class_section_id <> second_class_section_id)
+  UNIQUE (kind, first_class_section_id, second_class_section_id)
 ```
 
-`line` is first-class because the UI needs it as an object users build and reason about;
-internally it is evaluated as a `SAME_PERIOD` link group.
+Seven things about this differ from the plan above it, and each is a decision rather than a
+simplification. [adr/0077](adr/0077-a-line-is-a-set-of-sections-paired-by-position.md) is the
+record.
+
+- **A member is a `class_section`, not an `activity`.** A school builds a line out of *subjects
+  on offer*, and every other structural fact a lesson has already hangs off the section
+  ([adr/0079](adr/0079-a-lesson-owns-its-rooms-and-its-resources.md)).
+- **Which occurrence runs with which is derived, not stored.** `pair_positionally` pairs each
+  member's occurrences by `split_index` order — the `i`-th of each in the `i`-th simultaneity
+  group — so three sections meeting four times a cycle make **four** groups of three. A stored
+  pairing could drift from the `activity` rows; a derived one cannot. There is no
+  `line_member_occurrence` table and there will not be one.
+- **A relationship is two columns, not a member table.** All five kinds are binary, so an
+  `activity_link_member` table with an `ordinal` would allow a three-sided row no kind can
+  read. Only `CONSECUTIVE` is **ordered**; for the other four `(A, B)` and `(B, A)` say the same
+  thing, so `Relationships::create` normalises the pair before writing and the unique index
+  refuses the duplicate — in Rust rather than in SQL, because a `CHECK` cannot look up a kind's
+  orderedness.
+- **Five kinds, not nine.** `BEFORE`, `AFTER`, `MIN_DAYS_BETWEEN`, `SAME_ROOM` and
+  `DIFFERENT_ROOM` are in the post-MVP backlog. Widening the `CHECK` later is an
+  [adr/0020](adr/0020-in-place-table-rebuild.md) rebuild, which is why the five were chosen as
+  the set a school cannot express any other way rather than as a convenient subset.
+- **No `level`, `weight`, `enabled` or `gap_periods` on the row.** A relationship is a
+  *statement*, and how hard a statement is enforced is the constraint registry's question: the
+  six `line-*` / `lesson-*` rules are mandatory types, tunable by a `constraint_instance` and
+  not by a column here. Two places to weaken one rule is ADR 0039's failure.
+- **No `term_id` or `year_level_id` on a line.** Neither narrows what the rule does; both would
+  be a second scope beside `constraint_ref`, which none of these types supports.
+- **`line` and `activity_link` carry `school_id` directly.** They are not in the lesson chain,
+  so there is no parent to resolve a school through. Their member rows resolve theirs through
+  `class_section → course → subject`, held by a trigger pair, which is `teacher_department`'s
+  shape ([adr/0026](adr/0026-teacher-departments-are-a-narrowing-of-membership.md)).
+
+`line` is first-class because the interface needs it as an object users build and reason about;
+internally it is **not** evaluated as a `SAME_PERIOD` link group — `line-simultaneous` is its own
+rule, because a line is a statement over a *set* and a relationship is a statement over a pair.
+
+### Permitted rooms, resource demand and expected attendance — `V19`
+
+```sql
+-- Which rooms this lesson may use, where the school has narrowed it at all.
+class_section_room (id, class_section_id, room_id, created_at, updated_at, rev)
+  UNIQUE (class_section_id, room_id)
+  TRIGGER: the room must be reachable from a campus of the section's own school
+
+-- What one lesson of this section holds while it runs.
+class_section_resource (id, class_section_id, resource_id,
+                        quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 1),
+                        created_at, updated_at, rev)
+  UNIQUE (class_section_id, resource_id)
+  TRIGGER: the resource must belong to the section's own school
+
+-- How many people a lesson of this section should be assumed to hold. D41.
+ALTER TABLE class_section ADD COLUMN expected_attendance INTEGER
+    CHECK (expected_attendance IS NULL OR expected_attendance >= 0);
+```
+
+- **Both tables hang off the section**, departing from the gap analysis's
+  `activity_room_candidate` / `activity_resource`; `tests.rs` asserts the two old names stay
+  absent so they cannot arrive later alongside the tables that replaced them. ADR 0079 §1.
+- **`quantity` is per occurrence.** A section meeting four times holds the trolleys four times,
+  once each, and never four at once. `CHECK (quantity >= 1)` because a demand of zero *is* the
+  absence of the row, and storing both would make *"does this lesson need a trolley?"* a
+  question with two answers.
+- **An empty permitted-room list is a different statement from no list at all**, and the
+  difference is `Option<Vec<RoomIx>>` in the compiled fact rather than a possibly-empty `Vec`.
+  No `CHECK` can state it — *"zero rows means unconstrained"* is a property of the set, not of a
+  row — so `Relationships::remove_permitted_room` refuses the last removal and names
+  `clear_permitted_rooms`. ADR 0079 §2.
+- **A permitted room must be *reachable*, not *owned*.** `room_campus` deliberately spans
+  schools (ADR 0014, ADR 0019), so a shared hall is one room with several campuses; what the
+  trigger refuses is naming a room no campus of this school reaches, which a user would read as
+  *"Evara will not place my lesson"* rather than as *"that room is not ours"*. A **resource**,
+  by contrast, carries `resource.school_id` and cannot be shared, so its trigger is the ordinary
+  same-school one.
+- **`expected_attendance` is the column ADR 0034 §2 specified, and it has one writer**,
+  `update_class_section`. An explicit value **wins over** the derivation; `NULL` falls back to
+  ADR 0034 §3's group-size clause and may still be `Unknown`, which holds no number. `V19`
+  settles **D41**.
+- **No trigger work for the column.** `class_section` is already in
+  `change_log::TRACKED_TABLES` and the triggers interpolate only the table name, `id` and `rev`
+  — the same reason `V16`'s `student_group.children_are_disjoint` and `V18`'s three columns
+  needed none. All four **tables** are entity tables and all four are in `TRACKED_TABLES`; the
+  schema-level test discovers entity tables from `sqlite_master` and fails if one is missing, so
+  forgetting is a red test rather than a silent hole in the change feed.
+
+**What `V19` deliberately does not add**, because it is what keeps the migration additive:
+no `activity.school_id` and no `activity.kind` (**D43** stays open — a complement `CHECK` on a
+`STRICT` table is an ADR 0020 rebuild, and the reduced scope has no non-lesson activities), and
+no `campus_travel`. Also absent: a load-weighting column on `teacher_school`, `course_request`,
+and anything a duty roster would need. Each has its own row in [ROADMAP.md](ROADMAP.md)'s
+post-MVP backlog.
 
 ### Availability — one table for all entity kinds
 
@@ -971,6 +1081,19 @@ Available is the default, so only exceptions are stored. The nullable triple exp
 "all of Monday" (`cycle_day_id` only), "period 1 every day" (`period_id` only) or one
 exact slot. `entity_id` is polymorphic and therefore cannot carry a foreign key — the
 repository validates it and an integrity check sweeps for orphans.
+
+**Five of the six `entity_kind`s are enforced since `V19`** — `TEACHER`, `STUDENT_GROUP`,
+`ROOM`, `CAMPUS` and `RESOURCE`. The last two were stored and **not consulted**: a `CAMPUS` rule
+was compiled by M4 and read by nothing, and a `RESOURCE` rule reached no index at all because
+nothing linked a resource to a lesson. `class_section_resource` is that link, and the campus is
+read from the **section's** campus — not the room's, of which a shared room has several, and not
+the timeslot's, which is display-only. `SUBJECT` is still reported as *not enforced* rather than
+silently dropped, because a subject does not occupy a period.
+
+This is the **one** M15 change an existing project can observe: a project holding a campus
+`UNAVAILABLE` row generates a different timetable, deliberately, because the old one ignored a
+hard rule the school had entered.
+[adr/0080](adr/0080-campus-availability-is-a-hard-refusal.md).
 
 **As implemented in V11**, with two departures recorded in
 [adr/0018](adr/0018-people-identity-and-deactivation.md):

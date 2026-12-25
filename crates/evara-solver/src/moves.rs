@@ -113,6 +113,14 @@ pub(crate) const MAX_RUIN_SIZE: usize = 3;
 /// How many candidates a ruin-and-recreate reinsertion walks per occurrence.
 pub(crate) const RECREATE_CANDIDATES_TRIED: usize = 24;
 
+/// How many start slots a line move tries before giving up on a group.
+///
+/// Eight, which is the same order as [`CHAIN_HOMES_TRIED`] and for the same reason: a move is a
+/// sample of the neighbourhood rather than a minimisation, and Late Acceptance Hill Climbing
+/// draws one neighbour per iteration. A line of five members costs five room walks per start
+/// slot tried, so the bound here is what keeps one family's draw comparable with the others'.
+pub(crate) const LINE_STARTS_TRIED: usize = 8;
+
 /// How many candidates *place an unplaced occurrence* walks.
 ///
 /// Larger than [`RECREATE_CANDIDATES_TRIED`] because this family moves the MEDIUM score, which
@@ -124,10 +132,12 @@ pub(crate) const PLACE_CANDIDATES_TRIED: usize = 48;
 // Families
 // =======================================================================================
 
-/// The seven kinds of move Phase B may draw from.
+/// The eight kinds of move Phase B may draw from.
 ///
-/// `LineMove` is **absent** and stays absent: `line` is M15's relationship and a move family
-/// over a table that does not exist yet would be a guess at its semantics.
+/// [`MoveFamily::Line`] arrived with M15, which is the milestone `line` arrived in. It is
+/// eligible **only when the problem holds a binding line** — see
+/// [`MoveFamily::needs_a_line`] — so a project with none walks exactly the seven-family
+/// rotation M14 Stage 4 walked, at the same seeds, in the same order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum MoveFamily {
     /// One occurrence to a different starting slot, keeping its room where that stays valid.
@@ -145,6 +155,16 @@ pub(crate) enum MoveFamily {
     RuinAndRecreate,
     /// Place an occurrence the construction left unplaced.
     PlaceUnplaced,
+    /// Move every lesson of one simultaneity group to another slot, together.
+    ///
+    /// The move no pairwise swap can make. A line's members are held to one start slot by
+    /// `line-simultaneous`, so moving any one of them alone is a hard violation and every
+    /// relocating family is refused for all of them — the line is frozen where the
+    /// construction happened to leave it, however bad that slot is for the rest of the
+    /// timetable. This family moves the whole group at once, which [`apply`]'s
+    /// withdraw-everything-then-place-everything shape makes expressible with no exception of
+    /// its own.
+    Line,
 }
 
 impl MoveFamily {
@@ -162,6 +182,7 @@ impl MoveFamily {
             Self::Chain,
             Self::RuinAndRecreate,
             Self::PlaceUnplaced,
+            Self::Line,
         ]
     }
 
@@ -181,7 +202,23 @@ impl MoveFamily {
             Self::SwapRooms,
             Self::Chain,
             Self::RuinAndRecreate,
+            // A line move is a **relocation**: every member it names is placed before and
+            // placed after, so it preserves the placed occurrence set exactly as the other
+            // five do and Phase C's medium-equal acceptance has no reason to refuse it.
+            Self::Line,
         ]
+    }
+
+    /// Whether this family has nothing to draw from unless the problem holds a binding line.
+    ///
+    /// **The eligibility rule that keeps M14's measurements comparable.** A family in the
+    /// rotation consumes its share of the steps whether or not its draw finds anything, so
+    /// including [`MoveFamily::Line`] in a project with no line would spend an eighth of every
+    /// budget learning nothing — and, because the rotation is a seeded permutation of the
+    /// eligible list, it would also change the order every *other* family is walked in and move
+    /// every committed baseline for a reason unrelated to quality.
+    pub(crate) const fn needs_a_line(self) -> bool {
+        matches!(self, Self::Line)
     }
 
     /// The stable key, for a statistic, a log line and a test that pins the vocabulary.
@@ -194,6 +231,7 @@ impl MoveFamily {
             Self::Chain => "chain",
             Self::RuinAndRecreate => "ruin-and-recreate",
             Self::PlaceUnplaced => "place-unplaced",
+            Self::Line => "line",
         }
     }
 
@@ -659,6 +697,7 @@ pub(crate) fn draw(
             ruin_and_recreate(ctx, scorer, placements, subjects, budget, rng)
         }
         MoveFamily::PlaceUnplaced => place_unplaced(ctx, scorer, placements, subjects, budget, rng),
+        MoveFamily::Line => line_move(ctx, placements, subjects, rng),
     }?;
 
     debug_assert_eq!(
@@ -869,6 +908,153 @@ fn place_unplaced(
         family: MoveFamily::PlaceUnplaced,
         targets: vec![(activity, found)],
     })
+}
+
+/// `LineMove`: every lesson of one simultaneity group to another slot, together.
+///
+/// # Why a family of its own, and why it is a relocation and nothing else
+///
+/// `line-simultaneous` holds a group's occurrences to one start slot, so every one-occurrence
+/// family is refused for every member: moving one alone breaks the line. A pairwise swap does
+/// not help either, because it moves two and the line has three. Without this family a line is
+/// frozen wherever the construction left it.
+///
+/// It moves only occurrences that are **already placed**. Co-placing a member the construction
+/// could not place is [`MoveFamily::PlaceUnplaced`]'s job and it does it correctly for free:
+/// that family probes each candidate, and `line-simultaneous` refuses every slot but the one
+/// the partners hold. Keeping this family to relocations is what makes it preserve the placed
+/// occurrence set exactly as the other relocating families do — so it is eligible in Phase C,
+/// and `changes_placed_set` stays false for every family but one.
+///
+/// # How a target is built
+///
+/// 1. Draw a line, then a simultaneity group within it. Any member that is pinned, frozen or
+///    unplaced disqualifies the group — a pinned occurrence is **absent** from [`Subjects`],
+///    which is what makes ADR 0052's unexpressible-lock refusal untouched by this family.
+/// 2. Walk up to [`LINE_STARTS_TRIED`] start slots the **first** member could take, and keep
+///    only those every other member could take too. Each member's run is resolved at its own
+///    duration by [`run_starting_at`], so a group whose members differ in length simply yields
+///    nothing here — and pre-solve has already refused such a line by name.
+/// 3. Give each member a room, in member order, skipping rooms this move has already handed
+///    to another member. A member that cannot be roomed abandons the start slot; abandoning
+///    rather than dropping the member is what stops the move shrinking the placed set.
+///
+/// Nothing here probes, so nothing here judges legality: the caller applies the whole target
+/// list through [`apply`] and reads [`Verdict`] from the finished state, which is this module's
+/// one rule about legality.
+fn line_move(
+    ctx: &mut Context<'_, '_>,
+    placements: &[Option<Placement>],
+    subjects: &Subjects,
+    rng: &mut Rng,
+) -> Option<Move> {
+    let group = drawn_group(ctx.problem, placements, subjects, rng)?;
+    let first = *group.first()?;
+    let runs = runs_for(ctx, first);
+    if runs.is_empty() {
+        return None;
+    }
+    let here = placements.get(first.get()).copied().flatten()?;
+
+    let offset = rng.below(runs.len());
+    let mut tried = 0_usize;
+    for step in 0..runs.len() {
+        if tried >= LINE_STARTS_TRIED {
+            break;
+        }
+        let run = &runs[(offset + step) % runs.len()];
+        if run.start == here.timeslot {
+            continue;
+        }
+        tried += 1;
+        if let Some(targets) = group_at(ctx, &group, run.start, rng) {
+            return Some(Move {
+                family: MoveFamily::Line,
+                targets,
+            });
+        }
+    }
+    None
+}
+
+/// Draws one simultaneity group every member of which is movable and placed.
+///
+/// Deterministic: the line and the group are both drawn from the seeded [`Rng`], and the walk
+/// over the lines is in index order from a drawn offset so no line is starved.
+fn drawn_group(
+    problem: &Problem,
+    placements: &[Option<Placement>],
+    subjects: &Subjects,
+    rng: &mut Rng,
+) -> Option<Vec<ActivityIx>> {
+    if problem.lines.is_empty() {
+        return None;
+    }
+    let offset = rng.below(problem.lines.len());
+    for step in 0..problem.lines.len() {
+        let line = &problem.lines[(offset + step) % problem.lines.len()];
+        if line.groups.is_empty() {
+            continue;
+        }
+        let within = rng.below(line.groups.len());
+        for turn in 0..line.groups.len() {
+            let group = &line.groups[(within + turn) % line.groups.len()];
+            if group.len() < 2 {
+                continue;
+            }
+            let usable = group.iter().all(|activity| {
+                subjects.contains(*activity)
+                    && placements.get(activity.get()).copied().flatten().is_some()
+            });
+            if usable {
+                return Some(group.clone());
+            }
+        }
+    }
+    None
+}
+
+/// Where every member of a group would sit if the group started at `start`, or `None`.
+///
+/// Returns a complete target list or nothing at all. A partial answer would be a move that
+/// unplaced somebody, which no family in this module does.
+fn group_at(
+    ctx: &mut Context<'_, '_>,
+    group: &[ActivityIx],
+    start: TimeslotIx,
+    rng: &mut Rng,
+) -> Option<Vec<(ActivityIx, Placement)>> {
+    let mut targets: Vec<(ActivityIx, Placement)> = Vec::with_capacity(group.len());
+    let mut taken: Vec<RoomIx> = Vec::with_capacity(group.len());
+
+    for activity in group {
+        let run = run_starting_at(ctx, *activity, start)?;
+        let choices = rooms_for(ctx.problem, *activity)?;
+        if choices.len() == 0 {
+            return None;
+        }
+        let offset = rng.below(choices.len());
+        let mut placed = None;
+        for step in 0..choices.len() {
+            let room = choices.at((offset + step) % choices.len());
+            // A room another member of this very move is taking. `room-clash` would refuse the
+            // result anyway; skipping it here is what turns a certainly-illegal move into a
+            // possibly-good one rather than spending the iteration to be told.
+            if room.is_some_and(|at| taken.contains(&at)) {
+                continue;
+            }
+            if !run_fits(ctx.problem, *activity, &run, room) {
+                continue;
+            }
+            placed = Some(placement_of(&run, room));
+            if let Some(at) = room {
+                taken.push(at);
+            }
+            break;
+        }
+        targets.push((*activity, placed?));
+    }
+    Some(targets)
 }
 
 /// Whether a legal candidate for an **unplaced** occurrence cannot be beaten by any other.

@@ -39,8 +39,8 @@ use crate::scheduling::context::{
     PeriodFact, PeriodKind, SchedulingContext, SchoolFact, TermFact,
 };
 use crate::scheduling::index::{
-    ActivityIx, BellScheduleIx, CampusIx, CycleDayIx, GroupIx, PeriodIx, RoomIx, RoomTypeIx,
-    SectionIx, SubjectIx, TeacherIx, TimeslotIx,
+    ActivityIx, BellScheduleIx, CampusIx, CycleDayIx, GroupIx, LineIx, PeriodIx, RelationshipIx,
+    ResourceIx, RoomIx, RoomTypeIx, SectionIx, SubjectIx, TeacherIx, TimeslotIx,
 };
 use crate::scheduling::placement::Placement;
 use crate::scheduling::population::{
@@ -50,6 +50,10 @@ use crate::scheduling::population::{
 use crate::scheduling::problem::{
     ActivityFact, GroupFact, GroupKind, OtherSchool, Problem, RoomFact, RoomTypeFact, SectionFact,
     SubjectFact, TeacherFact, TimeslotFact,
+};
+use crate::scheduling::relationships::{
+    LineFact, RelationshipFact, RelationshipKind, ResourceDemand, ResourceFact, pair_positionally,
+    pair_two,
 };
 use crate::scheduling::rng::Rng;
 
@@ -176,6 +180,8 @@ pub struct SectionSpec {
     teachers: Vec<TeacherIx>,
     audience: Vec<GroupIx>,
     required_room_type: Option<RoomTypeIx>,
+    permitted_rooms: Option<Vec<RoomIx>>,
+    resources: Vec<ResourceDemand>,
     expected_attendance: ExpectedAttendance,
     attendance_floor: AttendanceFloor,
     individually_enrolled: i64,
@@ -194,6 +200,8 @@ impl SectionSpec {
             teachers: Vec::new(),
             audience: Vec::new(),
             required_room_type: None,
+            permitted_rooms: None,
+            resources: Vec::new(),
             expected_attendance: ExpectedAttendance::Unknown,
             attendance_floor: AttendanceFloor { at_least: 0 },
             individually_enrolled: 0,
@@ -257,6 +265,23 @@ impl SectionSpec {
         self
     }
 
+    /// Names the only rooms this section may be placed in - M15's A-19.
+    ///
+    /// Stating an empty list is a section that may go nowhere; the repository refuses to
+    /// store one, and a fixture that states one is exercising the refusal.
+    #[must_use]
+    pub fn permitted_rooms(mut self, rooms: &[RoomIx]) -> Self {
+        self.permitted_rooms = Some(rooms.to_vec());
+        self
+    }
+
+    /// Says that one occurrence of this section holds `quantity` of a resource while it runs.
+    #[must_use]
+    pub fn requires_resource(mut self, resource: ResourceIx, quantity: i64) -> Self {
+        self.resources.push(ResourceDemand { resource, quantity });
+        self
+    }
+
     /// States how many people a lesson should be assumed to hold.
     #[must_use]
     pub const fn attendance(mut self, attendance: ExpectedAttendance) -> Self {
@@ -286,6 +311,23 @@ impl SectionSpec {
     }
 }
 
+/// A line, as a fixture states it: members now, pairing at `SchoolBuilder::finish`.
+#[derive(Debug, Clone)]
+struct LineSpec {
+    id: Uuid,
+    name: String,
+    members: Vec<SectionIx>,
+}
+
+/// A relationship, as a fixture states it.
+#[derive(Debug, Clone, Copy)]
+struct RelationshipSpec {
+    id: Uuid,
+    kind: RelationshipKind,
+    first: SectionIx,
+    second: SectionIx,
+}
+
 /// Assembles one school into a [`Problem`].
 ///
 /// Entities are appended in the order the fixture declares them, and the index returned by
@@ -310,6 +352,9 @@ pub struct SchoolBuilder {
     groups: Vec<GroupFact>,
     sections: Vec<SectionFact>,
     activities: Vec<ActivityFact>,
+    resources: Vec<ResourceFact>,
+    lines: Vec<LineSpec>,
+    relationships: Vec<RelationshipSpec>,
     declared_overlaps: Vec<(GroupIx, GroupIx, Overlap)>,
     availability: Vec<(AvailabilityEntity, TimeslotIx, AvailabilityStatus)>,
     pins: Vec<(ActivityIx, Placement)>,
@@ -491,6 +536,9 @@ impl SchoolBuilder {
             groups: Vec::new(),
             sections: Vec::new(),
             activities: Vec::new(),
+            resources: Vec::new(),
+            lines: Vec::new(),
+            relationships: Vec::new(),
             declared_overlaps: Vec::new(),
             availability: Vec::new(),
             pins: Vec::new(),
@@ -729,7 +777,11 @@ impl SchoolBuilder {
             }
         });
 
-        let room_candidates = self.candidate_rooms(spec.campus, spec.required_room_type);
+        let room_candidates = self.candidate_rooms(
+            spec.campus,
+            spec.required_room_type,
+            spec.permitted_rooms.as_deref(),
+        );
         let subject = match spec.subject {
             Some(named) => named,
             None => self.add_subject(&spec.name),
@@ -747,6 +799,13 @@ impl SchoolBuilder {
             audience_mask: GroupMask::default(),
             clash_mask: GroupMask::default(),
             required_room_type: spec.required_room_type,
+            permitted_rooms: spec.permitted_rooms.clone(),
+            resources: {
+                let mut demands = spec.resources;
+                demands.sort_unstable();
+                demands.dedup_by_key(|demand| demand.resource);
+                demands
+            },
             room_candidates,
             expected_attendance: spec.expected_attendance,
             attendance_floor: spec.attendance_floor,
@@ -787,6 +846,49 @@ impl SchoolBuilder {
                 ActivityIx::new(last_index(self.activities.len()))
             })
             .collect()
+    }
+
+    /// Adds a bookable resource.
+    pub fn add_resource(&mut self, name: &str, quantity: i64) -> ResourceIx {
+        let id = self.ids.next_id();
+        self.resources.push(ResourceFact {
+            id,
+            name: name.to_owned(),
+            quantity,
+            campus: None,
+        });
+        ResourceIx::new(last_index(self.resources.len()))
+    }
+
+    /// Adds a line over the given member sections.
+    ///
+    /// The simultaneity groups are derived in `finish`, once every occurrence exists, so a
+    /// fixture may declare the line before it adds the lessons.
+    pub fn add_line(&mut self, name: &str, members: &[SectionIx]) -> LineIx {
+        let id = self.ids.next_id();
+        self.lines.push(LineSpec {
+            id,
+            name: name.to_owned(),
+            members: members.to_vec(),
+        });
+        LineIx::new(last_index(self.lines.len()))
+    }
+
+    /// Relates two sections' occurrences.
+    pub fn relate(
+        &mut self,
+        kind: RelationshipKind,
+        first: SectionIx,
+        second: SectionIx,
+    ) -> RelationshipIx {
+        let id = self.ids.next_id();
+        self.relationships.push(RelationshipSpec {
+            id,
+            kind,
+            first,
+            second,
+        });
+        RelationshipIx::new(last_index(self.relationships.len()))
     }
 
     /// Records an availability rule, already compiled onto one slot.
@@ -854,12 +956,17 @@ impl SchoolBuilder {
         &self,
         campus: Option<CampusIx>,
         required_type: Option<RoomTypeIx>,
+        permitted: Option<&[RoomIx]>,
     ) -> Vec<RoomIx> {
         self.rooms
             .iter()
             .enumerate()
-            .filter(|(_, room)| room.is_candidate_for(campus, required_type))
-            .map(|(ix, _)| RoomIx::new(last_index(ix + 1)))
+            .map(|(ix, room)| (RoomIx::new(last_index(ix + 1)), room))
+            .filter(|(at, room)| {
+                room.is_candidate_for(campus, required_type)
+                    && permitted.is_none_or(|named| named.contains(at))
+            })
+            .map(|(at, _)| at)
             .collect()
     }
 
@@ -899,6 +1006,42 @@ impl SchoolBuilder {
         }
         let activity_count = self.activities.len();
 
+        // Pairing is **derived**, by the one function the loader also calls, so a fixture
+        // line and a compiled line can never be paired by two different rules.
+        let occurrences = |section: SectionIx| -> Vec<ActivityIx> {
+            self.activities
+                .iter()
+                .enumerate()
+                .filter(|(_, fact)| fact.section == section)
+                .map(|(at, _)| ActivityIx::new(last_index(at + 1)))
+                .collect()
+        };
+        let lines: Vec<LineFact> = self
+            .lines
+            .iter()
+            .map(|spec| {
+                let sides: Vec<Vec<ActivityIx>> =
+                    spec.members.iter().copied().map(occurrences).collect();
+                LineFact {
+                    id: spec.id,
+                    name: spec.name.clone(),
+                    members: spec.members.clone(),
+                    groups: pair_positionally(&sides),
+                }
+            })
+            .collect();
+        let relationships: Vec<RelationshipFact> = self
+            .relationships
+            .iter()
+            .map(|spec| RelationshipFact {
+                id: spec.id,
+                kind: spec.kind,
+                first: spec.first,
+                second: spec.second,
+                pairs: pair_two(&occurrences(spec.first), &occurrences(spec.second)),
+            })
+            .collect();
+
         Problem {
             context: SchedulingContext {
                 school: self.school,
@@ -917,6 +1060,9 @@ impl SchoolBuilder {
             groups: self.groups,
             sections: self.sections,
             activities: self.activities,
+            resources: self.resources,
+            lines,
+            relationships,
             overlap,
             unavailable,
             // Empty unless the fixture stated a pin, and **exactly** `activities.len()` when it

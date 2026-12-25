@@ -10,11 +10,14 @@
 //! | `duration-contiguous` | the slots come from [`runs_on`], which **is** ADR 0033 §5's measure |
 //! | `no-teaching-in-period` | a run is made of `TEACHING` periods, so its first slot is one |
 //! | `room-type-required` | the room comes from `room_candidates`, built by [`RoomFact::is_candidate_for`] |
-//! | `entity-unavailable` | every slot of the run is checked against the index for the teachers, the audience and the room |
+//! | `room-candidate-only` | the same list, narrowed by `SectionFact::permits_room`, and the roomless choice is withheld from a section whose rooms were named |
+//! | `entity-unavailable` | every slot of the run is checked against the index for every entity `entities_occupied` names — the teachers, the audience, the room, the campus and the resources |
 //!
-//! The three clash rules are the ones that cannot be pre-filtered, because they are about
-//! *other* placements and the generator knows nothing about them. Those are the constraint
-//! engine's to answer, per candidate, through
+//! The clash rules are the ones that cannot be pre-filtered, because they are about *other*
+//! placements and the generator knows nothing about them — and since M15 that set includes
+//! `resource-clash`, a line's simultaneity and every lesson relationship, each of which is a
+//! statement about where some *other* occurrence is. Those are the constraint engine's to
+//! answer, per candidate, through
 //! [`IncrementalScorer::probe`](evara_constraints::IncrementalScorer).
 //!
 //! **This is a pre-filter, not a second implementation.** Each row above is a *call* to the one
@@ -54,7 +57,7 @@
 
 use evara_core::scheduling::{
     ActivityIx, BellScheduleIx, CycleDayIx, Placement, Problem, Rng, RoomIx, SectionFact,
-    TimeslotIx, UnplacedCause, runs_on,
+    TimeslotIx, UnplacedCause, entities_occupied, runs_on,
 };
 
 /// The runs of consecutive teaching periods, cached per `(schedule, duration)`.
@@ -136,10 +139,16 @@ pub(crate) struct RoomChoices {
 
 impl RoomChoices {
     /// The choices for one section.
+    ///
+    /// `requires_a_room` rather than `required_room_type.is_none()` since M15: a section whose
+    /// school **named** the rooms it may use must be given one of them, because naming three
+    /// laboratories and then accepting *no room* would make the list advisory.
+    /// `room-candidate-only` refuses the roomless placement, so offering it here would be
+    /// offering an illegal candidate — the one thing this module exists not to do.
     pub(crate) fn of(section: &SectionFact) -> Self {
         Self {
             rooms: section.room_candidates.clone(),
-            roomless_allowed: section.required_room_type.is_none(),
+            roomless_allowed: !section.requires_a_room(),
         }
     }
 
@@ -155,9 +164,10 @@ impl RoomChoices {
     /// `0..len()` or from a permutation of that range.
     ///
     /// That precondition is what makes the roomless answer safe rather than a silent hole. A
-    /// section that requires a room type has `roomless_allowed == false`, so `len()` is exactly
-    /// the room count and `n < len()` guarantees a room — the one case where offering `None`
-    /// would be offering an illegal candidate is the one case it cannot be reached.
+    /// section that requires a room — by type or by a named list — has
+    /// `roomless_allowed == false`, so `len()` is exactly the room count and `n < len()`
+    /// guarantees a room: the one case where offering `None` would be offering an illegal
+    /// candidate is the one case it cannot be reached.
     pub(crate) fn at(&self, n: usize) -> Option<RoomIx> {
         debug_assert!(n < self.len(), "a room choice index is drawn from 0..len()");
         self.rooms.get(n).copied()
@@ -240,8 +250,20 @@ fn permutation(n: usize, rng: &mut Rng) -> Vec<usize> {
 ///
 /// Reads [`SlotAvailability::permits_placement`](evara_core::scheduling::SlotAvailability) —
 /// the one implementation of *"may a lesson go here?"*, which admits everything except
-/// `Unavailable`, so a `DISCOURAGED` slot is legal and merely worse. Three entity kinds, because
-/// those are the three an occurrence occupies: its teachers, its audience, and its room.
+/// `Unavailable`, so a `DISCOURAGED` slot is legal and merely worse.
+///
+/// # The entity list is `evara-core`'s since M15, and that is the point
+///
+/// This function used to carry its own three-kind loop — teachers, audience, room — while
+/// `entity-unavailable` carried its own. That is exactly the shape in which a new entity kind
+/// reaches one and not the other, and M15 added two: the section's **campus**, which was
+/// compiled and consulted by nothing, and the **resources** a lesson holds, which reached no
+/// index at all.
+///
+/// So both call
+/// [`entities_occupied`](evara_core::scheduling::entities_occupied), and *"the generator never
+/// offers a placement the editor would refuse"* stays a property of one function rather than of
+/// two that happen to agree.
 ///
 /// The whole run is tested, not only the start: a teacher free for the first half of a double
 /// and busy for the second cannot teach the double.
@@ -251,34 +273,16 @@ pub(crate) fn run_is_available(
     slots: &[TimeslotIx],
     room: Option<RoomIx>,
 ) -> bool {
-    use evara_core::scheduling::AvailabilityEntity;
-
+    let involved = entities_occupied(section, room);
     for slot in slots {
-        for teacher in &section.teachers {
+        for entity in &involved {
             if !problem
                 .unavailable
-                .status(AvailabilityEntity::Teacher { teacher: *teacher }, *slot)
+                .status(*entity, *slot)
                 .permits_placement()
             {
                 return false;
             }
-        }
-        for group in &section.audience {
-            if !problem
-                .unavailable
-                .status(AvailabilityEntity::Group { group: *group }, *slot)
-                .permits_placement()
-            {
-                return false;
-            }
-        }
-        if let Some(room) = room
-            && !problem
-                .unavailable
-                .status(AvailabilityEntity::Room { room }, *slot)
-                .permits_placement()
-        {
-            return false;
         }
     }
     true
@@ -335,8 +339,9 @@ pub(crate) fn value_range(
 
     let choices = RoomChoices::of(section);
     if choices.len() == 0 {
-        // The section requires a kind of room and no room is a candidate for it. M3's
-        // `no-room-of-required-type` says the same thing before a solve.
+        // The section requires a room -- by type or by a named list -- and none is a candidate
+        // for it. M3's `no-room-of-required-type` and M15's `permitted-rooms-admit-nothing` say
+        // the same thing before a solve.
         return ValueRange {
             size: 0,
             empty_because: Some(UnplacedCause::NoCandidateRoom),

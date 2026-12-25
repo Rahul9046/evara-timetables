@@ -356,12 +356,23 @@ impl<'p> IncrementalScorer<'p> {
         };
         let teachers: Vec<u32> = section.teachers.iter().map(|at| at.raw()).collect();
         let audience: Vec<u32> = section.audience.iter().map(|at| at.raw()).collect();
+        let resources: Vec<u32> = section
+            .resources
+            .iter()
+            .map(|demand| demand.resource.raw())
+            .collect();
 
         self.partitioned
             .iter()
             .filter(|constraint| constraint.constraint_type.relief_depends_on_placement())
             .all(|constraint| {
-                self.charges_nothing_reachable(constraint, section_at.raw(), &teachers, &audience)
+                self.charges_nothing_reachable(
+                    constraint,
+                    section_at.raw(),
+                    &teachers,
+                    &audience,
+                    &resources,
+                )
             })
     }
 
@@ -375,12 +386,13 @@ impl<'p> IncrementalScorer<'p> {
         section_at: u32,
         teachers: &[u32],
         audience: &[u32],
+        resources: &[u32],
     ) -> bool {
         let evaluator = evaluator_for(constraint.constraint_type);
         let problem = self.occupancy.problem();
         let dependency = evaluator.dependency(problem, &self.occupancy, constraint);
         for cell in dependency.cells() {
-            if !cell.could_hold(section_at, teachers, audience) {
+            if !cell.could_hold(section_at, teachers, audience, resources) {
                 continue;
             }
             let mut sink = ViolationSink::new();

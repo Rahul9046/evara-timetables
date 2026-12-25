@@ -36,8 +36,8 @@
 use std::collections::BTreeMap;
 
 use evara_core::scheduling::{
-    ActivityIx, BellScheduleIx, CampusIx, CycleDayIx, GroupIx, PeriodIx, RoomIx, RoomTypeIx,
-    SectionIx, StudentIx, SubjectIx, TeacherIx, TimeslotIx,
+    ActivityIx, BellScheduleIx, CampusIx, CycleDayIx, GroupIx, LineIx, PeriodIx, RelationshipIx,
+    ResourceIx, RoomIx, RoomTypeIx, SectionIx, StudentIx, SubjectIx, TeacherIx, TimeslotIx,
 };
 use uuid::Uuid;
 
@@ -65,6 +65,9 @@ macro_rules! dense_index_for {
 dense_index_for!(
     StudentIx,
     ActivityIx,
+    ResourceIx,
+    LineIx,
+    RelationshipIx,
     BellScheduleIx,
     CampusIx,
     CycleDayIx,
@@ -195,6 +198,9 @@ problem_index!(
     subjects: SubjectIx, subject_id, subject_index, "subject",
     sections: SectionIx, section_id, section_index, "class section",
     activities: ActivityIx, activity_id, activity_index, "activity",
+    resources: ResourceIx, resource_id, resource_index, "resource",
+    lines: LineIx, line_id, line_index, "line",
+    relationships: RelationshipIx, relationship_id, relationship_index, "lesson relationship",
 );
 
 impl ProblemIndex {
@@ -219,6 +225,9 @@ impl ProblemIndex {
             subjects: self.subjects.len(),
             sections: self.sections.len(),
             activities: self.activities.len(),
+            resources: self.resources.len(),
+            lines: self.lines.len(),
+            relationships: self.relationships.len(),
         }
     }
 }
@@ -255,6 +264,16 @@ pub struct ProblemIndexCounts {
     pub sections: usize,
     /// Occurrences to be placed.
     pub activities: usize,
+    /// Bookable resources of the school.
+    ///
+    /// Every one of them, whether or not a lesson demands it: an availability rule naming a
+    /// resource has to have somewhere to be compiled to, and a finding has to be able to name
+    /// the resource.
+    pub resources: usize,
+    /// Lines the school has built.
+    pub lines: usize,
+    /// Stored relationships between two sections' lessons.
+    pub relationships: usize,
 }
 
 #[cfg(test)]

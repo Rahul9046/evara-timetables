@@ -20,8 +20,12 @@ with something demonstrable — none of them is "build everything in one pass".
 > open. M1-19 and D10 stay open. *Deferral changes when a row is checked and nothing about
 > whether it must be.*
 >
-> **Proposed, not approved:** the remaining functional roadmap — ten milestones, M13 … M22 —
-> in [POST-M12-FUNCTIONAL-GAP-ANALYSIS.md](POST-M12-FUNCTIONAL-GAP-ANALYSIS.md). Its
+> **Approved and partly built:** the analysis proposed ten milestones, M13 … M22. M13, M14 and a
+> **reduced, MVP-first M15** are implemented; the sequence after them is an MVP release and a
+> consolidated acceptance pass, with everything else in a named post-MVP backlog. The table near
+> the end of this file is the current plan, and
+> [POST-M12-FUNCTIONAL-GAP-ANALYSIS.md](POST-M12-FUNCTIONAL-GAP-ANALYSIS.md) is still the
+> reasoning behind every row of it. Its
 > headline finding is about this file as much as about the code: **Evara has no soft
 > constraint and no optimiser**, so it produces a legal timetable and not a good one, and
 > three kinds of input — `PREFERRED`/`DISCOURAGED` availability, the teacher load ceilings in
@@ -637,12 +641,14 @@ Four things about it are worth reading here rather than inferring from the bulle
 > weakened"* on the installed application. Until M13 that row could not pass for a reason
 > other than deferral — there was no `constraint_*` command and no screen. There is now, so
 > the row joins the ordinary ⏸ set: **implementable, awaiting the deferred manual pass**,
-> which M22 owns. [POST-M12-FUNCTIONAL-GAP-ANALYSIS.md](POST-M12-FUNCTIONAL-GAP-ANALYSIS.md)
+> which the consolidated-acceptance milestone owns. [POST-M12-FUNCTIONAL-GAP-ANALYSIS.md](POST-M12-FUNCTIONAL-GAP-ANALYSIS.md)
 > §2.9 **G-1** is closed by this change.
 
 **Still to do in this phase:** nothing. Phase 4's remaining work — soft rules that something
 optimises, and the relationship and resource types a scope picker would have something to
-pick for — is M14 and M15 rather than this phase.
+pick for — was M14 and M15 rather than this phase, and both are done. The scope picker itself is
+still unbuilt, because `supports_narrowing` is `false` for all thirty-one implemented types; the
+first narrowable type is a backlog row.
 
 ---
 
@@ -688,8 +694,9 @@ because `PlacementVerdict` already was it: `edit_candidates` and `edit_validate`
 `IncrementalScorer::probe`, so the editor and the generator cannot disagree about a drop target by
 construction rather than by discipline — [TIMETABLE-EDITING.md](TIMETABLE-EDITING.md) §2.
 
-**Still to do in this phase:** the remaining `M1` evaluators (CONSTRAINTS.md §3 lists about
-twenty-two in total, of which nine exist).
+**Still to do in this phase:** nothing. CONSTRAINTS.md §3 lists about fifty-four types in total;
+**thirty-one exist** — nine from M5 and M9A, thirteen from M14 and nine from M15 — and the rest are
+in the post-MVP backlog near the end of this file.
 
 **Done when:** the infeasible fixture produces specific, actionable diagnostics with no
 solver involved — **met**: `evara validate infeasible-duration` names the occurrence, both
@@ -1344,37 +1351,127 @@ is the matching policy, in one sentence: *a code matches, a name asks*.
 > model, rooms, buildings or resources, and no vendor-specific column dictionaries — those
 > are `evara-integrations`, after Milestone 1.
 
-## After Milestone 1 — the proposed remaining roadmap
+## After Milestone 1 — the road to an MVP release
 
-**M13 and M14 are implemented; M15 onwards are approved and not yet started.** The full analysis, with
-the repository evidence behind every row and the competitor documentation behind every
+**M13, M14 and M15 are implemented. The sequence after them is MVP-first.** The full analysis,
+with the repository evidence behind every row and the competitor documentation behind every
 comparison, is
 [POST-M12-FUNCTIONAL-GAP-ANALYSIS.md](POST-M12-FUNCTIONAL-GAP-ANALYSIS.md). What follows is
 its conclusion, not a second version of its reasoning.
 
+### The strategy, and why it changed
+
+The analysis's original sequence ran M15 to M22 and put *final stabilisation* and *consolidated
+acceptance* at the end of eight milestones. That ordering treats a release as the thing you reach
+after the feature list is finished, and it has a cost this repository can already name: Phase 10's
+native printing has been **implementation complete and acceptance pending** since M11, and every
+milestone added after it extends the set of things nobody has run end to end.
+
+So the sequence is reordered rather than reduced:
+
+1. **M15 is reduced to an MVP-first scope** — the five structures a school cannot express any
+   other way, and nothing else.
+2. **The release work comes next**, while the surface is small enough to stabilise and the
+   deferred manual acceptance is still a list somebody can finish.
+3. **Everything else moves to a clearly identified post-MVP backlog**, with its original scope,
+   its original migration and its original complexity preserved. Nothing is cancelled and nothing
+   is silently rescoped: a row moved below is a row still owed.
+
 | | Milestone | Scope in one line | Migration | Complexity |
 | --- | --- | --- | --- | --- |
 | **M13** | ✅ Constraint configuration surface | the screens Phase 4 owed — severity, weight, term, parameters from each type's JSON Schema. Nine commands, no migration. [adr/0069](adr/0069-the-configuration-surface-reads-the-registry.md) | — | **S** |
-| **M14** | **Soft constraints *and* local search** — ✅ **done** | **thirteen** soft/medium types (the catalogue's count, not the eleven this row used to carry), LAHC behind the existing `SolverEngine` seam, and `evara bench` with committed baselines (**R2**). [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) | — | **XL** |
-| **M15** | Relationships, resources, non-lesson activities, multi-campus | `line` + `same-period`, `activity_link`, `resource-clash`, room candidates, `activity.kind` for assemblies and duties, campus travel, the first narrowable type | `V19` | **L** |
-| **M16** | Individual student sectioning and course requests | `course_request`, a sectioning solver, elective-line generation, request reports | `V20` | **XL** |
-| **M17** | Solver intelligence | alternatives by multi-start, relaxation-based suggestions (SOLVER.md §8 Layer 3), conflicting-pair identification, scale | — | **L** |
-| **M18** | Daily operations | `absence`, `coverage`, one pure dated resolution, substitutes, duty cover, calendar awareness | `V21` | **L** |
-| **M19** | Reporting, usability, accessibility | workload and utilisation reports, comparison, search, bulk edit, **grid keyboard navigation and a stated conformance target** | — | **M** |
-| **M20** | External migration — **file-based, offline** | aSc XML import, vendor column dictionaries, an MIS-consumable export. **No live API** | — | **M** |
-| **M21** | Final stabilisation and packaging | advisory and licence sweep, document reconciliation, final installers, **D11** | — | **S** |
-| **M22** | Consolidated acceptance | every manual row deferred from M11 onwards, run and recorded | — | **M** |
+| **M14** | ✅ **Soft constraints *and* local search** | **thirteen** soft/medium types, LAHC behind the existing `SolverEngine` seam, and `evara bench` with committed baselines (**R2**). [M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md](M14-SCORING-AND-LOCAL-SEARCH-PROPOSAL.md) | — | **XL** |
+| **M15** | ✅ **Lessons that relate to each other** — the MVP-first reduction | lines, lesson relationships, permitted rooms, shared resources and campus availability. **Nine** constraint types, twenty Tauri commands, two setup screens. Non-lesson activities, campus travel and the first narrowable type are **deferred** | `V19` | **L** |
+| **M16** | **MVP release preparation** | advisory and licence sweep, document reconciliation, final installers, **D11**. The former M21, brought forward | — | **S** |
+| **M17** | **Consolidated acceptance** | every manual row deferred from M11 onwards, run and recorded — native printing on both platforms first. The former M22, brought forward | — | **M** |
+
+### Post-MVP backlog
+
+Original scope, original migration, original complexity. The numbering is deliberately *not*
+reused: these are the analysis's M15 remainder and its M16–M20, waiting rather than cancelled.
+
+| Backlog item | Scope in one line | Migration | Complexity |
+| --- | --- | --- | --- |
+| **Non-lesson activities** | `activity.kind` and `activity.school_id` for assemblies, meetings, homerooms and yard duty; `duty-roster-coverage`, `duty-fair-share`, `meeting-attendance`, `assembly-attendance`, `homeroom-daily`. **D43** gates it, and it is the first rebuild `V19` deliberately avoided | a rebuild of `activity` ([adr/0020](adr/0020-in-place-table-rebuild.md)) | **M** |
+| **Campus travel time** | `campus_travel`, `campus-travel-time`, `campus-day-lock` | yes | **M** |
+| **The four remaining relationship kinds** | `before` / `after` with `gap_periods`, `min-days-between`, `same-room` / `different-room`. Widening `activity_link.kind`'s `CHECK` is a rebuild | a rebuild of `activity_link` | **S** |
+| **The first narrowable constraint type** | A-25 — the first type for which `supports_narrowing` returns `true`, and the `constraint_ref` scope picker that goes with it | — | **M** |
+| **The optimisation phase's stored figures** | **D53** — ADR 0020's rebuild of `solve_run` to widen `termination`'s `CHECK` and add `moves_evaluated`, `moves_committed` and `best_improvements`. Known technique, known cost; what it needs is authorisation | a rebuild of `solve_run` | **S** |
+| **Individual student sectioning and course requests** | `course_request`, a sectioning solver, elective-line *generation*, request reports. **D42** | yes | **XL** |
+| **Solver intelligence** | alternatives by multi-start, relaxation-based suggestions ([SOLVER.md](SOLVER.md) §8 Layer 3), conflicting-pair identification, scale | — | **L** |
+| **Daily operations** | `absence`, `coverage`, one pure dated resolution, substitutes, duty cover, calendar awareness | yes | **L** |
+| **Reporting, usability, accessibility** | workload and utilisation reports, comparison, search, bulk edit, **grid keyboard navigation and a stated conformance target** | — | **M** |
+| **External migration — file-based, offline** | aSc XML import, vendor column dictionaries, an MIS-consumable export. **No live API** — **D46** | — | **M** |
 
 **M13 is done.** It needed no migration, no evaluator change and no open decision answered,
-and it unblocks the twenty-two constraint types M14 and M15 add — none of which could have
+and it unblocks the thirty-one constraint types M14 and M15 added — none of which could have
 been weighted, levelled or scoped to a term without it. `CONSTRAINTS.md`'s first sentence is
 now true of the product rather than only of the database.
 
-**Next: M14.** It is the milestone the analysis argues hardest for (§1.2, **D39**): Evara
-collects three preference inputs — `DISCOURAGED` availability, `teacher.max_periods_per_day`
-and `max_periods_per_week` — and discards all three, because no soft constraint type exists
-and nothing optimises. M13 makes a soft level *configurable*; it does not make one *mean*
-anything, and nothing in this repository should say otherwise until M14 lands.
+### M15 — the MVP-first reduction, done
+
+Five requirements, nine constraint types, one **additive** migration. What it deliberately did
+**not** build is as much the point as what it did.
+
+| | Requirement | Built |
+| --- | --- | --- |
+| A | Elective lines — A-16 | `line`, `line_member`, `line-simultaneous`, `MoveFamily::Line` |
+| B | Lesson relationships — A-17 | `activity_link` with **five** kinds, and the five `lesson-*` rules |
+| C | Room restrictions — A-19 | `class_section_room`, `room-candidate-only`, `room-capacity` |
+| D | Shared resources — A-18 | `class_section_resource`, `resource-clash` |
+| E | Campus and resource availability | `entity-unavailable` widened from three entity kinds to **five** |
+
+**Eight of the nine rules are mandatory *and vacuous*.** Each reads a `V19` row no project
+written by an earlier build can hold, so installing this build reshapes no existing timetable,
+while a line a school builds is enforced from the moment it is built — which is ADR 0039's test
+for the registry rather than a convenience. `room-capacity` is the one exception and ships
+**off**, because ADR 0034 *derives* an expected attendance from group sizes, so an existing
+project already has the number and a mandatory capacity rule would refuse placements nobody
+asked to have refused.
+
+**Requirement E is the one observable behaviour change**, and it is deliberate: a school that
+closed a campus for Wednesday afternoon had a stored `UNAVAILABLE` row that refused nothing for
+four milestones — the worst of the gap analysis's three categories, an input *collected and
+ignored*. Its timetable will now differ, because the old one ignored a hard rule the school had
+entered. [adr/0080](adr/0080-campus-availability-is-a-hard-refusal.md) §3.
+
+**Four decisions, four records.**
+
+| | |
+| --- | --- |
+| [adr/0077](adr/0077-a-line-is-a-set-of-sections-paired-by-position.md) | A line's occurrences are paired **by position**, derived from `split_index` and never stored; a ragged end is unconstrained and reported; a line is scored **pairwise**, because an anchor read from the arrangement breaks ADR 0070's non-interference |
+| [adr/0078](adr/0078-a-resource-clash-is-a-threshold-and-a-room-clash-is-a-pair.md) | `resource-clash` is a threshold over a set and therefore declares cells; `room-clash`'s supply is always one and stays pairwise. The excess is summed over **maximal overloaded regions**, each charged its peak |
+| [adr/0079](adr/0079-a-lesson-owns-its-rooms-and-its-resources.md) | Permitted rooms and resource demand hang off the **class section**, not the activity; an empty permitted-room list is unreachable rather than ambiguous; `expected_attendance` is an explicit nullable column with one writer — **D41** |
+| [adr/0080](adr/0080-campus-availability-is-a-hard-refusal.md) | A campus closure is a hard refusal, read from the **section's** campus; `entities_occupied` is the one implementation of which entities a placement occupies, with four callers |
+
+**What it did not build, and why that is what kept `V19` additive.** No `activity.kind` or
+`activity.school_id` — a complement `CHECK` on a `STRICT` table is an ADR 0020 rebuild, and
+non-lesson activities are out of the reduced scope, so **D43 stays open**. No `campus_travel`.
+No narrowable constraint type. No `solve_run` rebuild, so **D53 stays open** and a stored run
+still reports its optimisation figures as *not recorded* rather than as zero. Each is a row in
+the backlog above.
+
+**Three fixtures, six baselines, fifty re-verified.** `elective-line`, `linked-lessons` and
+`shared-resources` take the catalogue to thirty-eight and the committed baselines to fifty-six.
+All fifty of M14 Stage 6's rows were re-verified **unchanged**, which is the claim M15 most
+needed to be able to make. One of the six matters more than its count: `linked-lessons` is the
+only row whose construction floor and final floor differ — construction leaves an occurrence
+unplaced and the search places it — which is the evidence that `MoveFamily::Line` can move a
+related pair no single-occurrence move could.
+
+### M16 — MVP release preparation
+
+The former M21, brought forward. Advisory and licence sweep, document reconciliation, final
+installers, **D11**. Nothing in it is new work; what changed is that it happens while the surface
+is small enough to stabilise.
+
+### M17 — Consolidated acceptance
+
+The former M22, brought forward, and **native printing is its first row**: Phase 10 has been
+implementation complete with acceptance pending since M11, on both platforms, and
+[adr/0064](adr/0064-printing-goes-through-the-platforms-own-pipeline.md) says so. Every manual
+row deferred from M11 onwards is run and recorded here, and nothing in this repository may
+describe a manual check as passed until it appears in that record.
 
 ### M14 — six stages, all six done
 
@@ -1416,8 +1513,8 @@ to add a JSON Schema validator, with the comparison
 ([adr/0076](adr/0076-the-parameter-parser-stays-dependency-free.md)). **No migration, no new
 dependency, no new capability, and the Stage 4 budgets unchanged.**
 
-**M14 implements 22 of the 54 catalogued constraint types.** That is not commercial parity and
-nothing in this repository says it is.
+**M14 implemented 22 of the 54 catalogued constraint types and M15 took it to 31.** That is not
+commercial parity and nothing in this repository says it is.
 
 **Stage 5 took the registry to twenty-two implemented types** — nine mandatory and **thirteen**
 optional, every optional one still off until a row turns it on, so installing this build changes
@@ -1487,12 +1584,14 @@ moves a lesson to avoid one"* — and no intermediate installer is regenerated o
   cannot be tested. This repository already has a shipping rule of that shape:
   [OPEN-DECISIONS.md](OPEN-DECISIONS.md) R1, *"neither half may land without the other"*.
   **D39.**
-- **M16 follows M15 because an elective line is `line` + `same-period`**, and because every
+- **Sectioning follows M15 because an elective line is `line` + `line-simultaneous`**, and
+  because every
   reference product that sections students does it as a phase *adjacent* to placement — Edval
   generates lines then creates classes then constructs; PowerScheduler builds then loads.
   Nobody documents one integrated solve, and integrating would break the two-occurrence
   precondition `evara-constraints`' differential gate rests on. **D42.**
-- **M20 is file-based only.** LISS, the one openly documented interoperability standard in
+- **External migration is file-based only.** LISS, the one openly documented interoperability
+  standard in
   this market, is JSON-RPC over HTTP with a username, a password and full-replace publish
   semantics. A client for it is a network call on a normal code path. **D46.**
 

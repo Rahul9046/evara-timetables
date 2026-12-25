@@ -65,6 +65,21 @@ pub enum PayloadFeature {
     ManualPlacements,
     /// A school logo is stored in the project (ADR 0016's `school_logo` row).
     EmbeddedLogo,
+    /// A line holds sections together — `V19`'s elective blocks.
+    ElectiveLines,
+    /// A relationship is stored between two sections' lessons.
+    LessonRelationships,
+    /// A lesson requires a shared resource.
+    ResourceRequirements,
+    /// A school has named the rooms one lesson may use.
+    NamedRooms,
+    /// A lesson carries an **explicitly entered** expected attendance.
+    ///
+    /// Not the derived figure: ADR 0034 §3 derives one from group sizes at every schema
+    /// version, so a capability derived from the derivation would be true of every project and
+    /// would say nothing. What a reader has to understand is `class_section.expected_attendance`
+    /// — the column **D41** settled on, which an older build has nowhere to put.
+    StatedAttendance,
 }
 
 impl PayloadFeature {
@@ -74,6 +89,11 @@ impl PayloadFeature {
         Self::PlacementLocks,
         Self::ManualPlacements,
         Self::EmbeddedLogo,
+        Self::ElectiveLines,
+        Self::LessonRelationships,
+        Self::ResourceRequirements,
+        Self::NamedRooms,
+        Self::StatedAttendance,
     ];
 
     /// The namespaced capability string an archive declares.
@@ -84,6 +104,16 @@ impl PayloadFeature {
             Self::PlacementLocks => "lock:placement",
             Self::ManualPlacements => "placement:manual",
             Self::EmbeddedLogo => "logo:embedded",
+            // M15's five, namespaced like the rest so a prefix a future build adds is a
+            // known-unknown rather than a parse ambiguity. Each is **derived from the data**,
+            // which is what makes an older build refuse an archive it cannot render honestly
+            // rather than drop the rows: a project with an elective line read by a build that
+            // has no `line` table would show the options as unrelated lessons.
+            Self::ElectiveLines => "structure:line",
+            Self::LessonRelationships => "structure:lesson-link",
+            Self::ResourceRequirements => "demand:resource",
+            Self::NamedRooms => "demand:named-room",
+            Self::StatedAttendance => "attendance:stated",
         }
     }
 
@@ -96,6 +126,15 @@ impl PayloadFeature {
             Self::PlacementLocks => "SELECT 1 FROM timetable_entry WHERE is_locked = 1 LIMIT 1",
             Self::ManualPlacements => "SELECT 1 FROM timetable_entry WHERE is_manual = 1 LIMIT 1",
             Self::EmbeddedLogo => "SELECT 1 FROM school_logo LIMIT 1",
+            Self::ElectiveLines => "SELECT 1 FROM line LIMIT 1",
+            Self::LessonRelationships => "SELECT 1 FROM activity_link LIMIT 1",
+            Self::ResourceRequirements => "SELECT 1 FROM class_section_resource LIMIT 1",
+            Self::NamedRooms => "SELECT 1 FROM class_section_room LIMIT 1",
+            // The **column**, not the derivation. A `NULL` is the ordinary state and is not a
+            // capability; a stated figure is a fact an older build has nowhere to put.
+            Self::StatedAttendance => {
+                "SELECT 1 FROM class_section WHERE expected_attendance IS NOT NULL LIMIT 1"
+            }
         }
     }
 }

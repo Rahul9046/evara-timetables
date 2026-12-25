@@ -108,6 +108,11 @@ pub use crate::repo::people::{
     GroupKind, People, Student, StudentGroup, StudentGroupInput, StudentGroupMember,
     StudentGroupMemberInput, StudentInput, Teacher, TeacherInput, YearLevel, YearLevelInput,
 };
+pub use crate::repo::relationships::{
+    LessonRelationship, LessonRelationshipInput, Line, LineDependents, LineInput, LineMember,
+    LineMemberInput, LineMemberView, Relationships, SectionResource, SectionResourceInput,
+    SectionResourceView, SectionRoom, SectionRoomInput, SectionRoomView,
+};
 pub use crate::repo::structure::{
     AcademicYear, AcademicYearInput, Building, BuildingInput, BuildingWithCampuses, Campus,
     CampusInput, Resource, ResourceInput, Room, RoomInput, RoomType, RoomTypeInput,
@@ -495,6 +500,17 @@ impl Database {
         Lessons::new(self)
     }
 
+    /// Reads and writes `V19`'s structures: lines, lesson relationships, the rooms a school
+    /// named for a lesson, what a lesson holds while it runs, and its expected attendance.
+    ///
+    /// Separate from [`Database::lessons`] for the reason [`Database::curriculum`] is separate
+    /// from [`Database::people`]: these are statements a school makes *about* its lessons
+    /// rather than the lessons themselves, and every one of them is read by a constraint rather
+    /// than by a roster. See [`Relationships`].
+    pub fn relationships(&mut self) -> Relationships<'_> {
+        Relationships::new(self)
+    }
+
     /// Reads one school's scheduling inputs and compiles them into a solver `Problem`.
     ///
     /// **The only handle on this type that takes `&self`**, and deliberately so. Every other
@@ -679,6 +695,10 @@ mod tests_lessons;
 /// Stage D: a spreadsheet becomes a reviewed plan, and the plan is applied or it is not.
 #[cfg(test)]
 mod tests_import;
+
+/// M15: lines, lesson relationships, permitted rooms, resource demand and attendance.
+#[cfg(test)]
+mod tests_relationships;
 
 /// M5: a configured rule, and the refusals that keep a stored row compilable.
 #[cfg(test)]

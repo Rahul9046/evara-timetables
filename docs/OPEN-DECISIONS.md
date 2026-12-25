@@ -51,7 +51,8 @@ Resolved items move into [adr/](adr/).
 > Stage 5 had to make rather than derive — the pair semantics, the shape-against-load distinction,
 > what *consecutive* means, the three rules that can be *relieved* by a placement and the Stage 4
 > optimisation they narrow, what HARD does to a partial construction, and the under-specified
-> `ViolationKey` the differential gate caught. **D53 remains open** and is M15's.
+> `ViolationKey` the differential gate caught. **D53 remains open**; it was expected to be M15's
+> and the MVP-first reduction did not take it — see the M15 note above.
 >
 > **M14 Stage 4 discharged D39's optimisation obligation and raised D53.** `generate` now
 > constructs *and improves*: Late Acceptance Hill Climbing over seven move families, behind the
@@ -62,7 +63,8 @@ Resolved items move into [adr/](adr/).
 > three counters have nowhere to live in `solve_run`, because widening a `CHECK` on a `STRICT`
 > table is ADR 0020's rebuild and Stage 4 was not authorised to migrate. The facts are carried
 > on the live result and reported as **not recorded** for a stored run — unavailable is not
-> zero — and `V19` in M15 is where it is paid.
+> zero. `V19` was expected to pay it and **did not**: the MVP-first reduction kept the migration
+> additive, so the rebuild is still owed.
 >
 > **Two new risks, R13 and R14, both now fixed.** R14 is recorded for what it says about the
 > gate: two of the nine implemented rules had been passing every differential property
@@ -72,6 +74,30 @@ Resolved items move into [adr/](adr/).
 > scope"* and asks for a measurement. The measurement is **nine implemented of about
 > fifty-four catalogued**, and eleven of the fourteen capability families the market
 > documents and Evara lacks are *preferences* rather than structure — see that risk's note.
+>
+> **M15 (the MVP-first reduction) resolved D41 and left D43 and D53 open, deliberately.** The
+> registry holds **thirty-one** types — seventeen mandatory, fourteen optional — and eight of
+> M15's nine are mandatory *and vacuous*, because each reads a `V19` row no earlier build can
+> hold. Four records: a line is a set of sections paired by **position**
+> ([adr/0077](adr/0077-a-line-is-a-set-of-sections-paired-by-position.md)); `resource-clash` is a
+> threshold over a set and therefore a cell rule while `room-clash` is a pair
+> ([adr/0078](adr/0078-a-resource-clash-is-a-threshold-and-a-room-clash-is-a-pair.md)); a lesson
+> owns its rooms and resources off the **class section**, and `expected_attendance` is an
+> explicit nullable column — **D41**
+> ([adr/0079](adr/0079-a-lesson-owns-its-rooms-and-its-resources.md)); and a campus closure a
+> school entered is a **hard refusal**, which is the one M15 behaviour change an existing project
+> can observe ([adr/0080](adr/0080-campus-availability-is-a-hard-refusal.md)).
+>
+> **D43 stays open because `V19` stayed additive.** Non-lesson activities are out of the reduced
+> scope, so `activity.kind` — whose `CHECK` on a `STRICT` table is an ADR 0020 rebuild — was not
+> added, and `CLAUDE.md`'s rule that no table in the lesson chain carries a `school_id` stands
+> unamended.
+>
+> **D53 is still open, and M15 did not pay it.** The reduced scope did not include rebuilding
+> `solve_run`, so the optimisation phase's termination and its three counters are still carried on
+> the live result only and still reported as *not recorded* for a stored run. The work is
+> unchanged — ADR 0020's rebuild of one table, a known technique at a known cost — and it is now
+> the first candidate for the migration after `V19`.
 
 ---
 
@@ -1013,8 +1039,8 @@ followed by the milestone it gates in that document's **proposed** sequence — 
 unapproved, so a decision below being open is not a blocker on anything currently authorised.
 
 Four of them must be recorded as **ADRs before** the migration or the code they govern, because
-each rejects a reasonable alternative: **D43** before `V19`, **D42** before M16's solver,
-**D45** before `V21`, **D46** before any vendor adapter.
+each rejects a reasonable alternative: **D43** before the migration that adds non-lesson
+activities, **D42** before M16's solver, **D45** before `V21`, **D46** before any vendor adapter.
 
 ### D39 — Does a soft constraint ever ship without the optimiser that reads it? ✅ RESOLVED 2026-12-20 · optimiser built 2026-12-22
 
@@ -1166,13 +1192,32 @@ silently stops covering the rules it was built for is the worst outcome availabl
 **Not available:** weakening the assertion. It is cheaper to find a pairwise phrasing than to
 re-establish incremental correctness without it.
 
-### D41 — Where does `expected_attendance` come from, and may it ever be derived? ⏸ OPEN
+### D41 — Where does `expected_attendance` come from, and may it ever be derived? ✅ RESOLVED 2026-12-25
 
-**Gates `room-capacity` (`V19`, M15).**
+**Decided as recommended**, in `V19`:
+[adr/0079](adr/0079-a-lesson-owns-its-rooms-and-its-resources.md) §3.
 
-**Recommendation: an explicit nullable column on `class_section`, compiling to
-`ExpectedAttendance::Unknown` when unset. Never derived.**
+```sql
+ALTER TABLE class_section ADD COLUMN expected_attendance INTEGER
+    CHECK (expected_attendance IS NULL OR expected_attendance >= 0);
+```
 
+One writer, `update_class_section`. An explicit value **wins over** ADR 0034 §3's group-size
+derivation, which survives as the fallback it was always described as; `NULL` may still compile to
+`ExpectedAttendance::Unknown`, which holds **no number**, so there is still no `0` to leak into a
+comparison. An import leaves a stored value alone when the column is unmapped — unmapped is
+silence — and the transfer capability `attendance:stated` probes the **column**, not the
+derivation, because a capability derived from a derivation would be true of every project ever
+written.
+
+**The one consequence worth carrying forward:** because the derivation means an existing project
+*already has* a number, `room-capacity` is the single M15 rule that is **optional and ships off**,
+at `HARD`. A mandatory capacity rule would have started refusing placements in schools that never
+asked for one, on the day they upgraded. `attendance-exceeds-every-candidate-room` is a `Warning`
+for the same reason.
+
+Original recommendation, retained: an explicit nullable column on `class_section`, compiling to
+`ExpectedAttendance::Unknown` when unset. Never derived.
 [adr/0034](adr/0034-expected-attendance-is-explicit-and-room-capacity-waits-for-it.md)'s whole
 point is that `Unknown` carries **no number**, so there is no `0` to leak into a comparison. A
 column defaulting to `0`, or a figure derived from `student_group.size`, would undo that — and
@@ -1210,7 +1255,17 @@ still hold — the request-based path is additive, never a replacement.
 
 ### D43 — Does `activity` gain `school_id` and `kind`, and under what guard? ⏸ OPEN
 
-**Gates `V19` and non-lesson activities (M15). Needs an ADR before the migration is written.**
+**Gates non-lesson activities. Needs an ADR before the migration is written.**
+
+> **`V19` shipped without it, and that was the point.** Non-lesson activities — assembly,
+> meeting, homeroom, yard duty — are out of the MVP-first reduction of M15, so the migration
+> stayed **additive**: four new tables and one nullable column, nothing rebuilt and no existing
+> row rewritten. Adding `kind` means a complement `CHECK` on `activity`, which is a `STRICT`
+> table, and widening a `CHECK` is [adr/0020](adr/0020-in-place-table-rebuild.md)'s twelve-step
+> in-place rebuild. So this decision now gates the *next* migration rather than `V19`, and
+> `CLAUDE.md`'s rule that no table in the `subject → course → class_section → activity` chain
+> carries a `school_id` stands unamended.
+> [adr/0079](adr/0079-a-lesson-owns-its-rooms-and-its-resources.md) §4.
 
 **Recommendation: yes, nullable, with a `CHECK` making `school_id` the exact complement of
 `class_section_id` — one or the other, never both, never neither — and `require_school_owner`
@@ -1506,10 +1561,19 @@ is an in-memory type. The first half is not:
   reinterpreted. `solve_run.settings` gains three keys additively; nothing reads that column
   back, so an older row is read as what it is — a run from a build with no optimisation phase.
 
-**What would settle it:** a `V19` migration in **M15**, performing ADR 0020's rebuild of
-`solve_run` to widen `termination`'s `CHECK` and add `moves_evaluated`, `moves_committed` and
-`best_improvements`. It is a self-contained piece of work with a known technique and a known
-cost; what it needs is the authorisation Stage 4 did not have.
+**What would settle it:** a migration performing ADR 0020's rebuild of `solve_run` to widen
+`termination`'s `CHECK` and add `moves_evaluated`, `moves_committed` and `best_improvements`. It
+is a self-contained piece of work with a known technique and a known cost; what it needs is the
+authorisation Stage 4 did not have.
+
+> **`V19` did not pay it.** The MVP-first reduction of M15 was scoped to lines, lesson
+> relationships, room restrictions, shared resources and campus availability, and keeping the
+> migration **additive** is what let it install into an existing project with no data migration
+> and no change to that project's timetable. Rebuilding `solve_run` in the same migration would
+> have put an ADR 0020 rebuild — and the `FIRST_REBUILDING_MIGRATION` safety-copy machinery that
+> comes with it — in front of every school upgrading for a feature they asked for. So D53 is
+> **still open**, the limitation below is still exactly as a user meets it, and this is the first
+> candidate for the migration after `V19`.
 
 **Until then, the limitation as a user would meet it:** reopening a saved timetable shows how its
 placement finished and **not** how its optimisation did. Nothing is wrong on the screen; a fact is

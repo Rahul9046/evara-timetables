@@ -9,12 +9,18 @@
 //! that it parses as JSON, and that it accepts exactly the fields
 //! [`ConstraintOptions`](evara_core::scheduling::ConstraintOptions) can hold.
 //!
-//! # Nine schemas are the same schema
+//! # Twenty schemas are the same schema
 //!
-//! Nine of the twelve implemented types take no parameters, so they publish the schema that
-//! accepts an empty object and nothing else: `additionalProperties: false`. That is not a
+//! Twenty of the thirty-one implemented types take no parameters, so they publish the schema
+//! that accepts an empty object and nothing else: `additionalProperties: false`. That is not a
 //! placeholder — it is the statement that these rules have nothing to configure, and it makes
 //! a row carrying parameters for one of them an error rather than a silently ignored field.
+//!
+//! **All nine of M15's are in that set**, and it is the same statement about each: what a line
+//! is, which lessons are related, which rooms a lesson may use and how much of a resource it
+//! needs are *data a school enters against its own rows*, not parameters of a rule. A
+//! `room-capacity` with a `tolerance` field would be a school quietly agreeing to over-fill a
+//! room, and nothing in the requirements asks for one.
 //!
 //! `duration-contiguous` has the break permission, and M14's two workload ceilings share an
 //! optional `maxPeriods` override. `periods-per-cycle` takes nothing: its figures come from
@@ -283,7 +289,16 @@ pub fn schema_of(constraint_type: ConstraintType) -> &'static str {
         | ConstraintType::ActivityScheduled
         | ConstraintType::PeriodsPerCycle
         | ConstraintType::SpreadAcrossDays
-        | ConstraintType::TeacherRoomStability => NO_PARAMETERS,
+        | ConstraintType::TeacherRoomStability
+        | ConstraintType::LineSimultaneous
+        | ConstraintType::LessonConsecutive
+        | ConstraintType::LessonSamePeriod
+        | ConstraintType::LessonDifferentPeriod
+        | ConstraintType::LessonSameDay
+        | ConstraintType::LessonDifferentDay
+        | ConstraintType::RoomCandidateOnly
+        | ConstraintType::ResourceClash
+        | ConstraintType::RoomCapacity => NO_PARAMETERS,
     }
 }
 

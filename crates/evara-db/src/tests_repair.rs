@@ -913,6 +913,47 @@ fn an_edit_to_another_schools_timetable_is_not_this_repairs_conflict() {
 // Migration
 // =======================================================================================
 
+/// Rewinds a project to `V17`, so reopening re-runs `V18` and `V19` against real timetable rows.
+///
+/// Extracted from the upgrade test so neither is over this workspace's line budget. It is a
+/// genuine rewind rather than a fresh V17 project: the point of the test is that the migration
+/// runs against a project that already holds a timetable, a run and a scoring.
+fn rewind_to_v17(project: &mut Project) {
+    // A genuine rewind to V17: V19's tables and column, then the index, then all three of
+    // V18's columns, then both history rows --
+    // so reopening re-runs `V18__timetable_repair.sql` against a project that already holds a
+    // real timetable, a real run and a real scoring. `ALTER TABLE ... DROP COLUMN` is
+    // available here because the index is gone first and nothing else references the columns.
+    project
+        .db()
+        .write(|tx| {
+            tx.execute_batch(
+                "DROP INDEX IF EXISTS idx_timetable_based_on;
+                 ALTER TABLE timetable DROP COLUMN based_on_timetable_id;
+                 ALTER TABLE solve_run DROP COLUMN kind;
+                 ALTER TABLE solve_run DROP COLUMN scope",
+            )?;
+            // V19 goes with it. refinery reports a *gap* rather than a rewind if a later
+            // migration stays applied while an earlier one's record is removed, so the history
+            // has to come back to V17 contiguously -- and reopening then re-runs V18 and V19
+            // together, which is the real upgrade path a V17 project takes today.
+            tx.execute_batch(
+                "DROP TABLE IF EXISTS class_section_resource;
+                 DROP TABLE IF EXISTS class_section_room;
+                 DROP TABLE IF EXISTS activity_link;
+                 DROP TABLE IF EXISTS line_member;
+                 DROP TABLE IF EXISTS line;
+                 ALTER TABLE class_section DROP COLUMN expected_attendance",
+            )?;
+            tx.execute(
+                "DELETE FROM refinery_schema_history WHERE version IN (18, 19)",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("rewind to V17");
+}
+
 #[test]
 fn a_v17_project_upgrades_to_v18_with_every_row_intact() {
     let mut project = Project::new();
@@ -938,23 +979,7 @@ fn a_v17_project_upgrades_to_v18_with_every_row_intact() {
         .evaluations(written.timetable.id)
         .expect("evaluations");
 
-    // A genuine rewind to V17: the index, then all three columns, then the history row --
-    // so reopening re-runs `V18__timetable_repair.sql` against a project that already holds a
-    // real timetable, a real run and a real scoring. `ALTER TABLE ... DROP COLUMN` is
-    // available here because the index is gone first and nothing else references the columns.
-    project
-        .db()
-        .write(|tx| {
-            tx.execute_batch(
-                "DROP INDEX IF EXISTS idx_timetable_based_on;
-                 ALTER TABLE timetable DROP COLUMN based_on_timetable_id;
-                 ALTER TABLE solve_run DROP COLUMN kind;
-                 ALTER TABLE solve_run DROP COLUMN scope",
-            )?;
-            tx.execute("DELETE FROM refinery_schema_history WHERE version = 18", [])?;
-            Ok(())
-        })
-        .expect("rewind to V17");
+    rewind_to_v17(&mut project);
 
     // Confirm the rewind really happened, or the rest of this test proves nothing.
     let at_v17: i64 = project

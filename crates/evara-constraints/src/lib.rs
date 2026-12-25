@@ -40,7 +40,14 @@
 //!
 //! # What is implemented
 //!
-//! **Twenty-two types since M14 Stage 5**, and they divide two ways that are easy to confuse.
+//! **Thirty-one types since M15**, and they divide two ways that are easy to confuse.
+//!
+//! M15 added nine: `line-simultaneous`, the five lesson relationships, `room-candidate-only`,
+//! `resource-clash` and `room-capacity`. Eight of the nine are **mandatory and vacuous** —
+//! each reads a row that cannot exist in a project written before `V19`, so installing this
+//! build reshapes no existing timetable while a line a school builds is enforced from the
+//! moment it is built. `room-capacity` is the exception and is optional: ADR 0034 **derives**
+//! expected attendance from group sizes, so an existing project already has the number.
 //!
 //! **Nine mandatory, thirteen optional.** The nine are M5's eight plus M9A's `activity-fixed`:
 //! always evaluated, never disableable, never narrowable (ADR 0039). The thirteen are M14's —
@@ -57,7 +64,7 @@
 //! workload rules declare the (teacher, day) and (teacher, cycle) cells they partition into and
 //! the scorer recomputes those. `periods-per-cycle` is the odd cell rule — its cells exist and
 //! its footprint is **empty**, because no placement can change a structural shortfall. Stage 5
-//! added six more cell rules over four new shapes:
+//! added six more cell rules over four new shapes, and M15 a seventh over one more:
 //!
 //! | Module | Rules | Cells |
 //! | --- | --- | --- |
@@ -67,6 +74,7 @@
 //! | [`comfort`] | `group-min-gaps` | (group, day) |
 //! | [`freedom`] | `teacher-free-day` | (teacher, cycle) |
 //! | [`freedom`] | `free-block` | (entity, day) or (entity, cycle) |
+//! | [`resources`] | `resource-clash` | (resource, day) |
 //!
 //! See [`ConstraintEvaluator::dependency`], and [`dayshape`] for the one resolution of *"what
 //! does this teacher, or this group, occupy on this day?"* that five of them read.
@@ -113,6 +121,8 @@ mod params;
 mod pinning;
 mod preference;
 mod registry;
+mod relationships;
+mod resources;
 mod timing;
 mod workload;
 
@@ -166,6 +176,8 @@ mod tests_stage2;
 mod tests_stage3;
 
 /// What M14 Stage 5's nine distribution and comfort rules charge, and what they do not.
+#[cfg(test)]
+mod tests_m15;
 #[cfg(test)]
 mod tests_stage5;
 

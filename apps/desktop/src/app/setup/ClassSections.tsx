@@ -48,7 +48,12 @@ import {
 import { CrudPanel, type CrudSpec } from "../ui/CrudPanel";
 import type { Choice } from "../ui/Field";
 import { Banner, EmptyState } from "../ui/Shell";
-import { text, textOrNull, validateClassSection } from "../validation";
+import {
+  text,
+  textOrNull,
+  validateClassSection,
+  wholeNumberOrNull,
+} from "../validation";
 import { ClassSectionDetail } from "./ClassSectionDetail";
 import type { CourseRow } from "./Lessons";
 import { useList } from "./useList";
@@ -198,6 +203,13 @@ export function ClassSections(props: {
             ? "This school has no campuses yet. A section does not need one — add campuses in section 3 if its lessons happen at a particular site."
             : "Optional. Setting it means only teachers eligible at that campus can be given this section, so a section with no campus is the right answer unless the site matters.",
       },
+      {
+        kind: "number",
+        key: "expectedAttendance",
+        label: "Expected attendance",
+        min: 0,
+        hint: "Optional. Leave it empty and Evara works the number out from the attending groups' sizes where it can; enter one and that figure is used instead. Room sizes are only checked when the room capacity rule is switched on, under Constraints.",
+      },
     ],
     describe: (row) => `${course.name} — ${row.name}`,
     validate: validateClassSection,
@@ -205,12 +217,16 @@ export function ClassSections(props: {
       name: row?.name ?? "",
       code: row?.code ?? "",
       campusId: row?.campusId ?? null,
+      // Empty rather than "0": an unstated attendance and an attendance of zero are
+      // different statements, and the second is one a school can mean.
+      expectedAttendance: row?.expectedAttendance == null ? "" : String(row.expectedAttendance),
     }),
     toInput: (draft) => ({
       courseId,
       name: text(draft, "name"),
       code: textOrNull(draft, "code"),
       campusId: textOrNull(draft, "campusId"),
+      expectedAttendance: wholeNumberOrNull(draft, "expectedAttendance"),
     }),
     list: () =>
       listClassSections(school.id, courseId).then((views) => {

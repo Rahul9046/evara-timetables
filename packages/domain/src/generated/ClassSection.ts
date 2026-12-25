@@ -34,6 +34,23 @@ code: string | null,
  */
 campusId: string | null, 
 /**
+ * How many people a lesson of this section is expected to hold, when the school has
+ * entered a figure.
+ *
+ * **D41's column, `V19`'s.** `None` is the ordinary state and means *not entered*,
+ * which the loader resolves through ADR 0034 §3's derivation from group sizes; it is
+ * never read as zero, because `ExpectedAttendance::Unknown` carries no number.
+ * `Some(0)` is a real statement and is stored as written.
+ *
+ * **One writer, and it is `update_class_section`.** A second entry point would be
+ * two places for the same column to be set and one of them would eventually forget
+ * the revision precondition; the figure is an ordinary field of the section, edited
+ * on the section's own form. An import that does not map the column carries the
+ * stored value forward, which is `CLAUDE.md`'s *"an unmapped column is silence"*
+ * applied here rather than left to chance.
+ */
+expectedAttendance: number | null, 
+/**
  * When the row was first written, ISO-8601 UTC.
  */
 createdAt: string, 

@@ -159,7 +159,10 @@ suppressed for sharing a code: `unknown-attendance` produces four
 
 ## 6. Every diagnostic code, its trigger and its owner
 
-19 produced by M3, 3 owned by M4, 1 by M5.
+**33 codes: 28 produced by the validator, 5 owned by the loader.** M3 shipped 19 and deferred 3
+to M4 and 1 to M5; M15 added 10, of which 9 are the validator's and 1 is the loader's —
+assigned by [ADR 0037](adr/0037-stored-row-diagnostics-belong-to-the-loader.md)'s criterion and
+not by which milestone wrote them.
 
 ### Blocking — produced by M3
 
@@ -174,6 +177,21 @@ suppressed for sharing a code: `unknown-attendance` produces four
 | `empty-candidate-set` | Runs and rooms exist, and availability removes every option | Activity |
 | `teacher-load-exceeds-slots` | A teacher's assigned periods exceed the slots available to them | Teacher |
 | `group-demand-exceeds-slots` | A group's lessons exceed the slots available to it | Student group |
+
+### Blocking — produced by M15's validator
+
+Each is a property of the **problem** rather than of an arrangement, which is the same test
+`UnplacedCause::is_impossible` applies on the solver side: unsatisfiable wherever a lesson is
+put. Named from the inputs, because a school told *"Line A spans two bell schedules"* can fix it
+and a school told *"eight lessons could not be placed"* cannot.
+
+| Code | Trigger | Subject |
+| --- | --- | --- |
+| `line-spans-bell-schedules` | A line's members do not all draw from one bell schedule. `line-simultaneous` compares **start slots** and two schedules hold disjoint slot sets, so no placement satisfies the line | Line |
+| `line-members-differ-in-duration` | A line's members do not all last the same number of periods. Simultaneity is a shared *start*, so a single and a double start together and do not finish together — and the rule, comparing starts, would report the line as satisfied | Line |
+| `line-members-cannot-coexist` | Two of a line's members share a teacher, or their audiences **confirmedly** overlap (`clash_mask` against `audience_mask`, so an ADR 0035 *indeterminate* pair is not refused). A contradiction with the mandatory `teacher-clash` / `student-clash`, so the line is the thing that cannot be honoured | Line |
+| `resource-demand-exceeds-quantity` | One occurrence demands more of a resource than the school holds. **Per occurrence, never across them** — two lessons each wanting two of three is a scheduling difficulty, not an impossibility | Activity |
+| `permitted-rooms-admit-nothing` | Every room a school named for a lesson is unbookable, unreachable from the section's campus, or of the wrong type. The same shape as `no-room-of-required-type` | Class section |
 
 ### Blocking — produced by M4's loader
 
@@ -202,6 +220,14 @@ follow-up the mutation layer should take.
 | `bookable-room-zero-capacity` | A bookable room recorded as holding 0 | Room |
 | `teacher-under-several-bell-schedules` | A teacher teaching under ≥2 schedules in scope | Teacher |
 
+### Warning — produced by M15's validator
+
+| Code | Trigger | Subject | Why a warning |
+| --- | --- | --- | --- |
+| `line-members-differ-in-count` | A line's members do not all have the same number of lessons | Line | The surplus at the long end is paired with nothing and is **unconstrained**; the paired lessons are enforced normally, and an option block where one subject meets more often is a real arrangement. Pairing the surplus to the last of the shorter side would invent a constraint nobody entered |
+| `related-sections-differ-in-count` | Two related sections do not have the same number of lessons | Class section | The same, for a pair |
+| `attendance-exceeds-every-candidate-room` | A lesson's expected attendance exceeds every room it may use | Class section | `room-capacity` is **optional and off**, so the school will get a timetable, in a room too small. Refusing would enforce a rule it has not switched on |
+
 ### Warning — owned by M4 or M5
 
 | Code | Owner | Why not M3 |
@@ -215,17 +241,26 @@ follow-up the mutation layer should take.
 | --- | --- | --- |
 | `declared-periods-disagree` | M3 | A course's declared periods ≠ its section's actual demand |
 | `expected-attendance-disagrees-with-groups` | M3 | A stated attendance ≠ the sum of its groups' declared sizes |
-| `availability-entity-kind-not-scheduled` | M4 — **implemented** | A rule naming a `RESOURCE` or `SUBJECT`. ADR 0037 |
+| `availability-entity-kind-not-scheduled` | M4 — **implemented** | A rule naming a kind the engine does not read for a placement. Since M15 that is **`SUBJECT` alone**: `CAMPUS` and `RESOURCE` are enforced ([adr/0080](adr/0080-campus-availability-is-a-hard-refusal.md)), and a subject does not occupy a period. ADR 0037 |
+| `line-binds-nothing` | M15 — **implemented** | A line with fewer than two members that have lessons. `Info`, because a half-built line is ordinary: a school builds a line and then adds to it, and a half-built one must not be an error. It exists so a school that added one option and forgot the second is told, rather than getting a timetable that quietly honoured nothing |
+| `relationship-kind-not-implemented` | M15 loader — **implemented** | A stored relationship naming a kind this build does not implement. **The loader's**, by ADR 0037's criterion: the row is dropped while the problem is compiled, so there is nothing left for the validator to report from — the same shape as an orphan availability rule. One finding carrying a **count**, not one per row: the remedy is identical for all of them, and a school that imported forty does not need forty identical sentences |
 
 A test asserts every declared code is **implemented or deferred with a named owner, never both
 and never neither**, and that no deferred code is ever produced by any fixture at any seed. So
 a code cannot drift into being quietly abandoned, nor be fabricated to reach full coverage.
 
-**After M5, all 23 codes have a producer.** The loader implements its four —
-`evara_db::scheduling::LOADER_DIAGNOSTICS` names them, so a test asserts the two producers'
-sets are disjoint rather than trusting it — and the last of them,
-`group-overlap-contradiction`, arrived with the overlap evaluator that can see a member row
-contradicting a declaration.
+**After M5, all 23 codes had a producer. After M15 all 33 do.** The loader implements its
+five — `evara_db::scheduling::LOADER_DIAGNOSTICS` names them, so a test asserts the two
+producers' sets are disjoint rather than trusting it. Two arrived after M4:
+`group-overlap-contradiction` with the overlap evaluator that can see a member row contradicting
+a declaration, and `relationship-kind-not-implemented` with M15's relationships.
+
+**M15's ten are nine plus one, and the split is ADR 0037's criterion rather than a milestone
+boundary.** Nine are properties of a compiled `Problem` — a line's schedules, durations, counts
+and teachers; a resource demand against a quantity; a permitted-room list; an attendance against
+the rooms it may use — and are the validator's. The tenth is about a **stored row the loader
+dropped**, so the validator cannot see it at all. A code that could be produced in either place
+is the signal that the ownership rule has been applied by habit rather than by the criterion.
 
 ## 7. Required message content
 

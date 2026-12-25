@@ -302,6 +302,20 @@ impl Workspace {
         Ok(self.open.as_mut().ok_or(DbError::NoProjectOpen)?.lessons())
     }
 
+    /// `V19`'s structures for the open project: lines, lesson relationships, the rooms a
+    /// school named for a lesson, what a lesson holds while it runs, and its attendance.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NoProjectOpen`] if nothing is open.
+    pub fn relationships(&mut self) -> Result<crate::repo::relationships::Relationships<'_>> {
+        Ok(self
+            .open
+            .as_mut()
+            .ok_or(DbError::NoProjectOpen)?
+            .relationships())
+    }
+
     /// The import engine for the open project.
     ///
     /// # Errors

@@ -256,13 +256,19 @@ mod tests {
     fn the_loader_claims_only_the_codes_adr_0037_gave_it() {
         // The ownership contract, asserted rather than trusted.
         //
-        // **Four since M5, not three.** `group-overlap-contradiction` is the addition, and
-        // ADR 0037's own table is why it belongs here rather than being a fourth producer:
-        // the code was assigned to M5 because *"a `Problem` carries a member count, so M3
-        // could not detect it even if it owned the rule"*, and M5's rule runs where the
-        // member identities are — in this loader, at relation-compile time. A finding about
-        // stored rows is the loader's, which is precisely ADR 0037's criterion.
-        assert_eq!(LOADER_DIAGNOSTICS.len(), 4);
+        // **Five since M15, four since M5, three in M4.** `group-overlap-contradiction` was
+        // the first addition, and ADR 0037's own table is why it belongs here rather than
+        // being a fourth producer: the code was assigned to M5 because *"a `Problem` carries
+        // a member count, so M3 could not detect it even if it owned the rule"*, and M5's
+        // rule runs where the member identities are — in this loader, at relation-compile
+        // time. A finding about stored rows is the loader's, which is precisely ADR 0037's
+        // criterion.
+        //
+        // `relationship-kind-not-implemented` is M15's, and it is here for the same criterion
+        // and not because M15 added it: the row is dropped while the problem is compiled, so
+        // the validator has nothing left to report from. The other nine M15 codes are
+        // properties of a compiled `Problem` and are the validator's.
+        assert_eq!(LOADER_DIAGNOSTICS.len(), 5);
         for code in LOADER_DIAGNOSTICS {
             assert!(
                 matches!(
@@ -271,6 +277,7 @@ mod tests {
                         | DiagnosticCode::OrphanAvailabilityReference
                         | DiagnosticCode::AvailabilityEntityKindNotScheduled
                         | DiagnosticCode::GroupOverlapContradiction
+                        | DiagnosticCode::RelationshipKindNotImplemented
                 ),
                 "{} is not a code the loader owns",
                 code.key()

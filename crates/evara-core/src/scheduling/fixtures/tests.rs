@@ -465,8 +465,16 @@ fn every_rooms_candidate_membership_follows_the_one_candidate_rule() {
         for problem in &found.problems {
             for section in &problem.sections {
                 for (ix, room) in problem.rooms.iter().enumerate() {
-                    let expected =
-                        room.is_candidate_for(section.campus, section.required_room_type);
+                    // **Four clauses since M15, not three.** `is_candidate_for` owns the
+                    // first three -- bookable, reachable, of the required type -- and
+                    // `permits_room` owns the explicit list A-19 added. Both are called
+                    // rather than restated, which is what keeps this an assertion about the
+                    // predicates rather than a second copy of them.
+                    let expected = room
+                        .is_candidate_for(section.campus, section.required_room_type)
+                        && section.permits_room(crate::scheduling::index::RoomIx::new(
+                            u32::try_from(ix).expect("small"),
+                        ));
                     let listed =
                         section
                             .room_candidates
@@ -2010,7 +2018,11 @@ fn the_scale_fixtures_are_not_in_the_catalogue() {
     // future change that quietly extended `all()` would make every one of those sweeps
     // dramatically slower, which is the kind of regression nobody attributes correctly.
     let catalogue: BTreeSet<&str> = fixture_names().into_iter().collect();
-    assert_eq!(catalogue.len(), 35, "the catalogue is thirty-five fixtures");
+    assert_eq!(
+        catalogue.len(),
+        38,
+        "the catalogue is thirty-eight fixtures"
+    );
     for kind in FixtureKind::benchmarks() {
         assert!(
             !catalogue.contains(kind.name()),

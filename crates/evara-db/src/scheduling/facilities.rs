@@ -226,11 +226,27 @@ pub(super) fn candidates(
     rooms: &[RoomFact],
     campus: Option<evara_core::scheduling::CampusIx>,
     required_type: Option<evara_core::scheduling::RoomTypeIx>,
+    permitted: Option<&[evara_core::scheduling::RoomIx]>,
 ) -> Vec<evara_core::scheduling::RoomIx> {
     rooms
         .iter()
         .enumerate()
-        .filter(|(_, room)| room.is_candidate_for(campus, required_type))
-        .map(|(at, _)| evara_core::scheduling::RoomIx::new(u32::try_from(at).unwrap_or(u32::MAX)))
+        .map(|(at, room)| {
+            (
+                evara_core::scheduling::RoomIx::new(u32::try_from(at).unwrap_or(u32::MAX)),
+                room,
+            )
+        })
+        .filter(|(at, room)| {
+            room.is_candidate_for(campus, required_type)
+                // M15's fourth clause, and the **only** thing this function adds to the three
+                // above: where the school named the rooms, the list is narrowed to those.
+                // `None` is no explicit list and admits every room the three admit, which is
+                // not the same statement as an empty list. `SectionFact::permits_room` owns
+                // the predicate and `room-candidate-only` judges a manual placement with the
+                // same call; this is the loader asking it through the section's own list.
+                && permitted.is_none_or(|named| named.contains(at))
+        })
+        .map(|(at, _)| at)
         .collect()
 }

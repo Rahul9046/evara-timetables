@@ -207,7 +207,11 @@ fn kind_of(error: &SetupError) -> &'static str {
 #[test]
 fn every_registered_type_is_exposed_with_the_registrys_own_answers() {
     let exposed = registered_types();
-    assert_eq!(exposed.len(), 22, "all twenty-two, and nothing invented");
+    assert_eq!(
+        exposed.len(),
+        Registry::types().len(),
+        "every registered type, and nothing invented"
+    );
 
     for (view, kind) in exposed.iter().zip(Registry::types()) {
         assert_eq!(view.key, kind.key(), "order follows evaluation order");
@@ -256,16 +260,22 @@ fn every_published_schema_is_the_json_a_form_can_be_generated_from() {
 
 #[test]
 fn an_unconfigured_school_runs_the_mandatory_rules_and_no_optional_one() {
-    // ADR 0039: the nine mandatory rules are mandatory in the registry. No row exists, and
-    // every one of them is nevertheless in force — which is exactly what the screen must not
-    // render as "off".
+    // ADR 0039: a mandatory rule is mandatory in the registry. No row exists, and every one of
+    // them is nevertheless in force — which is exactly what the screen must not render as
+    // "off".
     //
-    // **And the four optional rules are off**, which the screen must not render as a defect.
-    // The two blanks look identical in `effective` and are told apart by `status`.
+    // **And every optional rule is off**, which the screen must not render as a defect. The
+    // two blanks look identical in `effective` and are told apart by `status`.
+    //
+    // The counts are read from the registry rather than written as literals: M15 took the
+    // mandatory set from nine to seventeen, and a literal here would have to be edited every
+    // time the set moves — which is the edit somebody makes without asking whether the move
+    // was intended. What this test is about is that the **projection** is faithful, not what
+    // the registry happens to hold.
     let harness = Harness::new();
     let overview = harness.overview();
 
-    assert_eq!(overview.rules.len(), 22);
+    assert_eq!(overview.rules.len(), Registry::types().len());
     assert!(overview.refusal.is_none());
     assert!(overview.unsupported.is_empty());
 
@@ -303,10 +313,20 @@ fn an_unconfigured_school_runs_the_mandatory_rules_and_no_optional_one() {
             );
         }
     }
-    // Nine mandatory in force with no row, thirteen optional and visibly off. Stages 3 and 5
-    // moved the second figure and nothing else: an optional type is added to the inactive side
-    // or it is a decision somebody has to defend.
-    assert_eq!((running, inactive), (9, 13));
+    // Every mandatory rule in force with no row, every optional one visibly off. Both figures
+    // are read from the registry rather than written down, because what this test is about is
+    // the **partition** -- no rule is in neither bucket and none is in both -- and not how many
+    // of each this release happens to hold. M14 Stages 3 and 5 moved the second figure; M15
+    // moved both, taking the mandatory set from nine to seventeen with eight rules that read a
+    // `V19` row an older project cannot hold.
+    let mandatory = Registry::types()
+        .iter()
+        .filter(|kind| kind.is_mandatory())
+        .count();
+    assert_eq!(
+        (running, inactive),
+        (mandatory, Registry::types().len() - mandatory)
+    );
 }
 
 #[test]
@@ -823,14 +843,17 @@ fn the_orphan_sweep_reads_and_never_repairs() {
 
 #[test]
 fn a_stored_rule_this_build_cannot_run_is_reported_and_never_discarded() {
-    let harness = Harness::with_unsupported(&["room-capacity"]);
+    // `campus-travel-time`, not `room-capacity`: M15 implemented the latter, which is exactly
+    // the graduation an assertion naming a key has to survive. Campus travel is in the post-MVP
+    // backlog, so a project written by a future build can plausibly hold one.
+    let harness = Harness::with_unsupported(&["campus-travel-time"]);
     let id = harness.unsupported[0];
 
     let overview = harness.overview();
     assert_eq!(overview.unsupported.len(), 1, "it is listed, not dropped");
     let held = &overview.unsupported[0];
     assert_eq!(held.instance.id, id);
-    assert_eq!(held.instance.type_key, "room-capacity");
+    assert_eq!(held.instance.type_key, "campus-travel-time");
     assert_eq!(held.state, ConstraintInstanceState::Unreadable);
     assert_eq!(
         held.refusal.as_ref().expect("a reason").part,
@@ -840,7 +863,7 @@ fn a_stored_rule_this_build_cannot_run_is_reported_and_never_discarded() {
     // And the whole configuration is uncompilable, which is `Registry::compile`'s
     // all-or-nothing rule reaching the screen rather than nine plausible defaults.
     let refusal = overview.refusal.expect("the engine refuses");
-    assert_eq!(refusal.type_key, "room-capacity");
+    assert_eq!(refusal.type_key, "campus-travel-time");
     assert!(
         overview.rules.iter().all(|rule| rule.effective.is_none()),
         "nothing is in force while a row cannot be read"
@@ -853,7 +876,7 @@ fn a_stored_rule_this_build_cannot_run_is_reported_and_never_discarded() {
     }
     .expect("list");
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].type_key, "room-capacity");
+    assert_eq!(listed[0].type_key, "campus-travel-time");
 }
 
 #[test]
@@ -862,14 +885,26 @@ fn existing_evaluation_behaviour_is_unchanged_by_this_milestone() {
     // unconfigured project compiles to exactly `Registry::defaults()`, and the overview is
     // a projection of that rather than a second answer.
     //
-    // **M14 Stage 2's own version of the same promise.** Three types joined the registry and
-    // an unconfigured project evaluates exactly what it evaluated before — nine rules, at the
-    // same levels and the same weights. A school that upgrades and opens its project gets the
-    // timetable it got yesterday.
+    // **M14 Stage 2's own version of the same promise, and M15's.** Types joined the registry
+    // and an unconfigured project still evaluates exactly `Registry::defaults()` — the same
+    // rules, at the same levels and the same weights. A school that upgrades and opens its
+    // project gets the timetable it got yesterday.
+    //
+    // M15's eight mandatory additions do not break that, and the reason is worth stating here
+    // rather than only in the registry: each reads a row — a line, a relationship, a named room
+    // list, a resource requirement — that cannot exist in a project written before `V19`, so
+    // every one of them finds nothing. The ninth, `room-capacity`, is optional and ships off.
     let harness = Harness::new();
     let compiled = Registry::compile(&[], None).expect("no rows is always valid");
     assert_eq!(compiled, Registry::defaults());
-    assert_eq!(compiled.len(), 9, "the nine that were there before M14");
+    assert_eq!(
+        compiled.len(),
+        Registry::types()
+            .iter()
+            .filter(|kind| kind.runs_unconfigured())
+            .count(),
+        "exactly the rules that run with no row at all"
+    );
 
     let overview = harness.overview();
     for rule in &overview.rules {

@@ -25,17 +25,41 @@
 //! `effective_from` / `effective_to` are carried on a rule and consulted by nothing, because a
 //! cycle carries no dates (ADR 0032 §5).
 //!
-//! # Three entity kinds, because those are the three that matter
+//! # Five entity kinds since M15, and the two that joined are requirement E
 //!
-//! Teachers, groups and rooms: the entities an occurrence actually occupies. A `CAMPUS` rule is
-//! compiled into the index too and is not consulted here, because an occurrence does not
-//! occupy a campus — its room does, and the room's own availability is what applies. `RESOURCE`
-//! and `SUBJECT` never reach the index at all; the loader reports them as not scheduled.
+//! Teachers, groups, rooms, **the section's campus** and **the resources a lesson holds**.
+//!
+//! The first three were always here. The other two were the inconsistency M15's requirement E
+//! names: a `CAMPUS` rule was compiled by M4 and consulted by nothing, on the argument that
+//! *"an occurrence does not occupy a campus — its room does"*, which left a school that closed
+//! a campus for Wednesday afternoon with a stored `UNAVAILABLE` row that refused nothing. A
+//! lesson at that campus is timetabled there whether or not it is given a room, so the room's
+//! availability is not a substitute. A `RESOURCE` rule reached no index at all, because
+//! nothing linked a resource to a lesson; `class_section_resource` is that link.
+//!
+//! The campus is the **section's** — `SectionFact::campus`, which is the one singular,
+//! compiled, already-authoritative answer to *"where is this taught?"*. Not the room's, of
+//! which a shared hall has several
+//! ([ADR 0014](../../../docs/adr/0014-rooms-shared-across-campuses.md)), and not
+//! `TimeslotFact::campus`, which is documented as display-only and must never become a
+//! scheduling input.
+//!
+//! `SUBJECT` is still absent. A subject-scoped availability rule has no agreed meaning for a
+//! placement, and `subject-time-window` is the configured rule that says when a subject may be
+//! taught; the loader reports a stored one as not scheduled rather than compiling it into an
+//! index where it would appear to be enforced.
+//!
+//! # This is a behaviour change, and it is the one requirement E asked for
+//!
+//! A project holding a campus `UNAVAILABLE` row generates a different timetable under this
+//! build than under the last one — deliberately, because the old timetable ignored a hard
+//! rule the school had entered. Nothing else in M15 changes an existing project's output: the
+//! other eight rules read rows that cannot exist before `V19`.
 
 use evara_core::scheduling::{
     ActivityIx, AffectedSet, AvailabilityEntity, CellKey, CompiledConstraint, ConstraintType,
     Dependency, EntityKind, EntityRef, Explanation, Problem, SectionFact, TimeslotIx, Violation,
-    ViolationSink,
+    ViolationSink, entities_occupied,
 };
 
 use crate::occupancy::{Occupancy, Placed, day_label};
@@ -98,16 +122,18 @@ impl ConstraintEvaluator for EntityUnavailable {
     /// One violation per *(occurrence, entity it occupies)*, which is **not** one per
     /// occurrence.
     ///
-    /// The entities are the section's teachers, its audience groups and its room, so the
-    /// honest ceiling per occurrence is `teachers + groups + 1`. Bounded by the problem's
-    /// whole teacher and group counts rather than by a per-section maximum: over-estimating
-    /// costs headroom and under-estimating would let a problem past the gate.
+    /// The entities are the section's teachers, its audience groups, its room, its campus and
+    /// the resources it holds, so the honest ceiling per occurrence is
+    /// `teachers + groups + resources + 2`. Bounded by the problem's whole counts rather than
+    /// by a per-section maximum: over-estimating costs headroom and under-estimating would let
+    /// a problem past the gate.
     fn max_contribution(&self, problem: &Problem, constraint: &CompiledConstraint) -> Option<i64> {
         let per_occurrence = problem
             .teachers
             .len()
             .checked_add(problem.groups.len())?
-            .checked_add(1)?;
+            .checked_add(problem.resources.len())?
+            .checked_add(2)?;
         crate::bounds::per_violation(
             problem.activities.len().checked_mul(per_occurrence)?,
             constraint,
@@ -186,7 +212,7 @@ fn check_one(
         return;
     };
 
-    for (entity, reference) in occupied_entities(problem, section, placed, false) {
+    for (entity, reference) in occupied_entities(problem, section, placed) {
         let Some(slot) = first_forbidden(problem, &placed.span.slots, entity) else {
             continue;
         };
@@ -220,73 +246,56 @@ fn check_one(
 /// copies would eventually disagree about whether a co-teacher or a shared room counts, and
 /// then the hard refusal and the soft penalty would be about different placements.
 ///
-/// # The campus, and why it is a parameter rather than a fourth loop
+/// # The enumeration moved to `evara-core` in M15, and this is now a labelling pass
 ///
-/// The proposal contradicts itself here — §5.2's reference strategy lists *"teachers,
-/// audience groups, room"* and §9.3 lists all four of `AvailabilityEntity`'s kinds — so
-/// Stage 3 resolved it against what the code already does. `entity-unavailable` consults
-/// **three** kinds and documents why: an occurrence does not occupy a campus, its room does.
-/// Changing that is changing a hard availability check, which Stage 3 is not permitted to do.
+/// `entities_occupied` is the one implementation of *which entities* — see its own
+/// documentation for why it has four callers and for why the campus is the section's. What
+/// stays here is the **wording**: a finding has to name the teacher, the group, the room, the
+/// campus or the resource, and an `EntityRef` is a label beside an identity rather than part
+/// of it.
 ///
-/// So `include_campus` is `false` for the hard rule, preserving it exactly, and `true` for
-/// the soft one. The campus is the **section's** — `SectionFact::campus`, the same field
-/// `RoomFact::is_candidate_for` already takes as `section_campus` — and not the room's and
-/// not the slot's. That matters: a room reachable from three campuses has three
-/// ([ADR 0014](../../../../docs/adr/0014-rooms-shared-across-campuses.md)), so charging
-/// through the room would multiply a shared hall's penalty by its sharing; and
-/// `TimeslotFact::campus` is documented as display-only and must never become a scheduling
-/// input. `SectionFact::campus` is the one singular, compiled, already-authoritative answer,
-/// and `None` means *not campus-constrained*, which is no applicable campus rather than a
-/// campus of zero.
+/// `include_campus` is **gone**. Before M15 the hard rule passed `false` and the soft one
+/// `true`, which was the asymmetry requirement E exists to remove: both rules read the same
+/// stored rows, so both must agree about which rows apply.
 pub(crate) fn occupied_entities(
     problem: &Problem,
     section: &SectionFact,
     placed: &Placed,
-    include_campus: bool,
 ) -> Vec<(AvailabilityEntity, EntityRef)> {
-    let mut involved: Vec<(AvailabilityEntity, EntityRef)> = Vec::new();
-    for teacher in &section.teachers {
-        if let Some(fact) = problem.teachers.get(teacher.get()) {
-            involved.push((
-                AvailabilityEntity::Teacher { teacher: *teacher },
-                EntityRef::new(EntityKind::Teacher, fact.id, fact.name.clone()),
-            ));
-        }
-    }
-    for group in &section.audience {
-        if let Some(fact) = problem.groups.get(group.get()) {
-            involved.push((
-                AvailabilityEntity::Group { group: *group },
-                EntityRef::new(EntityKind::StudentGroup, fact.id, fact.name.clone()),
-            ));
-        }
-    }
-    if let Some(room) = placed.span.room
-        && let Some(fact) = problem.rooms.get(room.get())
-    {
-        involved.push((
-            AvailabilityEntity::Room { room },
-            EntityRef::new(EntityKind::Room, fact.id, fact.name.clone()),
-        ));
-    }
-    if include_campus
-        && let Some(campus) = section.campus
-        && let Some(fact) = problem.context.campuses.get(campus.get())
-    {
-        involved.push((
-            AvailabilityEntity::Campus { campus },
-            EntityRef::new(EntityKind::Campus, fact.id, fact.name.clone()),
-        ));
-    }
+    entities_occupied(section, placed.span.room)
+        .into_iter()
+        .filter_map(|entity| label_of(problem, entity).map(|reference| (entity, reference)))
+        .collect()
+}
 
-    // **Deduplicated, and not merely sorted.** A section that names one teacher twice, or two
-    // audience entries resolving to one group, would otherwise be charged twice for one
-    // person's single opinion about one period. `AvailabilityEntity` is the identity that
-    // matters — the `EntityRef` beside it is wording — so the dedup is on the entity and the
-    // first reference survives.
-    involved.sort_by_key(|(entity, _)| *entity);
-    involved.dedup_by(|(a, _), (b, _)| a == b);
-    involved
+/// What to call one availability entity in a finding.
+///
+/// `None` for an index the problem does not hold, which `Problem::integrity` refuses — so this
+/// is a dangling-reference guard rather than a state a loaded problem can be in.
+fn label_of(problem: &Problem, entity: AvailabilityEntity) -> Option<EntityRef> {
+    match entity {
+        AvailabilityEntity::Teacher { teacher } => problem
+            .teachers
+            .get(teacher.get())
+            .map(|fact| EntityRef::new(EntityKind::Teacher, fact.id, fact.name.clone())),
+        AvailabilityEntity::Group { group } => problem
+            .groups
+            .get(group.get())
+            .map(|fact| EntityRef::new(EntityKind::StudentGroup, fact.id, fact.name.clone())),
+        AvailabilityEntity::Room { room } => problem
+            .rooms
+            .get(room.get())
+            .map(|fact| EntityRef::new(EntityKind::Room, fact.id, fact.name.clone())),
+        AvailabilityEntity::Campus { campus } => problem
+            .context
+            .campuses
+            .get(campus.get())
+            .map(|fact| EntityRef::new(EntityKind::Campus, fact.id, fact.name.clone())),
+        AvailabilityEntity::Resource { resource } => problem
+            .resources
+            .get(resource.get())
+            .map(|fact| EntityRef::new(EntityKind::Resource, fact.id, fact.name.clone())),
+    }
 }
 
 /// The first slot of the span the entity may not be placed in.

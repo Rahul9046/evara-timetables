@@ -87,6 +87,7 @@ import {
 } from "../../ipc/setup";
 import { EntityForm } from "../ui/Field";
 import { Banner, ConfirmDialog, EmptyState, Loading } from "../ui/Shell";
+import { SectionResources, SectionRooms } from "./SectionFacilities";
 import { isValid, number, text, textOrNull, validateOccurrences, type Draft, type Problems } from "../validation";
 import type { SectionRow } from "./ClassSections";
 import type { CourseRow } from "./Lessons";
@@ -148,6 +149,18 @@ export function ClassSectionDetail(props: {
       <SectionOccurrences
         school={school}
         course={course}
+        section={section}
+        openSection={openSection}
+        onChanged={onChanged}
+      />
+      <SectionRooms
+        school={school}
+        section={section}
+        openSection={openSection}
+        onChanged={onChanged}
+      />
+      <SectionResources
+        school={school}
         section={section}
         openSection={openSection}
         onChanged={onChanged}

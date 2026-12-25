@@ -18,6 +18,25 @@ use evara_solver::SolveLimits;
 use super::configurations::{self, RuleSet};
 use super::{DEFAULT_SEED, Outcome, Request, USAGE, measure_one, run};
 
+/// How many rules an unconfigured project evaluates.
+///
+/// Read from the registry rather than written as a literal: M15 took it from nine to
+/// seventeen, and a benchmark test that hard-coded the old figure would have to be edited
+/// every time the mandatory set moves -- which is exactly the edit somebody makes without
+/// asking whether the move was intended.
+const MANDATORY: usize = {
+    let mut count = 0;
+    let mut at = 0;
+    let types = evara_core::scheduling::ConstraintType::all();
+    while at < types.len() {
+        if types[at].runs_unconfigured() {
+            count += 1;
+        }
+        at += 1;
+    }
+    count
+};
+
 fn parse(args: &[&str]) -> Result<Request, String> {
     let owned: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
     Request::parse(&owned)
@@ -538,8 +557,8 @@ fn every_configuration_compiles_over_every_catalogue_fixture() {
                 });
                 assert_eq!(
                     compiled.len(),
-                    9 + configuration.keys().len(),
-                    "{} / {}: nine mandatory plus the optional ones it names",
+                    MANDATORY + configuration.keys().len(),
+                    "{} / {}: the mandatory rules plus the optional ones it names",
                     kind.name(),
                     configuration.name
                 );
@@ -550,9 +569,9 @@ fn every_configuration_compiles_over_every_catalogue_fixture() {
 
 #[test]
 fn the_all_configuration_really_is_every_implemented_type() {
-    // The claim `--list-configurations` makes about it. A twenty-third type that was not added
-    // here would make `all` quietly mean *"all but the new one"*, which is the kind of drift a
-    // benchmark record cannot survive.
+    // The claim `--list-configurations` makes about it. A newly registered optional type that
+    // was not added here would make `all` quietly mean *"all but the new one"*, which is the
+    // kind of drift a benchmark record cannot survive.
     let all = configurations::by_name("all").expect("the `all` configuration");
     let optional: Vec<&str> = evara_core::scheduling::ConstraintType::all()
         .iter()
@@ -564,7 +583,7 @@ fn the_all_configuration_really_is_every_implemented_type() {
     let mut expected = optional;
     expected.sort_unstable();
     assert_eq!(named, expected);
-    assert_eq!(named.len(), 13, "thirteen of the twenty-two are optional");
+    assert_eq!(named.len(), 14, "fourteen of the thirty-one are optional");
 }
 
 #[test]
@@ -609,7 +628,11 @@ fn every_switchable_key_has_benchmark_parameters() {
         let compiled = set
             .compile(problem, 1)
             .unwrap_or_else(|error| panic!("{key}: {error}"));
-        assert_eq!(compiled.len(), 10, "{key} should add exactly one rule");
+        assert_eq!(
+            compiled.len(),
+            MANDATORY + 1,
+            "{key} should add exactly one rule"
+        );
     }
 }
 
@@ -746,7 +769,11 @@ fn the_structured_form_agrees_with_the_run_it_describes() {
     assert_eq!(held["fixture"], "four-a-cycle-one-day");
     assert_eq!(held["seed"], 42);
     assert_eq!(held["weight"], 2);
-    assert_eq!(held["ruleCount"], 10, "the nine plus one");
+    assert_eq!(
+        held["ruleCount"],
+        MANDATORY + 1,
+        "the mandatory set plus one"
+    );
     assert_eq!(held["optionalRules"][0], "teacher-min-gaps");
     assert_eq!(
         held["optimised"]["candidateEvaluations"],

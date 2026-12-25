@@ -23,13 +23,41 @@ uses are kept apart:
 ---
 
 
+> ## Three more in the catalogue — M15
+>
+> `elective-line`, `linked-lessons` and `shared-resources` take `FixtureKind::all()` to
+> **thirty-eight**, and they are in the catalogue precisely because M15's eight mandatory rules are
+> otherwise inert: a fixture holding no line, no relationship, no named room and no resource
+> requirement gives them nothing to find, so without these three the differential gate would pass
+> for them **vacuously** — which is R14, the defect M14 Stage 1 found in two rules that had been
+> doing exactly that since M6.
+>
+> | | Carries |
+> | --- | --- |
+> | `elective-line` | an option block — three options a student chooses one of, each taught to its own option group, held together by a line. Three members meeting **twice** is **two** simultaneity groups of three, not six pairs |
+> | `linked-lessons` | the five relationship kinds over **three pairs that do not contradict one another** — `same-period` and `different-period` on one pair would be a contradiction rather than a test |
+> | `shared-resources` | a resource of one with three claimants, a resource of two with three, a lesson whose rooms were **named**, and a class of 34 against rooms of 20 and 40 — with an **unknown** attendance beside them as ADR 0034's control |
+>
+> `linked-lessons` is also the one catalogue fixture whose construction leaves an occurrence
+> unplaced and whose **search places it** — see [BENCHMARKS.md](BENCHMARKS.md) §2.
+>
+> **Two latent inconsistencies in existing fixtures surfaced** when `room-capacity` was registered,
+> and both were corrected in the **capacity** rather than in the check: `tiny`'s laboratory seated
+> 24 for classes of 26, and `medium`'s rooms seated 30 for groups of 40. A fixture that quietly
+> violated a rule nobody evaluated is the same failure, one level down, as an input collected and
+> ignored.
+>
 > ## The benchmark-scale fixtures are a second list — M14 Stage 6
 >
 > `FixtureKind::benchmarks()` holds five more — `scale-100`, `scale-500`, `scale-1000`,
-> `scale-2000`, `scale-5000` — and `FixtureKind::all()` is **unchanged at thirty-five**. They are
-> deliberately not in the catalogue: the thirty-five are swept by the differential gate, the loader
+> `scale-2000`, `scale-5000` — and they stay out of `FixtureKind::all()`. They are
+> deliberately not in the catalogue: the catalogue is swept by the differential gate, the loader
 > tests and the solver's property tests, and a five-thousand-occurrence school in those sweeps would
 > cost a great deal while proving nothing any of them is about.
+>
+> None of the five was reshaped by M15, and none holds a line, a relationship, a named room or a
+> resource requirement: the benchmark figures in [BENCHMARKS.md](BENCHMARKS.md) §5 therefore stand
+> unchanged, which is the measurement behind M15's claim that installing it reshapes nothing.
 >
 > They are reached **by name** like any other fixture — `from_name` searches both lists — and by
 > `evara bench --scale`. Each carries two campuses on two **unaligned** bell schedules, shared halls,

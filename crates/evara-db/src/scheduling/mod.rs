@@ -54,6 +54,7 @@ pub(crate) mod index;
 mod labels;
 mod lessons;
 mod population;
+mod relationships;
 mod report;
 mod rules;
 
@@ -374,6 +375,12 @@ mod send_assertions {
 ///    masks are built from the overlap relation — `PRE-SOLVE-VALIDATION.md` §9 describes
 ///    exactly this shape, and it is what lets the resolver be called rather than copied.
 /// 8. **Availability**, which names every other table and the slots.
+///
+/// M15 inserts two steps without disturbing that order. **Resources** are interned *before*
+/// the sections, because a resource demand names one and because a `RESOURCE` availability
+/// rule has to have an index to be compiled against. **Lines, relationships, permitted rooms
+/// and resource demand** are read *after* the activities, because a line's simultaneity groups
+/// are derived from its members' occurrences and no occurrence exists until step 6.
 fn assemble(conn: &Connection, selection: &SchedulingSelection) -> Result<Assembly> {
     let mut index = ProblemIndex::default();
 
@@ -381,12 +388,18 @@ fn assemble(conn: &Connection, selection: &SchedulingSelection) -> Result<Assemb
     let room_types = facilities::room_types(conn, selection, &mut index)?;
     let rooms = facilities::rooms(conn, selection, &mut index)?;
 
+    let resources = relationships::resources(conn, selection, &mut index)?;
     let (section_rows, subjects) = lessons::section_rows(conn, selection, &mut index)?;
     let teachers = population::teachers(conn, selection, &mut index)?;
     let (mut groups, mut members, students) = population::groups(conn, selection, &mut index)?;
     let staffing = lessons::staffing(conn, selection, &index)?;
     let audience = lessons::audience(conn, selection, &index)?;
     let activities = lessons::activities(conn, selection, &mut index)?;
+    let permitted = relationships::permitted_rooms(conn, selection, &index)?;
+    let demand = relationships::resource_demand(conn, selection, &index)?;
+    let lines = relationships::lines(conn, selection, &mut index, &activities)?;
+    let (relationship_facts, unimplemented_kinds) =
+        relationships::relationships(conn, selection, &mut index, &activities)?;
 
     // ADR 0035 §3's seven rules, evaluated once per solve by the one implementation of them.
     // Writes `effective_members` from the same sets rule 3 intersected.
@@ -407,6 +420,9 @@ fn assemble(conn: &Connection, selection: &SchedulingSelection) -> Result<Assemb
         groups,
         sections: Vec::new(),
         activities,
+        resources,
+        lines,
+        relationships: relationship_facts,
         overlap: overlap.relation,
         unavailable: compiled.index,
         // `activity.is_locked` is not in `V15` — the roadmap keeps lock toggles with Phase
@@ -426,6 +442,8 @@ fn assemble(conn: &Connection, selection: &SchedulingSelection) -> Result<Assemb
         &problem.overlap,
         staffing,
         audience,
+        permitted,
+        demand,
     );
 
     let findings = findings::of(
@@ -434,6 +452,7 @@ fn assemble(conn: &Connection, selection: &SchedulingSelection) -> Result<Assemb
         &compiled.unscheduled,
         &overlap.contradictions,
         &students,
+        unimplemented_kinds,
     );
     let completeness = if compiled.unscheduled.is_empty() {
         Completeness::Complete

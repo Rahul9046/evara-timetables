@@ -1173,9 +1173,10 @@ fn every_family_is_covered_by_this_module() {
             "chain",
             "ruin-and-recreate",
             "place-unplaced",
+            "line",
         ],
         "the family list changed: every property above quantifies over `MoveFamily::all`, so a \
-         new family is covered automatically — but `LineMove` is M15's and must not appear here"
+         new family is covered automatically — but `LineMove` is M15's and is listed here because every property above quantifies over the list"
     );
 }
 

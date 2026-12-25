@@ -56,7 +56,9 @@
 //! [`MoveFamily::PlaceUnplaced`] is in the rotation only when something movable is unplaced,
 //! because no move family can ever unplace an occurrence and so a phase that starts with
 //! nothing unplaced can never acquire one. Phase C drops it as well —
-//! [`MoveFamily::soft_only`].
+//! [`MoveFamily::soft_only`]. Since M15, `MoveFamily::Line` is in the rotation only when the
+//! problem holds a binding line, which is what makes a project with none walk exactly the
+//! seven-family rotation Stage 4 walked.
 //!
 //! Within a family the subject and the target come from one [`Rng`] seeded on the run's seed
 //! and the phase. No clock, no unseeded draw, no hash iteration, no parallelism. The orders
@@ -93,8 +95,8 @@
 
 use evara_constraints::IncrementalScorer;
 use evara_core::scheduling::{
-    ActivityIx, Assignment, CompiledConstraint, Placement, Problem, Rng, Score, SearchTermination,
-    SolveStatistics,
+    ActivityIx, Assignment, CompiledConstraint, LineFact, Placement, Problem, Rng, Score,
+    SearchTermination, SolveStatistics,
 };
 
 use crate::candidates::RunCache;
@@ -403,14 +405,15 @@ fn run_phase<'p>(
     let rotation = rotation(
         phase,
         request.config.seed.get(),
+        request.problem,
         &placements,
         &request.subjects,
     );
     if move_budget == 0 {
         return settled(scorer, SearchTermination::NoBudget);
     }
-    // Unreachable: `MoveFamily::all()` is non-empty, and the only family the eligibility filter
-    // can remove is `PlaceUnplaced`. Guarded anyway because `step` indexes into it, and reported
+    // Unreachable: `MoveFamily::all()` is non-empty and the eligibility filter can remove only
+    // `PlaceUnplaced` and `Line`. Guarded anyway because `step` indexes into it, and reported
     // as *nothing to move* rather than *no budget* because that is what an empty rotation would
     // actually mean.
     if rotation.is_empty() {
@@ -595,6 +598,7 @@ fn mirror(problem: &Problem, scorer: &IncrementalScorer<'_>) -> Vec<Option<Place
 fn rotation(
     phase: Phase,
     seed: u64,
+    problem: &Problem,
     placements: &[Option<Placement>],
     subjects: &Subjects,
 ) -> Vec<MoveFamily> {
@@ -610,6 +614,15 @@ fn rotation(
     };
     if !anything_unplaced {
         eligible.retain(|family| !family.changes_placed_set());
+    }
+    // M15's `Line`, and the filter matters twice over. A family in the rotation spends its
+    // share of the steps whether or not its draw finds anything, so including it in a project
+    // with no line would waste an eighth of every budget -- and because the rotation is a
+    // *permutation* of the eligible list, it would also change the order every other family is
+    // walked in, moving every committed baseline for a reason that has nothing to do with
+    // quality.
+    if !problem.lines.iter().any(LineFact::is_binding) {
+        eligible.retain(|family| !family.needs_a_line());
     }
 
     // Fisher-Yates over the same `Rng` the fixtures and the construction use, drawing a fixed

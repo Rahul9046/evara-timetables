@@ -84,15 +84,14 @@ fn an_unimplemented_key_is_unknown_rather_than_guessed_at() {
     // `CONSTRAINTS.md` specifies about sixty types and twenty-two are implemented. A stored
     // row naming one of the other forty-odd must be reported, not approximated.
     //
-    // `preferred-time` left this list in M14 Stage 3 and nine more left it in Stage 5, which
-    // is the whole point of the list: the keys here are a statement about *this build*, and a
-    // type graduating off it is a visible line in a reviewed diff rather than a test that
-    // quietly kept passing.
+    // `preferred-time` left this list in M14 Stage 3, nine more left it in Stage 5, and M15
+    // took `room-capacity`, `resource-clash`, `same-period` and `different-day` off it --
+    // the last two as `lesson-same-period` and `lesson-different-day`, which is why the
+    // *old* spellings are no longer here and the new keys are not either. That is the whole
+    // point of the list: the keys here are a statement about *this build*, and a type
+    // graduating off it is a visible line in a reviewed diff rather than a test that quietly
+    // kept passing.
     for key in [
-        "room-capacity",
-        "resource-clash",
-        "same-period",
-        "different-day",
         "campus-travel-time",
         "group-day-bounds",
         "teacher-balanced-load",
@@ -112,7 +111,7 @@ fn an_unimplemented_key_is_unknown_rather_than_guessed_at() {
 // =======================================================================================
 
 #[test]
-fn ten_types_are_hard_two_are_medium_and_ten_are_soft() {
+fn nineteen_types_are_hard_two_are_medium_and_ten_are_soft() {
     // `SCHEDULING-ARCHITECTURE-DECISIONS.md` §6's split, asserted rather than assumed. The
     // original M5 brief called `activity-scheduled` hard; the accepted record makes it MEDIUM,
     // and this is the test that stops it drifting back.
@@ -128,7 +127,11 @@ fn ten_types_are_hard_two_are_medium_and_ten_are_soft() {
         .filter(|k| k.default_level() == ConstraintLevel::Hard)
         .map(|k| k.key())
         .collect();
-    assert_eq!(hard.len(), 10, "{hard:?}");
+    // M15 added **nine HARD** and nothing else: a line, five relationships, a named room
+    // list, a resource quantity and a room's seats are each a statement about what a
+    // timetable may be rather than a preference about its shape. Eight of the nine are inert
+    // until a school enters the row they read, which is what makes shipping them HARD safe.
+    assert_eq!(hard.len(), 19, "{hard:?}");
     assert_eq!(
         ConstraintType::PreferredTime.default_level(),
         ConstraintLevel::Soft,
@@ -253,7 +256,7 @@ fn a_penalty_lands_only_in_its_own_level() {
 // =======================================================================================
 
 #[test]
-fn nine_types_are_mandatory_thirteen_are_optional_and_none_is_narrowable() {
+fn seventeen_types_are_mandatory_fourteen_are_optional_and_none_is_narrowable() {
     // The answer to the brief's §8: the MVP set is mandatory in the registry, not stored as
     // rows, so there is no row whose deletion could disable a safety rule.
     //
@@ -273,7 +276,11 @@ fn nine_types_are_mandatory_thirteen_are_optional_and_none_is_narrowable() {
         .map(|k| k.key())
         .collect();
 
-    assert_eq!(mandatory.len(), 9, "{mandatory:?}");
+    // **Seventeen since M15**, and the eight it added are each vacuous in a project that
+    // holds no line, no lesson relationship, no named room list and no resource requirement --
+    // which is every project written before `V19`. Mandatory and inert is not a contradiction:
+    // it is what makes a line enforced the moment a school builds one.
+    assert_eq!(mandatory.len(), 17, "{mandatory:?}");
     assert_eq!(
         optional,
         vec![
@@ -290,8 +297,14 @@ fn nine_types_are_mandatory_thirteen_are_optional_and_none_is_narrowable() {
             "teacher-room-stability",
             "teacher-free-day",
             "free-block",
+            // M15's one. `room-capacity` is the single optional rule M15 adds, and the
+            // asymmetry with its eight mandatory siblings is deliberate: ADR 0034 **derives**
+            // expected attendance from group sizes, so an existing project already has the
+            // number and a mandatory capacity rule would start refusing placements in schools
+            // that never asked for one.
+            "room-capacity",
         ],
-        "M14 Stage 2's three, Stage 3's one and Stage 5's nine, and nothing else"
+        "M14 Stage 2's three, Stage 3's one, Stage 5's nine and M15's one, and nothing else"
     );
 
     for kind in ConstraintType::all() {

@@ -166,6 +166,21 @@ entity! {
         /// to the junior campus may not be given a section at the senior one. `None` means
         /// the section is not campus-constrained.
         campus_id: Option<Uuid>,
+        /// How many people a lesson of this section is expected to hold, when the school has
+        /// entered a figure.
+        ///
+        /// **D41's column, `V19`'s.** `None` is the ordinary state and means *not entered*,
+        /// which the loader resolves through ADR 0034 §3's derivation from group sizes; it is
+        /// never read as zero, because `ExpectedAttendance::Unknown` carries no number.
+        /// `Some(0)` is a real statement and is stored as written.
+        ///
+        /// **One writer, and it is `update_class_section`.** A second entry point would be
+        /// two places for the same column to be set and one of them would eventually forget
+        /// the revision precondition; the figure is an ordinary field of the section, edited
+        /// on the section's own form. An import that does not map the column carries the
+        /// stored value forward, which is `CLAUDE.md`'s *"an unmapped column is silence"*
+        /// applied here rather than left to chance.
+        expected_attendance: Option<i64>,
     }
 }
 
@@ -494,8 +509,9 @@ const COURSE_ASSIGNMENTS: &str = "year_level_id = ?, term_id = ?, name = ?, code
      required_room_type_id = ?";
 
 pub(crate) const CLASS_SECTION_COLUMNS: &str =
-    "id, course_id, name, code, campus_id, created_at, updated_at, rev";
-const CLASS_SECTION_ASSIGNMENTS: &str = "name = ?, code = ?, campus_id = ?";
+    "id, course_id, name, code, campus_id, expected_attendance, created_at, updated_at, rev";
+const CLASS_SECTION_ASSIGNMENTS: &str =
+    "name = ?, code = ?, campus_id = ?, expected_attendance = ?";
 
 const CLASS_TEACHER_COLUMNS: &str = "id, class_section_id, teacher_id, created_at, updated_at, rev";
 const CLASS_GROUP_COLUMNS: &str =
@@ -1014,14 +1030,15 @@ pub(crate) fn insert_class_section(
 ) -> Result<()> {
     tx.execute(
         "INSERT INTO class_section (id, course_id, name, code, campus_id,
-             created_at, updated_at, rev)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+             expected_attendance, created_at, updated_at, rev)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         rusqlite::params![
             text(stamp.id),
             text(input.course_id),
             &input.name,
             &input.code,
             opt_text(input.campus_id),
+            input.expected_attendance,
             &stamp.created_at,
             &stamp.updated_at,
             stamp.rev,
@@ -1050,7 +1067,12 @@ pub(crate) fn update_class_section_row(
         id,
         expected,
         CLASS_SECTION_ASSIGNMENTS,
-        rusqlite::params![&input.name, &input.code, opt_text(input.campus_id)],
+        rusqlite::params![
+            &input.name,
+            &input.code,
+            opt_text(input.campus_id),
+            input.expected_attendance
+        ],
     )?;
     Ok(())
 }

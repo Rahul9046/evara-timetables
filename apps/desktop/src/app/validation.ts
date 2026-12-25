@@ -502,9 +502,43 @@ export function validateCourse(draft: Draft): Problems {
   ]);
 }
 
-/** A class section. Only its name is required; a code and a campus are both optional. */
+/**
+ * A class section. Only its name is required; a code, a campus and an attendance are
+ * optional.
+ *
+ * The attendance is bounded rather than merely non-negative, as a typo guard: the column's
+ * own `CHECK` refuses a negative figure and nothing refuses 3 000, so the form is where a
+ * mistyped roll size is caught. **Empty is not zero** — an unstated attendance falls through
+ * to the derivation from group sizes, and a stated zero is a statement a school can mean
+ * (ADR 0034 §5).
+ */
 export function validateClassSection(draft: Draft): Problems {
-  return problems([["name", required(text(draft, "name"), "Section name")]]);
+  return problems([
+    ["name", required(text(draft, "name"), "Section name")],
+    [
+      "expectedAttendance",
+      text(draft, "expectedAttendance").trim() === ""
+        ? null
+        : wholeNumber(text(draft, "expectedAttendance"), "Expected attendance", {
+            min: 0,
+            max: 2000,
+          }),
+    ],
+  ]);
+}
+
+/**
+ * A whole number from a draft field, or `null` where the field is blank.
+ *
+ * The shape every optional numeric column needs, and the reason it is a helper rather than an
+ * inline `|| null`: `Number("")` is `0`, so the obvious expression turns *"not stated"* into
+ * *"zero"* — which is the exact distinction `ExpectedAttendance::Unknown` exists to keep.
+ */
+export function wholeNumberOrNull(draft: Draft, key: string): number | null {
+  const held = text(draft, key).trim();
+  if (held === "") return null;
+  const parsed = Number(held);
+  return Number.isInteger(parsed) ? parsed : null;
 }
 
 /**

@@ -339,17 +339,22 @@ fn the_cost_of_dependency_aware_scoring() {
 }
 
 #[test]
-fn an_unconfigured_project_evaluates_nine_rules_and_not_twelve() {
+fn an_unconfigured_project_evaluates_only_the_mandatory_rules() {
     // The cheap half of the measurement above, asserted on every build: the no-regression
     // claim rests on `defaults()` being `mandatory()`, and a future optional type shipping
     // *on* would break it silently.
+    //
+    // The figure is read from the registry rather than written down, because what this
+    // asserts is the **identity of the two sets** and not their size: M14 took the registry to
+    // twenty-two and M15 to thirty-one, and a literal here would have to be edited each time
+    // without anybody being asked whether `defaults()` had quietly gained a member.
     let mandatory = Registry::mandatory();
     let defaults = Registry::defaults();
-    assert_eq!(mandatory.len(), 9);
     assert_eq!(
         defaults.len(),
-        9,
-        "M14's three optional types ship off, so an unconfigured project runs the same nine"
+        mandatory.len(),
+        "every optional type ships off, so an unconfigured project runs exactly the mandatory \
+         set"
     );
     assert_eq!(
         mandatory

@@ -50,7 +50,9 @@
 //!    is meaningful until these are answered.
 //! 2. **Structure and duration** — an occurrence longer than any run, a required room type
 //!    nothing satisfies, a candidate set availability has emptied.
-//! 3. **Proven aggregate impossibility** — the counting arguments.
+//! 3. **Proven aggregate impossibility** — the counting arguments, and M15's structures: a
+//!    line nothing can satisfy, a demand above a resource's quantity, a room list admitting
+//!    nothing.
 //! 4. **Uncertainty warnings** — what will not be checked, and what is shared.
 //! 5. **Informational discrepancies** — two legitimate figures disagreeing.
 //!
@@ -61,6 +63,7 @@
 
 mod counting;
 mod schedule;
+mod structures;
 mod uncertainty;
 
 use super::context::BellScheduleResolution;
@@ -94,6 +97,11 @@ pub fn validate(problem: &Problem) -> DiagnosticReport {
 
     // Stage 3: the counting arguments.
     counting::findings(&pass, &mut report);
+
+    // Stage 3b: M15's structures. After the counting arguments and before the warnings,
+    // because its refusals are the same kind of statement -- a property of the inputs that no
+    // placement can satisfy -- and its two warnings belong with the other warnings.
+    structures::findings(&pass, &mut report);
 
     // Stage 4 and 5: what is not known, and what merely disagrees.
     uncertainty::warnings(&pass, &mut report);

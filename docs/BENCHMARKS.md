@@ -42,28 +42,34 @@ are identical rather than assuming it.
 
 | | |
 | --- | --- |
-| `--config NAME` | which constraint configuration; `defaults` is the nine mandatory rules |
+| `--config NAME` | which constraint configuration; `defaults` is the mandatory set — nine before `V19`, **seventeen** after it |
 | `--rule KEY` | switch **one more** optional rule on, repeatable. Refuses a mandatory type — that one is already in force, and a row for it would retune its weight rather than switch it on |
 | `--weight N` | the weight every **optional** rule is compiled at. Default 1 |
 | `--seed N` | repeatable; each named fixture is run at each seed. Default 2026 |
-| `--all` / `--scale` | the thirty-five catalogue fixtures / the five benchmark-scale ones |
+| `--all` / `--scale` | the thirty-eight catalogue fixtures / the five benchmark-scale ones |
 | `--verify` | compare every committed baseline against a fresh run. Takes no other option |
 | the six limit flags | `--max-candidates`, `--max-steps`, `--max-passes`, `--max-moves`, `--max-unimproved-moves`, `--history-length` — the same six `generate` and `save` take, from one parser |
 
 ### Named configurations
 
 `--list-configurations` prints them. They are **benchmark inputs and never recommendations**: all
-thirteen optional rules ship off, and `all` in particular is a configuration no school should run.
+fourteen optional rules ship off, and `all` in particular is a configuration no school should run.
 
 | | |
 | --- | --- |
-| `defaults` | the nine mandatory rules — exactly what an unconfigured project evaluates |
+| `defaults` | the mandatory rules — exactly what an unconfigured project evaluates. **Seventeen since `V19`**, and M15's eight are inert on any fixture holding no line, no relationship, no named room and no resource requirement |
 | `stage2` | + the two workload ceilings and the course target |
 | `stage3` | + `preferred-time` |
 | `comfort` | + the four rules that measure the shape of a day |
 | `distribution` | + the four about how occurrences sit across a cycle |
 | `stage5` | + Stage 5's nine |
-| `all` | all twenty-two |
+| `all` | every optional type — fourteen since M15's `room-capacity` |
+
+> **M15's eight mandatory rules are not a configuration, and `room-capacity` is the only M15 type
+> `--rule` accepts.** `--rule` refuses a mandatory type, because a row for one retunes its weight
+> rather than switching it on; so `line-simultaneous` and its siblings are measured by running a
+> fixture that *holds* a line, which is what `elective-line`, `linked-lessons` and
+> `shared-resources` are for.
 
 **Measuring one rule at a time is usually what you want.** With twenty-two aggressive rows in force
 almost every candidate introduces *something*, so the effect of any one rule is drowned out — both
@@ -87,7 +93,7 @@ benchmark reports; it does not judge. What it does judge is the arithmetic gate,
 ### Examples
 
 ```bash
-# The catalogue under the nine mandatory rules. About a fifth of a second in release.
+# The whole catalogue under `defaults`. About a fifth of a second in release.
 evara bench --all
 
 # One comfort rule, isolated, at three seeds.
@@ -117,7 +123,8 @@ the true one.
 
 ## 2. The committed baselines
 
-`crates/evara-cli/src/bench/baselines/committed.rs`, **fifty rows**, verified by
+`crates/evara-cli/src/bench/baselines/committed.rs`, **fifty-six rows** — fifty from M14 Stage 6
+and six added by M15 — verified by
 `every_committed_baseline_is_met` on every build and by `evara bench --verify` by hand. This is
 what closes **R2** — *solver quality is open-ended* — which has been an acknowledged risk since M6:
 a measurement says what happened once, a baseline says *"this much was reached, and a build that
@@ -132,7 +139,7 @@ reaches less has regressed"*, and the difference is that the second is checked.
 | `min_score` | a **floor**, compared with `Score`'s own lexicographic `Ord` |
 | `min_construction_score` | the same, for the construction alone — so a construction regression cannot hide behind a search gain |
 | `termination` / `search_termination` | exactly |
-| `max_construction_candidates` | a **ceiling**, where the figure is worth stating |
+| `max_construction_candidates` | a **ceiling**, where the figure is worth stating. **The one padded figure**: every row states **twice** the measured count, a convention established with the first fifty rows and written down in `committed.rs` only in M15, after a regeneration script mistook it for an equality and "found" a uniform halving that was not a regression. A ceiling exists to catch an *order-of-magnitude* regression; an exact one would fail on any reordering of the candidate walk, which this table explicitly does not compare |
 
 And one thing that is not a baseline figure at all: the reference evaluation must agree with the
 engine's maintained score. A disagreement is a defect in Evara whatever the baseline says.
@@ -169,9 +176,22 @@ produce a named shortfall rather than a pass.
 
 | Group | Rows |
 | --- | --- |
-| every catalogue fixture under `defaults`, seed 2026 | 35 |
-| twelve small fixtures under `all`, seed 2026 | 12 |
+| every catalogue fixture under `defaults`, seed 2026 | 38 |
+| fifteen small fixtures under `all`, seed 2026 | 15 |
 | `scale-100`, `scale-500`, `scale-1000` under `defaults` | 3 |
+
+**M15 added three fixtures and six rows, and re-verified all fifty of the others unchanged.**
+That is the claim M15 most needed to be able to make: eight of its nine rules are inert without a
+`V19` row and the ninth ships off, so no existing fixture's arrangement moves. The three new
+fixtures are `elective-line`, `linked-lessons` and `shared-resources`, each measured under
+`defaults` and under `all`.
+
+One of the six is worth reading rather than counting. **`linked-lessons` is the only row in the
+table whose construction floor and final floor differ**: construction leaves one of its twelve
+occurrences unplaced at medium −1, and the search places it, reaching medium 0. It is the
+evidence that `MoveFamily::Line` and the relocating families can move a related pair that no
+single-occurrence move could — a line held by `line-simultaneous` is otherwise frozen wherever
+construction left it.
 
 `medium` and the two largest scale fixtures are **not** in the set under `all`: that configuration
 costs about thirteen seconds over 500 occurrences and about three minutes over 2 000, and a
@@ -183,7 +203,7 @@ instead, with the figures in §5 below.
 ## 3. The benchmark-scale fixtures
 
 Five, reached by `evara bench --scale` or by name, and deliberately **not** in
-`FixtureKind::all()`: the thirty-five catalogue fixtures are swept by the differential gate, the
+`FixtureKind::all()`: the thirty-eight catalogue fixtures are swept by the differential gate, the
 loader tests and the solver's property tests, and a five-thousand-occurrence school in those
 sweeps would cost a great deal while proving nothing any of them is about.
 
@@ -279,7 +299,9 @@ one to expect — and is exactly why §8 of the Stage 6 brief says to measure be
 
 ### 5.3 Scale
 
-`evara bench --scale`, seed 42, nine mandatory rules.
+`evara bench --scale`, seed 42, `defaults`. **Measured under the nine mandatory rules of M14
+Stage 6**; M15's eight find nothing on these fixtures, which hold no line, no relationship, no
+named room and no resource requirement — which is why the figures stand unchanged.
 
 | Fixture | Occurrences | Placed | Construction candidates | Construction | + search | Score |
 | --- | --- | --- | --- | --- | --- | --- |

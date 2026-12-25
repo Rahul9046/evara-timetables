@@ -441,7 +441,11 @@ fn every_fixture_composes_at_every_scope_kind() {
             }
         }
     }
-    assert_eq!(fixtures, 35, "the documented catalogue is 35 fixtures");
+    assert_eq!(
+        fixtures,
+        evara_core::scheduling::fixtures::FixtureKind::all().len(),
+        "every catalogue fixture was swept"
+    );
     assert!(composed > 0, "nothing composed at all");
 }
 

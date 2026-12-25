@@ -88,6 +88,19 @@ pub enum CellKind {
     /// taught to one group have to land in **one** cell — that is the whole of A-06 — while
     /// mathematics and science on the same day must not.
     GroupSubjectDay,
+    /// One bookable resource on one cycle day.
+    ///
+    /// `resource-clash`'s shape, and M15's only new one. A resource carries a `quantity`, so
+    /// what the rule measures is *how far demand exceeded supply* over a day — a threshold
+    /// over a set, whose multilinear degree is above two for any quantity above one. That is
+    /// ADR 0071's criterion exactly, which is why this rule partitions and `room-clash`,
+    /// whose supply is always one, stays pairwise and local.
+    ///
+    /// The day and not the slot: two campuses on two bell schedules hold different slots over
+    /// the same minutes, so a per-slot cell would let a shared trolley be double-booked
+    /// precisely where sharing matters. A cycle day is schedule-independent, and the overlap
+    /// inside a cell is measured in wall-clock minutes.
+    ResourceDay,
 }
 
 impl CellKind {
@@ -99,7 +112,7 @@ impl CellKind {
     pub const fn is_per_day(self) -> bool {
         matches!(
             self,
-            Self::TeacherDay | Self::GroupDay | Self::GroupSubjectDay
+            Self::TeacherDay | Self::GroupDay | Self::GroupSubjectDay | Self::ResourceDay
         )
     }
 
@@ -123,6 +136,7 @@ impl CellKind {
             Self::GroupDay,
             Self::GroupCycle,
             Self::GroupSubjectDay,
+            Self::ResourceDay,
         ]
     }
 }
@@ -273,6 +287,24 @@ impl CellKey {
         }
     }
 
+    /// A cell for one bookable resource on one cycle day.
+    #[must_use]
+    pub const fn resource_day(
+        constraint_type: ConstraintType,
+        constraint_id: Option<Uuid>,
+        resource: u32,
+        day: CycleDayIx,
+    ) -> Self {
+        Self {
+            constraint_type,
+            constraint_id,
+            kind: CellKind::ResourceDay,
+            entity: resource,
+            subject: None,
+            day: Some(day),
+        }
+    }
+
     /// Whether one section's occurrences could contribute to this cell **at all**.
     ///
     /// # What this answers, and what it deliberately over-approximates
@@ -308,13 +340,20 @@ impl CellKey {
     /// [`SectionFact`](super::SectionFact) so that this module keeps depending on nothing: a
     /// `CellKey` is a key and knows about no other part of a problem.
     #[must_use]
-    pub fn could_hold(&self, section_at: u32, teachers: &[u32], audience: &[u32]) -> bool {
+    pub fn could_hold(
+        &self,
+        section_at: u32,
+        teachers: &[u32],
+        audience: &[u32],
+        resources: &[u32],
+    ) -> bool {
         match self.kind {
             CellKind::TeacherDay | CellKind::TeacherCycle => teachers.contains(&self.entity),
             CellKind::GroupDay | CellKind::GroupCycle | CellKind::GroupSubjectDay => {
                 audience.contains(&self.entity)
             }
             CellKind::Section => self.entity == section_at,
+            CellKind::ResourceDay => resources.contains(&self.entity),
         }
     }
 

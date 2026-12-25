@@ -37,7 +37,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::index::{CampusIx, GroupIx, RoomIx, TeacherIx, TimeslotIx};
+use super::index::{CampusIx, GroupIx, ResourceIx, RoomIx, TeacherIx, TimeslotIx};
 
 /// The kind of thing an availability rule is about, as `availability.entity_kind` stores it.
 ///
@@ -53,27 +53,38 @@ pub enum AvailabilityEntityKind {
     Room,
     /// A student group.
     StudentGroup,
-    /// A bookable resource. **Not scheduled in the MVP** — no table links a resource to an
-    /// activity, so nothing consumes its availability yet.
+    /// A bookable resource. Compiled since M15, because `class_section_resource` links one
+    /// to a lesson and `resource-clash` reads the link.
     Resource,
-    /// A whole campus. Not compiled in the MVP.
+    /// A whole campus. Compiled since M4 and **enforced** since M15 — see
+    /// [`AvailabilityEntity::Campus`].
     Campus,
     /// A subject. Not compiled in the MVP.
     Subject,
 }
 
-/// An entity whose availability the first solver actually reads, as a dense index.
+/// An entity whose availability the solver actually reads, as a dense index.
 ///
-/// Three of [`AvailabilityEntityKind`]'s six: teacher, room and student group — the
-/// entities `SCHEDULING-ARCHITECTURE-DECISIONS.md` §6 names for `entity-unavailable` in the
-/// first constraint set. A campus is reachable too, because a rule may close a whole campus
-/// for a slot and that restricts every room on it; it is carried here so the loader has
-/// somewhere to put such a rule rather than discarding it silently.
+/// **Five of [`AvailabilityEntityKind`]'s six since M15**, and the two that joined did so for
+/// different reasons.
 ///
-/// `RESOURCE` and `SUBJECT` are deliberately absent. Nothing links a resource to an activity
-/// (the audit's N4), and a subject-scoped rule has no agreed meaning for a placement; a
-/// stored rule naming either is reported by pre-flight rather than compiled into an index
-/// where it would appear to be enforced.
+/// A **campus** rule was compiled by M4 and consulted by nothing: `entity-unavailable`
+/// documented that *"an occurrence does not occupy a campus, its room does"*, which left a
+/// school that closed a campus for Wednesday afternoon with a stored rule that refused
+/// nothing — the inconsistency M15's requirement E names. It is a hard refusal now, read
+/// through [`SectionFact::campus`](super::SectionFact) because that is the one singular,
+/// compiled answer to *"where is this taught?"*: a shared room reaches several campuses and
+/// `TimeslotFact::campus` is display-only.
+///
+/// A **resource** rule was neither compiled nor consulted, because no table linked a resource
+/// to a lesson (the audit's N4). `class_section_resource` is that table, so a resource a
+/// lesson holds is an entity the lesson occupies and an `UNAVAILABLE` row about it refuses
+/// the placement — which is the same statement as *"there are none of it then"*.
+///
+/// `SUBJECT` is still absent, deliberately: a subject-scoped rule has no agreed meaning for a
+/// placement, and `subject-time-window` is the configured rule that does say when a subject
+/// may be taught. A stored `SUBJECT` rule is reported by pre-flight rather than compiled into
+/// an index where it would appear to be enforced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(
     rename_all = "camelCase",
@@ -101,6 +112,80 @@ pub enum AvailabilityEntity {
         /// Which campus.
         campus: CampusIx,
     },
+    /// A bookable resource of this school.
+    Resource {
+        /// Which resource.
+        resource: ResourceIx,
+    },
+}
+
+/// Every availability entity one placement of a section occupies, sorted and deduplicated.
+///
+/// # One implementation, four callers
+///
+/// `CLAUDE.md` §2's most important rule applied to the question *"which entities does this
+/// placement involve?"*. Four things ask it and they must not be able to disagree:
+///
+/// | Caller | Why |
+/// | --- | --- |
+/// | `entity-unavailable` | the hard refusal |
+/// | `preferred-time` | the soft cost over the same stored rows |
+/// | the solver's candidate pre-filter | a candidate the editor would refuse must never be offered |
+/// | `evara-report`'s pre-solve findings | what a stored rule about this entity can reach |
+///
+/// Before M15 the first two shared a helper in `evara-constraints` and the third kept its own
+/// three-kind loop, which is exactly the shape in which a new entity kind reaches one and not
+/// the other. It lives here because the solver cannot reach `evara-constraints`' internals and
+/// both can reach this crate.
+///
+/// # Which five, and which campus
+///
+/// The section's teachers, its audience groups, the assigned room, **the section's campus**
+/// and **the resources one of its occurrences holds**. The campus is
+/// [`SectionFact::campus`](super::SectionFact) — not the room's, of which a shared room has
+/// several, and not [`TimeslotFact::campus`](super::TimeslotFact), which is display-only.
+/// `None` there means *not campus-constrained*, which is no applicable campus rather than a
+/// campus of zero.
+#[must_use]
+pub fn entities_occupied(
+    section: &super::problem::SectionFact,
+    room: Option<RoomIx>,
+) -> Vec<AvailabilityEntity> {
+    let mut involved: Vec<AvailabilityEntity> = Vec::with_capacity(
+        section.teachers.len() + section.audience.len() + section.resources.len() + 2,
+    );
+    involved.extend(
+        section
+            .teachers
+            .iter()
+            .map(|teacher| AvailabilityEntity::Teacher { teacher: *teacher }),
+    );
+    involved.extend(
+        section
+            .audience
+            .iter()
+            .map(|group| AvailabilityEntity::Group { group: *group }),
+    );
+    if let Some(room) = room {
+        involved.push(AvailabilityEntity::Room { room });
+    }
+    if let Some(campus) = section.campus {
+        involved.push(AvailabilityEntity::Campus { campus });
+    }
+    involved.extend(
+        section
+            .resources
+            .iter()
+            .map(|demand| AvailabilityEntity::Resource {
+                resource: demand.resource,
+            }),
+    );
+
+    // **Deduplicated, and not merely sorted.** A section that names one teacher twice would
+    // otherwise be charged twice for one person's single opinion about one period.
+    involved.sort_unstable();
+    involved.dedup();
+    involved
 }
 
 /// Which slots one availability rule names.

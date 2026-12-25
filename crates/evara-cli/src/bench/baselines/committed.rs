@@ -23,6 +23,15 @@
 //! worse, that is a decision somebody makes in a commit message rather than slack built in here
 //! six months earlier.
 //!
+//! **`max_construction_candidates` is the one figure that is padded, and it is a ceiling rather
+//! than a floor.** Every row states twice the measured count. That convention was established
+//! with the first fifty rows and is written down here because it was not: a ceiling exists to
+//! catch an *order-of-magnitude* regression in how much work construction does, and an exact
+//! one would fail on any reordering of the candidate walk -- which this file explicitly does
+//! not compare (*"the order candidates were tried in"* is in the not-compared column).
+//! Doubling is enough slack for a reordering and nowhere near enough for the kind of
+//! regression the figure is for.
+//!
 //! The one exception is a fixture whose score the *search* improves between runs of different
 //! builds: there the construction floor is exact and the final floor is the construction's, so
 //! the row asserts *"the search did not make it worse"* rather than a figure the search happened
@@ -36,8 +45,8 @@ use super::Baseline;
 ///
 /// | Group | Rows | Why |
 /// | --- | --- | --- |
-/// | every catalogue fixture under `defaults` | 35 | §6: *"baselines for all 35 catalogue fixtures"*. This is what an unconfigured project evaluates, so it is the set that guards the nine mandatory rules at every shape the catalogue holds |
-/// | twelve small fixtures under `all` | 12 | the nine plus all thirteen optional rules, on the fixtures M14 Stages 2-5 built for them. This is what guards the thirteen, and the fixtures are small enough that it costs under a second |
+/// | every catalogue fixture under `defaults` | 38 | §6: *"baselines for all catalogue fixtures"*. This is what an unconfigured project evaluates, so it is the set that guards the mandatory rules at every shape the catalogue holds |
+/// | fifteen small fixtures under `all` | 15 | the mandatory set plus every optional rule, on the fixtures M14 Stages 2-5 and M15 built for them. This is what guards the optional ones, and the fixtures are small enough that it costs under a second |
 /// | three benchmark-scale fixtures under `defaults` | 3 | 100, 500 and 1 000 occurrences, so a regression in how construction scales is caught rather than only one in what it produces |
 ///
 /// **`medium` and the two largest scale fixtures are not here under `all`.** That configuration
@@ -544,6 +553,61 @@ pub(crate) const COMMITTED: &[Baseline] = &[
         search_termination: Some("search-perfect-score"),
         max_construction_candidates: Some(18),
     },
+    // ----------------------------------------------------------------- M15's three
+    //
+    // Measured on the branch that introduced them, at seed 2026, by
+    // `evara bench elective-line linked-lessons shared-resources --json`. Every one of the
+    // fifty rows above was **re-verified unchanged** in the same commit, which is the claim
+    // M15 most needed to be able to make: eight of its nine rules are inert without a `V19`
+    // row and the ninth ships off, so no existing fixture's arrangement moves.
+    Baseline {
+        fixture: "elective-line",
+        seed: 2026,
+        configuration: "defaults",
+        weight: 1,
+        inputs_accepted: true,
+        min_placed: 8,
+        max_unplaced: 0,
+        min_score: (0, 0, 0),
+        min_construction_score: (0, 0, 0),
+        termination: "complete",
+        search_termination: Some("search-perfect-score"),
+        max_construction_candidates: Some(574),
+    },
+    // **The row that proves the optimiser works around a relationship.** The construction
+    // leaves one of the twelve occurrences unplaced — `exhausted`, medium −1 — and the search
+    // places it, reaching medium 0. The construction floor and the final floor therefore
+    // *differ*, which is the only row in this table where they do, and it is the evidence that
+    // `line` and the relocating families can move a related pair that no single-occurrence move
+    // could.
+    Baseline {
+        fixture: "linked-lessons",
+        seed: 2026,
+        configuration: "defaults",
+        weight: 1,
+        inputs_accepted: true,
+        min_placed: 12,
+        max_unplaced: 0,
+        min_score: (0, 0, 0),
+        min_construction_score: (0, -1, 0),
+        termination: "exhausted",
+        search_termination: Some("search-perfect-score"),
+        max_construction_candidates: Some(1102),
+    },
+    Baseline {
+        fixture: "shared-resources",
+        seed: 2026,
+        configuration: "defaults",
+        weight: 1,
+        inputs_accepted: true,
+        min_placed: 18,
+        max_unplaced: 0,
+        min_score: (0, 0, 0),
+        min_construction_score: (0, 0, 0),
+        termination: "complete",
+        search_termination: Some("search-perfect-score"),
+        max_construction_candidates: Some(50),
+    },
     Baseline {
         fixture: "tiny",
         seed: 2026,
@@ -711,6 +775,49 @@ pub(crate) const COMMITTED: &[Baseline] = &[
         termination: "complete",
         search_termination: Some("search-no-improvement"),
         max_construction_candidates: Some(488),
+    },
+    // ----------------------------------------------- M15's three, under every optional rule
+    Baseline {
+        fixture: "elective-line",
+        seed: 2026,
+        configuration: "all",
+        weight: 1,
+        inputs_accepted: true,
+        min_placed: 8,
+        max_unplaced: 0,
+        min_score: (0, 0, 0),
+        min_construction_score: (0, 0, 0),
+        termination: "complete",
+        search_termination: Some("search-perfect-score"),
+        max_construction_candidates: Some(582),
+    },
+    Baseline {
+        fixture: "linked-lessons",
+        seed: 2026,
+        configuration: "all",
+        weight: 1,
+        inputs_accepted: true,
+        min_placed: 12,
+        max_unplaced: 0,
+        min_score: (0, 0, -2),
+        min_construction_score: (0, -1, -1),
+        termination: "exhausted",
+        search_termination: Some("search-no-improvement"),
+        max_construction_candidates: Some(1490),
+    },
+    Baseline {
+        fixture: "shared-resources",
+        seed: 2026,
+        configuration: "all",
+        weight: 1,
+        inputs_accepted: true,
+        min_placed: 18,
+        max_unplaced: 0,
+        min_score: (0, 0, 0),
+        min_construction_score: (0, 0, 0),
+        termination: "complete",
+        search_termination: Some("search-perfect-score"),
+        max_construction_candidates: Some(56),
     },
     Baseline {
         fixture: "scale-100",

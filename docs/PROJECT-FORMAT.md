@@ -440,11 +440,32 @@ Three namespaced families, all read from the data:
 | --- | --- | --- |
 | `constraint:<type_key>` | the distinct `type_key`s `constraint_instance` holds | `constraint:no-clash-teacher` |
 | `cycle-kind:<KIND>` | the distinct `cycle.kind` values | `cycle-kind:WEEKLY` |
-| a feature marker | a one-row probe each: `lineage:repair`, `lock:placement`, `placement:manual`, `logo:embedded` | `lock:placement` |
+| a feature marker | a one-row probe each: `lineage:repair`, `lock:placement`, `placement:manual`, `logo:embedded`, and M15's five below | `lock:placement` |
 
 An entry this build does not recognise is a **refusal naming it**, before any payload byte is
 written. The alternative — importing anyway and dropping what it cannot evaluate — would produce a
 project that looks complete and is not.
+
+### M15's five
+
+Namespaced like the rest, so a prefix a future build adds is a known-unknown rather than a parse
+ambiguity, and each **derived from the data** — which is what makes an older build refuse an
+archive it cannot render honestly rather than drop the rows. A project with an elective line,
+read by a build that has no `line` table, would show the options as unrelated lessons.
+
+| Capability | Probe |
+| --- | --- |
+| `structure:line` | `SELECT 1 FROM line LIMIT 1` |
+| `structure:lesson-link` | `SELECT 1 FROM activity_link LIMIT 1` |
+| `demand:resource` | `SELECT 1 FROM class_section_resource LIMIT 1` |
+| `demand:named-room` | `SELECT 1 FROM class_section_room LIMIT 1` |
+| `attendance:stated` | `SELECT 1 FROM class_section WHERE expected_attendance IS NOT NULL LIMIT 1` |
+
+**The last one is the column and not the derivation.** ADR 0034 §3 derives an expected attendance
+from group sizes at *every* schema version, so a capability derived from the derivation would be
+true of every project ever written and would therefore say nothing. What a reader has to
+understand is `class_section.expected_attendance` — **D41**'s column — which an older build has
+nowhere to put. A `NULL` is the ordinary state and is not a capability.
 
 ---
 

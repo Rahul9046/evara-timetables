@@ -1263,10 +1263,15 @@ fn stage_five_rows(subjects: &[String]) -> Vec<(String, String)> {
             String::from("free-block"),
             String::from(r#"{"periods": 3, "count": 2, "scope": "DAY"}"#),
         ),
+        // M15's one optional type. No parameters: the figures come from the data, which is
+        // what makes `shared-resources` the fixture that fires it -- a section stating an
+        // attendance of 34 against rooms of 20 and 40, so the rule charges on one room and
+        // not the other and a gate that only ever saw the big room would pass vacuously.
+        (String::from("room-capacity"), String::from("{}")),
     ]
 }
 
-/// Every rule, with all thirteen optional ones turned on.
+/// Every rule, with all fourteen optional ones turned on.
 fn all_rules(problem: &Problem) -> Vec<CompiledConstraint> {
     Registry::compile(&optional_rows(problem), None).expect("the gate's own rows are valid")
 }

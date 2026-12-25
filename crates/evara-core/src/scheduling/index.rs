@@ -163,6 +163,31 @@ dense_index!(
     ActivityIx,
     "activity"
 );
+dense_index!(
+    /// A bookable resource of the school being solved.
+    ///
+    /// `resource.quantity` is how many of it there are, so a resource is **not** a room: two
+    /// lessons may hold one each of three laptop trolleys at the same minute, and the third
+    /// and fourth may not. M15's `resource-clash` is what reads this.
+    ResourceIx,
+    "resource"
+);
+dense_index!(
+    /// A line: a named set of sections whose corresponding occurrences run simultaneously.
+    ///
+    /// M15's A-16. The index addresses [`Problem::lines`](super::Problem); the line's own
+    /// `Uuid` is what a finding names.
+    LineIx,
+    "line"
+);
+dense_index!(
+    /// One stored relationship between two sections' occurrences.
+    ///
+    /// M15's A-17, narrowed to the five kinds the MVP implements. The index addresses
+    /// [`Problem::relationships`](super::Problem).
+    RelationshipIx,
+    "relationship"
+);
 
 #[cfg(test)]
 mod tests {

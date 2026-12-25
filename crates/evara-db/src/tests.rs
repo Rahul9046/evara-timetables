@@ -157,9 +157,9 @@ fn migration_is_idempotent_across_reopens() {
 /// Phase 1C added the static half of the Structure group, Phase 1D the time half, and
 /// Phase 2 the People group, availability, shared identities, the curriculum prerequisites
 /// in Stage B and the lessons that reference them in Stage C. M5 added the constraint
-/// tables and M7 the timetable ones. Everything past them — `absence`, `coverage`, the
-/// per-occurrence overrides, `line` — belongs to a later phase and must not arrive by
-/// accident alongside something else.
+/// tables and M7 the timetable ones; M15 added `V19`'s four. Everything past them —
+/// `absence`, `coverage`, `course_request`, the per-occurrence overrides — belongs to a later
+/// phase and must not arrive by accident alongside something else.
 #[test]
 fn the_schema_contains_exactly_the_phases_shipped_so_far() {
     let (_dir, path) = project();
@@ -183,6 +183,8 @@ fn the_schema_contains_exactly_the_phases_shipped_so_far() {
             "academic_year".to_owned(),
             // V15 — lessons: one placeable occurrence of a class section.
             "activity".to_owned(),
+            // V19 — one stored relationship between two sections' lessons.
+            "activity_link".to_owned(),
             // V1 — bootstrap.
             "app_meta".to_owned(),
             // V11 — availability.
@@ -199,6 +201,10 @@ fn the_schema_contains_exactly_the_phases_shipped_so_far() {
             "class_enrolment".to_owned(),
             "class_group".to_owned(),
             "class_section".to_owned(),
+            // V19 — the resources one lesson of a section holds, and the rooms its school
+            // named for it.
+            "class_section_resource".to_owned(),
+            "class_section_room".to_owned(),
             "class_teacher".to_owned(),
             // V16 — constraints as data.
             "constraint_instance".to_owned(),
@@ -208,6 +214,9 @@ fn the_schema_contains_exactly_the_phases_shipped_so_far() {
             "cycle_day".to_owned(),
             // V14 — the Curriculum prerequisites.
             "department".to_owned(),
+            // V19 — a named set of sections whose corresponding lessons run together.
+            "line".to_owned(),
+            "line_member".to_owned(),
             "period".to_owned(),
             "period_structure".to_owned(),
             "refinery_schema_history".to_owned(),
@@ -267,11 +276,16 @@ fn the_schema_contains_exactly_the_phases_shipped_so_far() {
         "course_request",
         "activity_teacher",
         "activity_group",
+        // `line`, `line_member` and `activity_link` left this list in `V19` and joined the
+        // manifest above. The two names beside them did **not**, and the difference is
+        // deliberate rather than a rename: M15 hangs the room list and the resource demand off
+        // the **class section** rather than off each occurrence, for the reason ADR 0079
+        // records, so `activity_room_candidate` and `activity_resource` are names this schema
+        // does not use and must not acquire by accident. `activity_link_member` is likewise
+        // absent: a relationship in the MVP is a **pair** of sections, so the two sides are two
+        // columns and there is no membership table to go with them.
         "activity_room_candidate",
         "activity_resource",
-        "line",
-        "line_member",
-        "activity_link",
         "activity_link_member",
         // Phase 5 onwards — scheduling and operations. `constraint_instance` and
         // `constraint_ref` left this list in `V16`: M5 lands them with the registry, so the

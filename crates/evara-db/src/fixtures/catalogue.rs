@@ -48,7 +48,12 @@ pub fn tiny() -> (Project, School) {
     let lab = school.room_type(&mut project, "Science Laboratory");
     school.room(&mut project, "Room 1", 0, Some(general), 30, &[]);
     school.room(&mut project, "Room 2", 0, Some(general), 30, &[]);
-    school.room(&mut project, "Lab 1", 0, Some(lab), 24, &[]);
+    // Thirty, not twenty-four. 9B is 26 and the science section's attendance derives to 26, so
+    // a laboratory of 24 made the fixture internally inconsistent -- which M15's
+    // `attendance-exceeds-every-candidate-room` surfaced the moment it existed. This fixture is
+    // asserted to produce no finding but the group-overlap warning, and the honest repair is
+    // the capacity rather than the check.
+    school.room(&mut project, "Lab 1", 0, Some(lab), 30, &[]);
 
     let maths_teacher = school.teacher(&mut project, "Abara");
     let science_teacher = school.teacher(&mut project, "Benson");
@@ -101,8 +106,14 @@ pub fn medium() -> (Project, School) {
         .bells(&mut project, "Standard Day", None, LONG_DAY)
         .materialise(&mut project);
 
+    // Forty seats, matching the groups' forty students. Thirty made every one of the 125
+    // sections a class that did not fit its room, which M15's
+    // `attendance-exceeds-every-candidate-room` reported 125 times the moment it existed --
+    // correctly, since the attendance derives to 40 from a single sized group. This fixture is
+    // asserted to produce no finding but the group-overlap warning and is documented as
+    // "comfortable rather than tight", so the capacity is what was wrong.
     for n in 0..20 {
-        school.room(&mut project, &format!("Room {n}"), 0, None, 30, &[]);
+        school.room(&mut project, &format!("Room {n}"), 0, None, 40, &[]);
     }
     for n in 0..80 {
         school.teacher(&mut project, &format!("Staff{n:02}"));

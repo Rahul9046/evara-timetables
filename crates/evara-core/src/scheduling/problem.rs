@@ -44,6 +44,7 @@ use super::placement::Placement;
 use super::population::{
     AttendanceFloor, DisjointnessDeclaration, ExpectedAttendance, GroupMask, OverlapRelation,
 };
+use super::relationships::{LineFact, RelationshipFact, ResourceDemand, ResourceFact};
 use super::resolve::MaterialisedGrid;
 
 /// Another school that also holds an entity in this problem.
@@ -467,11 +468,36 @@ pub struct SectionFact {
     ///
     /// **An empty list where a room type is required is conclusively impossible**, and is
     /// reported as such rather than left for a solver to fail at.
+    ///
+    /// Since M15 the derivation has a fourth clause: where the school has named
+    /// [`SectionFact::permitted_rooms`], the list is narrowed to those as well.
     pub room_candidates: Vec<RoomIx>,
+    /// The rooms a school has named explicitly for this section, where it has named any.
+    ///
+    /// `None` means **no explicit list**, which permits every room the other three clauses
+    /// admit; it is not an empty list and must never be collapsed into one. `Some(empty)` is
+    /// unreachable — the repository refuses the last removal rather than storing a section
+    /// that may go nowhere — and would be conclusively impossible if it arrived.
+    ///
+    /// M15's A-19. The predicate is [`SectionFact::permits_room`], which is the one
+    /// implementation: the loader narrows the candidate list with it, the solver's candidate
+    /// walk draws from that list, and `room-candidate-only` judges a manual placement with
+    /// the same call.
+    pub permitted_rooms: Option<Vec<RoomIx>>,
+    /// The resources **one occurrence** of this section holds while it runs.
+    ///
+    /// Sorted by resource index and deduplicated by the loader, so `resource-clash` sums each
+    /// resource once. Empty for almost every section, which is what lets the rule cost
+    /// nothing at a school that has entered none.
+    pub resources: Vec<ResourceDemand>,
     /// How many people a lesson of this section should be assumed to hold.
     ///
-    /// `Unknown` is ordinary and is never `0`. Nothing in the first constraint set reads it,
-    /// because `room-capacity` is not in that set (ADR 0034 §1).
+    /// `Unknown` is ordinary and is never `0`. Since M15 it has an explicit source —
+    /// `class_section.expected_attendance`, the nullable column **D41** settled on — and the
+    /// derivation from group sizes is the fallback ADR 0034 §3 always described it as. The
+    /// rule that reads it is `room-capacity`, which is **optional and ships off**: enforcing
+    /// a capacity in every existing project on the day this build is installed would reshape
+    /// timetables nobody asked to have reshaped.
     pub expected_attendance: ExpectedAttendance,
     /// A floor on the attendance, from member rows.
     ///
@@ -492,6 +518,36 @@ pub struct SectionFact {
     /// durations is the actual demand. The two are allowed to disagree and the difference is
     /// reported as advice, never enforced (ADR 0029 §3).
     pub declared_periods_per_cycle: Option<i64>,
+}
+
+impl SectionFact {
+    /// Whether an explicit permitted-room list admits this room.
+    ///
+    /// **The one implementation of M15's A-19 predicate**, and deliberately *only* that half:
+    /// bookability, campus reach and the required type stay
+    /// [`RoomFact::is_candidate_for`]'s, so neither function is a second opinion about the
+    /// other's three conditions. A candidate room is one both accept, which is how
+    /// `room_candidates` is derived and what `room-candidate-only` judges.
+    ///
+    /// `None` — no explicit list — admits every room, which is what *"the school has not
+    /// narrowed this"* means. It is not an empty list and must never be read as one.
+    #[must_use]
+    pub fn permits_room(&self, room: RoomIx) -> bool {
+        self.permitted_rooms
+            .as_ref()
+            .is_none_or(|permitted| permitted.contains(&room))
+    }
+
+    /// Whether a placement with no room at all is legal for this section.
+    ///
+    /// A section that requires a room type must be given a room; so must one whose school has
+    /// named the rooms it may use, because naming three laboratories and then accepting *no
+    /// room* would make the list advisory. Both are refusals of the roomless candidate rather
+    /// than of a room.
+    #[must_use]
+    pub const fn requires_a_room(&self) -> bool {
+        self.required_room_type.is_some() || self.permitted_rooms.is_some()
+    }
 }
 
 /// One placeable occurrence: one `activity` row.
@@ -565,6 +621,15 @@ pub struct Problem {
     pub activities: Vec<ActivityFact>,
     /// The three-state overlap answer for every pair of [`Problem::groups`].
     pub overlap: OverlapRelation,
+    /// Every bookable resource of this school.
+    ///
+    /// Interned whether or not anything demands one, so an availability rule naming a
+    /// resource has somewhere to be compiled to and a finding can name the resource by name.
+    pub resources: Vec<ResourceFact>,
+    /// Every line: a named set of sections whose corresponding occurrences run together.
+    pub lines: Vec<LineFact>,
+    /// Every stored relationship between two sections' occurrences.
+    pub relationships: Vec<RelationshipFact>,
     /// What the stored availability rules say, compiled onto the slots they name.
     pub unavailable: UnavailabilityIndex,
     /// Placements the solver may not change, indexed by activity.
@@ -797,10 +862,59 @@ impl Problem {
             if section.subject.get() >= self.subjects.len() {
                 errors.push(dangling("section", at, "subject", section.subject.get()));
             }
+            for demand in &section.resources {
+                if demand.resource.get() >= self.resources.len() {
+                    errors.push(dangling("section", at, "resources", demand.resource.get()));
+                }
+            }
+            if let Some(permitted) = &section.permitted_rooms {
+                for room in permitted {
+                    if room.get() >= self.rooms.len() {
+                        errors.push(dangling("section", at, "permittedRooms", room.get()));
+                    }
+                }
+            }
         }
         for (at, activity) in self.activities.iter().enumerate() {
             if activity.section.get() >= self.sections.len() {
                 errors.push(dangling("activity", at, "section", activity.section.get()));
+            }
+        }
+        self.relationship_integrity(errors);
+    }
+
+    /// Lines and relationships: every member, every side and every paired occurrence.
+    ///
+    /// The pairing is derived rather than stored, so what is checked here is that the
+    /// derivation addressed rows that exist. A group or a pair naming an occurrence past the
+    /// end of the table is the dense-index bug this whole check exists for.
+    fn relationship_integrity(&self, errors: &mut Vec<IntegrityError>) {
+        for (at, line) in self.lines.iter().enumerate() {
+            for member in &line.members {
+                if member.get() >= self.sections.len() {
+                    errors.push(dangling("line", at, "members", member.get()));
+                }
+            }
+            for group in &line.groups {
+                for activity in group {
+                    if activity.get() >= self.activities.len() {
+                        errors.push(dangling("line", at, "groups", activity.get()));
+                    }
+                }
+            }
+        }
+        for (at, link) in self.relationships.iter().enumerate() {
+            for (field, section) in [("first", link.first), ("second", link.second)] {
+                if section.get() >= self.sections.len() {
+                    errors.push(dangling("relationship", at, field, section.get()));
+                }
+            }
+            for (first, second) in &link.pairs {
+                for activity in [first, second] {
+                    if activity.get() >= self.activities.len() {
+                        errors.push(dangling("relationship", at, "pairs", activity.get()));
+                    }
+                }
             }
         }
     }
@@ -1038,6 +1152,9 @@ mod tests {
             groups: Vec::new(),
             sections: Vec::new(),
             activities: Vec::new(),
+            resources: Vec::new(),
+            lines: Vec::new(),
+            relationships: Vec::new(),
             overlap: OverlapRelation::unknown(0),
             unavailable: UnavailabilityIndex::empty(0),
             pinned: Vec::new(),
