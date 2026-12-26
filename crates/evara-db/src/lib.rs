@@ -57,6 +57,7 @@ pub use meta::now_iso8601;
 pub mod cloud_sync;
 mod connection;
 mod error;
+pub mod export;
 /// Synthetic projects on disk, behind the `fixtures` feature. See [`fixtures`].
 #[cfg(any(feature = "fixtures", test))]
 pub mod fixtures;
@@ -78,6 +79,7 @@ pub use crate::change_log::{ChangeRecord, TrackedTable, Watermark};
 pub use crate::cloud_sync::SyncedFolder;
 pub use crate::connection::{BUSY_TIMEOUT, PragmaReport};
 pub use crate::error::{DbError, InternalError, Result};
+pub use crate::export::Export;
 pub use crate::import::{Import, report_csv};
 pub use crate::meta::ProjectIdentity;
 pub use crate::migrations::supported_schema_version;
@@ -541,6 +543,16 @@ impl Database {
         Import::new(self)
     }
 
+    /// Reads a school's configuration back out, in the shape [`Database::import`] reads in.
+    ///
+    /// The other half of the import, and deliberately the same vocabulary: every row is
+    /// keyed by the field keys the import maps to, so the file an export writes is a file
+    /// the import reads with no mapping to adjust. See
+    /// [adr/0081](../../docs/adr/0081-an-export-is-the-import-read-backwards.md).
+    pub fn export(&mut self) -> Export<'_> {
+        Export::new(self)
+    }
+
     /// Reads the connection settings back from SQLite, for diagnostics and tests.
     ///
     /// # Errors
@@ -703,3 +715,7 @@ mod tests_relationships;
 /// M5: a configured rule, and the refusals that keep a stored row compilable.
 #[cfg(test)]
 mod tests_constraints;
+
+/// An export is the import read backwards, and the round trip is inert.
+#[cfg(test)]
+mod tests_export;

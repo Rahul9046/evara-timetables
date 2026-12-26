@@ -348,6 +348,156 @@ fn evara_import_fields(kind: ImportKind) -> Vec<(&'static str, bool)> {
             ("occurrences", false),
             ("name", false),
         ],
+        other => setup_fields(other),
+    }
+}
+
+/// The fields of the kinds the setup screens own, split from [`evara_import_fields`] only
+/// because thirty kinds in one function is past the line limit.
+fn setup_fields(kind: ImportKind) -> Vec<(&'static str, bool)> {
+    match kind {
+        ImportKind::Campuses => vec![("code", true), ("name", true), ("address", false)],
+        ImportKind::Buildings => vec![("campusCode", true), ("name", true)],
+        // One shape, two kinds: a room type and a line are both a code and a name, and
+        // merging the arms is clippy's price for saying so.
+        ImportKind::RoomTypes | ImportKind::Lines => vec![("code", true), ("name", true)],
+        ImportKind::Rooms => vec![
+            ("campusCode", true),
+            ("code", true),
+            ("name", true),
+            ("buildingName", false),
+            ("roomType", false),
+            ("capacity", false),
+            ("isBookable", false),
+            ("notes", false),
+        ],
+        ImportKind::Resources => vec![
+            ("code", true),
+            ("name", true),
+            ("quantity", false),
+            ("campusCode", false),
+        ],
+        ImportKind::YearLevels => vec![("name", true), ("ordinal", true)],
+        ImportKind::TeacherQualifications => {
+            vec![("teacherCode", true), ("subjectCode", true)]
+        }
+        ImportKind::StudentGroups => vec![
+            ("code", true),
+            ("name", true),
+            ("size", false),
+            ("kind", false),
+            ("yearLevel", false),
+            ("campusCode", false),
+            ("parentGroupCode", false),
+            ("childrenAreDisjoint", false),
+        ],
+        ImportKind::GroupMembers => vec![("groupCode", true), ("studentCode", true)],
+        ImportKind::LineMembers => vec![
+            ("lineCode", true),
+            ("courseCode", true),
+            ("sectionCode", true),
+        ],
+        ImportKind::LessonRelationships => vec![
+            ("kind", true),
+            ("firstCourseCode", true),
+            ("firstSectionCode", true),
+            ("secondCourseCode", true),
+            ("secondSectionCode", true),
+            ("reason", false),
+        ],
+        ImportKind::SectionRooms => vec![
+            ("courseCode", true),
+            ("sectionCode", true),
+            ("roomCode", true),
+        ],
+        ImportKind::SectionResources => vec![
+            ("courseCode", true),
+            ("sectionCode", true),
+            ("resourceCode", true),
+            ("requiredQuantity", false),
+        ],
+
+        // Answered by `evara_import_fields`. Named rather than wildcarded so a new kind is
+        // a compile error in every half.
+        ImportKind::Teachers
+        | ImportKind::Students
+        | ImportKind::Departments
+        | ImportKind::Subjects
+        | ImportKind::Courses
+        | ImportKind::ClassSections
+        | ImportKind::ClassTeachers
+        | ImportKind::ClassGroups
+        | ImportKind::ClassEnrolments
+        | ImportKind::Activities => unreachable!("answered by evara_import_fields"),
+
+        other => calendar_fields(other),
+    }
+}
+
+/// The fields of the years, terms and timetable-grid kinds.
+fn calendar_fields(kind: ImportKind) -> Vec<(&'static str, bool)> {
+    match kind {
+        ImportKind::AcademicYears => {
+            vec![("name", true), ("startsOn", true), ("endsOn", true)]
+        }
+        ImportKind::Terms => vec![
+            ("academicYear", true),
+            ("name", true),
+            ("ordinal", true),
+            ("startsOn", true),
+            ("endsOn", true),
+        ],
+        ImportKind::Cycles => vec![
+            ("name", true),
+            ("kind", false),
+            ("dayCount", false),
+            ("weekCount", false),
+            ("isDefault", false),
+        ],
+        ImportKind::CycleDays => vec![
+            ("cycleName", true),
+            ("ordinal", true),
+            ("label", true),
+            ("weekdayHint", false),
+        ],
+        ImportKind::BellSchedules => {
+            vec![("name", true), ("campusCode", false), ("isDefault", false)]
+        }
+        ImportKind::Periods => vec![
+            ("bellSchedule", true),
+            ("ordinal", true),
+            ("label", true),
+            ("startsAt", true),
+            ("endsAt", true),
+            ("kind", false),
+            ("countsAsLoad", false),
+        ],
+
+        // Answered by one of the two functions above.
+        ImportKind::Teachers
+        | ImportKind::Students
+        | ImportKind::Departments
+        | ImportKind::Subjects
+        | ImportKind::Courses
+        | ImportKind::ClassSections
+        | ImportKind::ClassTeachers
+        | ImportKind::ClassGroups
+        | ImportKind::ClassEnrolments
+        | ImportKind::Activities
+        | ImportKind::Campuses
+        | ImportKind::Buildings
+        | ImportKind::RoomTypes
+        | ImportKind::Rooms
+        | ImportKind::Resources
+        | ImportKind::YearLevels
+        | ImportKind::TeacherQualifications
+        | ImportKind::StudentGroups
+        | ImportKind::GroupMembers
+        | ImportKind::Lines
+        | ImportKind::LineMembers
+        | ImportKind::LessonRelationships
+        | ImportKind::SectionRooms
+        | ImportKind::SectionResources => unreachable!("answered earlier"),
     }
 }
 
@@ -584,6 +734,79 @@ impl<'a> Row<'a> {
         }
     }
 
+    /// A whole number the column cannot be without.
+    ///
+    /// The number counterpart of [`Row::required_text`]: a blank cell is an error naming the
+    /// column rather than a silent `None`, because a position of *nothing* is not a position
+    /// and nothing downstream could choose one for the school.
+    pub(crate) fn required_number(&mut self, field: &str) -> Option<i64> {
+        let value = self.number(field);
+        if value.is_none() && !self.has_error() {
+            self.note(RowFinding::error(
+                field,
+                format!("{} is required and this row leaves it blank.", {
+                    self.heading(field)
+                }),
+            ));
+        }
+        value
+    }
+
+    /// A time of day as `HH:MM`, or `None`.
+    ///
+    /// The one format, for [`evara_core::import::iso_date`]'s reason: `9:05` and `09:05` are
+    /// the same time and both are accepted, but `9.05`, `9:05 am` and a spreadsheet's own
+    /// time serial are not guessed at. A cell the sheet typed as a *time* arrives as a
+    /// fraction of a day and is reported rather than converted, because 0.3784722 is only a
+    /// time if something decides it is one — and the remedy, formatting the column as text,
+    /// is the same remedy a code column has.
+    pub(crate) fn clock_time(&mut self, field: &str) -> Option<String> {
+        let cell = self.cell(field)?;
+        let raw = match cell {
+            SourceCell::Blank => return None,
+            SourceCell::Text(value) => value.trim().to_owned(),
+            other => {
+                let shown = other.text().unwrap_or("").to_owned();
+                self.note(RowFinding::error(
+                    field,
+                    format!(
+                        "{}: “{shown}” is not a time Evara will read. Use HH:MM on a \
+                         24-hour clock — 08:40, 14:05 — and format the column as text so \
+                         the spreadsheet does not turn it into a fraction of a day.",
+                        self.heading(field)
+                    ),
+                ));
+                return None;
+            }
+        };
+        let Some(value) = clock_time(&raw) else {
+            self.note(RowFinding::error(
+                field,
+                format!(
+                    "{}: “{raw}” is not a time Evara will read. Use HH:MM on a 24-hour \
+                     clock — 08:40, 14:05.",
+                    self.heading(field)
+                ),
+            ));
+            return None;
+        };
+        Some(value)
+    }
+
+    /// A time of day the column cannot be without.
+    pub(crate) fn required_clock_time(&mut self, field: &str) -> Option<String> {
+        let value = self.clock_time(field);
+        if value.is_none() && !self.has_error() {
+            self.note(RowFinding::error(
+                field,
+                format!("{} is required and this row leaves it blank.", {
+                    self.heading(field)
+                }),
+            ));
+        }
+        value
+    }
+
     /// A calendar date, or `None`.
     pub(crate) fn date(&mut self, field: &str) -> Option<String> {
         let cell = self.cell(field)?;
@@ -626,6 +849,22 @@ impl<'a> Row<'a> {
     }
 }
 
+/// Normalises a clock time to the `HH:MM` the schema's `CHECK` accepts, or refuses it.
+///
+/// `9:05` becomes `09:05`; `24:00`, `12:60` and anything that is not two numbers separated
+/// by a colon are refused. Seconds are refused rather than truncated — a school that typed
+/// `08:40:30` meant something this model has no way to hold, and dropping the tail would
+/// store a different time from the one in the file.
+fn clock_time(raw: &str) -> Option<String> {
+    let (hours, minutes) = raw.split_once(':')?;
+    let hours: u32 = hours.parse().ok()?;
+    let minutes: u32 = minutes.parse().ok()?;
+    if hours > 23 || minutes > 59 {
+        return None;
+    }
+    Some(format!("{hours:02}:{minutes:02}"))
+}
+
 // ============================================================================ intents
 
 /// What applying one row would do.
@@ -634,6 +873,165 @@ impl<'a> Row<'a> {
 /// — every reference is already a `Uuid` — so the executor does no lookups and cannot
 /// disagree with what the preview said.
 pub(crate) enum Intent {
+    /// A new campus.
+    CreateCampus {
+        input: crate::repo::structure::CampusInput,
+    },
+    /// An existing campus, changed.
+    UpdateCampus {
+        id: Uuid,
+        rev: i64,
+        input: crate::repo::structure::CampusInput,
+    },
+    /// A new building.
+    ///
+    /// There is no `UpdateBuilding`, and that is not an omission: a `building` row carries a
+    /// campus and a name and nothing else, so a matched building has no column left for the
+    /// file to disagree about. Renaming one is a different act — it would have to be matched
+    /// by something other than its name — and the import does not pretend to offer it.
+    CreateBuilding {
+        input: crate::repo::structure::BuildingInput,
+    },
+    /// A new room type.
+    CreateRoomType {
+        input: crate::repo::structure::RoomTypeInput,
+    },
+    /// An existing room type, changed.
+    UpdateRoomType {
+        id: Uuid,
+        rev: i64,
+        input: crate::repo::structure::RoomTypeInput,
+    },
+    /// A new room.
+    CreateRoom {
+        input: crate::repo::structure::RoomInput,
+    },
+    /// An existing room, changed.
+    UpdateRoom {
+        id: Uuid,
+        rev: i64,
+        input: crate::repo::structure::RoomInput,
+    },
+    /// A new resource.
+    CreateResource {
+        input: crate::repo::structure::ResourceInput,
+    },
+    /// An existing resource, changed.
+    UpdateResource {
+        id: Uuid,
+        rev: i64,
+        input: crate::repo::structure::ResourceInput,
+    },
+    /// A new academic year.
+    CreateAcademicYear {
+        input: crate::repo::structure::AcademicYearInput,
+    },
+    /// An existing academic year, changed.
+    UpdateAcademicYear {
+        id: Uuid,
+        rev: i64,
+        input: crate::repo::structure::AcademicYearInput,
+    },
+    /// A new term.
+    CreateTerm {
+        input: crate::repo::structure::TermInput,
+    },
+    /// An existing term, changed.
+    UpdateTerm {
+        id: Uuid,
+        rev: i64,
+        input: crate::repo::structure::TermInput,
+    },
+    /// A new cycle. Creating one lays out the days its kind owns.
+    CreateCycle {
+        input: crate::repo::time_model::CycleInput,
+    },
+    /// An existing cycle, changed.
+    UpdateCycle {
+        id: Uuid,
+        rev: i64,
+        input: crate::repo::time_model::CycleInput,
+    },
+    /// A new cycle day.
+    CreateCycleDay {
+        input: crate::repo::time_model::CycleDayInput,
+    },
+    /// An existing cycle day, changed.
+    UpdateCycleDay {
+        id: Uuid,
+        rev: i64,
+        input: crate::repo::time_model::CycleDayInput,
+    },
+    /// A new bell schedule.
+    CreateBellSchedule {
+        input: crate::repo::time_model::PeriodStructureInput,
+    },
+    /// An existing bell schedule, changed.
+    UpdateBellSchedule {
+        id: Uuid,
+        rev: i64,
+        input: crate::repo::time_model::PeriodStructureInput,
+    },
+    /// A new period.
+    CreatePeriod {
+        input: crate::repo::time_model::PeriodInput,
+    },
+    /// An existing period, changed.
+    UpdatePeriod {
+        id: Uuid,
+        rev: i64,
+        input: crate::repo::time_model::PeriodInput,
+    },
+    /// A new year level.
+    CreateYearLevel {
+        input: crate::repo::people::YearLevelInput,
+    },
+    /// An existing year level, changed.
+    UpdateYearLevel {
+        id: Uuid,
+        rev: i64,
+        input: crate::repo::people::YearLevelInput,
+    },
+    /// A new student group.
+    CreateStudentGroup {
+        input: crate::repo::people::StudentGroupInput,
+    },
+    /// An existing student group, changed.
+    UpdateStudentGroup {
+        id: Uuid,
+        rev: i64,
+        input: crate::repo::people::StudentGroupInput,
+    },
+    /// A new line.
+    CreateLine {
+        input: crate::repo::relationships::LineInput,
+    },
+    /// An existing line, changed.
+    UpdateLine {
+        id: Uuid,
+        rev: i64,
+        input: crate::repo::relationships::LineInput,
+    },
+    /// A new lesson relationship.
+    CreateRelationship {
+        input: crate::repo::relationships::LessonRelationshipInput,
+    },
+    /// An existing relationship between the same pair, re-stated.
+    ///
+    /// Only the kind and the note change; the pair is left exactly as stored, for the reason
+    /// `repo::relationships::update_relationship_row` gives.
+    UpdateRelationship {
+        id: Uuid,
+        rev: i64,
+        kind: String,
+        reason: Option<String>,
+    },
+    /// A new resource requirement for a class section.
+    RequireResource {
+        input: crate::repo::relationships::SectionResourceInput,
+    },
+    /// An existing requirement, at a different quantity.
+    UpdateRequiredQuantity { id: Uuid, rev: i64, quantity: i64 },
     /// A teacher this school has never employed.
     CreateTeacher {
         input: crate::repo::people::TeacherInput,
@@ -801,15 +1199,21 @@ fn execute(tx: &Transaction<'_>, school_id: Uuid, intent: &Intent) -> Result<()>
             // repository rather than by dropping one of them.
             mirror_student_onto_enrolment(tx, *id)
         }
-        other => execute_curriculum(tx, other),
+        other => execute_curriculum(tx, school_id, other),
     }
 }
 
-/// The curriculum and lesson half of [`execute`].
+/// The curriculum and lesson part of [`execute`].
 ///
-/// Split only because the two halves together are past the line limit. The seam is the one
-/// a reader already uses: people above, what a school teaches below.
-fn execute_curriculum(tx: &Transaction<'_>, intent: &Intent) -> Result<()> {
+/// Split only because the whole executor in one function is past the line limit. The seams
+/// are the ones a reader already uses: people here, what a school teaches next, then the
+/// places and the calendar, then the structures that sit on top of a lesson.
+///
+/// Each link in the chain matches **its own** variants and delegates the rest, so every one
+/// of them stays exhaustive and a new [`Intent`] is a compile error rather than a panic. The
+/// last link is the one that has to name what came before it; it is the last for that
+/// reason.
+fn execute_curriculum(tx: &Transaction<'_>, school_id: Uuid, intent: &Intent) -> Result<()> {
     use crate::repo::Expected;
     use crate::repo::curriculum::{
         insert_department, insert_subject, update_department_row, update_subject_row,
@@ -859,13 +1263,163 @@ fn execute_curriculum(tx: &Transaction<'_>, intent: &Intent) -> Result<()> {
             )?;
             Ok(())
         }
-        // Handled by `execute`; naming them here would be a second place to keep in step.
+        other => execute_setup(tx, school_id, other),
+    }
+}
+
+/// The places and the calendar: campuses, buildings, rooms, resources, years, terms, and
+/// the cycle and bell-schedule model.
+fn execute_setup(tx: &Transaction<'_>, school_id: Uuid, intent: &Intent) -> Result<()> {
+    use crate::repo::Expected;
+    use crate::repo::structure::{
+        insert_academic_year, insert_building, insert_campus, insert_resource, insert_room,
+        insert_room_type, insert_term, update_academic_year_row, update_campus_row,
+        update_resource_row, update_room_row, update_room_type_row, update_term_row,
+    };
+    use crate::repo::time_model::{
+        insert_cycle, insert_cycle_day, insert_period, insert_period_structure,
+        update_cycle_day_row, update_cycle_row, update_period_row, update_period_structure_row,
+    };
+
+    match intent {
+        Intent::CreateCampus { input } => insert_campus(tx, &Stamp::new(), input),
+        Intent::UpdateCampus { id, rev, input } => {
+            update_campus_row(tx, *id, Expected::Rev(*rev), input)
+        }
+        // A building created by an import is on exactly the campus its row named. Sharing
+        // one with a second campus is a deliberate act with its own affordance, so the
+        // import never infers one — see `Structure::share_building`.
+        Intent::CreateBuilding { input } => insert_building(tx, &Stamp::new(), input, &[]),
+        Intent::CreateRoomType { input } => insert_room_type(tx, &Stamp::new(), input),
+        Intent::UpdateRoomType { id, rev, input } => {
+            update_room_type_row(tx, *id, Expected::Rev(*rev), input)
+        }
+        Intent::CreateRoom { input } => insert_room(tx, &Stamp::new(), input, &[]),
+        Intent::UpdateRoom { id, rev, input } => {
+            update_room_row(tx, *id, Expected::Rev(*rev), input)
+        }
+        Intent::CreateResource { input } => insert_resource(tx, &Stamp::new(), input),
+        Intent::UpdateResource { id, rev, input } => {
+            update_resource_row(tx, *id, Expected::Rev(*rev), input)
+        }
+        Intent::CreateAcademicYear { input } => insert_academic_year(tx, &Stamp::new(), input),
+        Intent::UpdateAcademicYear { id, rev, input } => {
+            update_academic_year_row(tx, *id, Expected::Rev(*rev), input)
+        }
+        Intent::CreateTerm { input } => insert_term(tx, &Stamp::new(), input),
+        Intent::UpdateTerm { id, rev, input } => {
+            update_term_row(tx, *id, Expected::Rev(*rev), input)
+        }
+        Intent::CreateCycle { input } => insert_cycle(tx, &Stamp::new(), input),
+        Intent::UpdateCycle { id, rev, input } => {
+            update_cycle_row(tx, *id, Expected::Rev(*rev), input)
+        }
+        Intent::CreateCycleDay { input } => insert_cycle_day(tx, &Stamp::new(), input),
+        Intent::UpdateCycleDay { id, rev, input } => {
+            update_cycle_day_row(tx, *id, Expected::Rev(*rev), input)
+        }
+        Intent::CreateBellSchedule { input } => insert_period_structure(tx, &Stamp::new(), input),
+        Intent::UpdateBellSchedule { id, rev, input } => {
+            update_period_structure_row(tx, *id, Expected::Rev(*rev), input)
+        }
+        Intent::CreatePeriod { input } => insert_period(tx, &Stamp::new(), input),
+        Intent::UpdatePeriod { id, rev, input } => {
+            update_period_row(tx, *id, Expected::Rev(*rev), input)
+        }
+        other => execute_structures(tx, school_id, other),
+    }
+}
+
+/// Year levels, groups, and the structures that sit on top of a lesson.
+///
+/// The **last** link in the chain, so it is the one that names what the earlier links
+/// handled. Verbose on purpose: a wildcard here would turn a forgotten [`Intent`] into a
+/// runtime panic inside somebody's import transaction, and the whole point of the chain is
+/// that it cannot happen.
+fn execute_structures(tx: &Transaction<'_>, school_id: Uuid, intent: &Intent) -> Result<()> {
+    use crate::repo::Expected;
+    use crate::repo::people::{
+        insert_student_group, insert_year_level, update_student_group_row, update_year_level_row,
+    };
+    use crate::repo::relationships::{
+        insert_line, insert_relationship, insert_required_resource, update_line_row,
+        update_relationship_row, update_required_quantity_row,
+    };
+
+    match intent {
+        Intent::CreateYearLevel { input } => insert_year_level(tx, &Stamp::new(), input),
+        Intent::UpdateYearLevel { id, rev, input } => {
+            update_year_level_row(tx, *id, Expected::Rev(*rev), input)
+        }
+        Intent::CreateStudentGroup { input } => insert_student_group(tx, &Stamp::new(), input),
+        Intent::UpdateStudentGroup { id, rev, input } => {
+            update_student_group_row(tx, *id, Expected::Rev(*rev), input)
+        }
+        Intent::CreateLine { input } => insert_line(tx, &Stamp::new(), input),
+        Intent::UpdateLine { id, rev, input } => {
+            update_line_row(tx, school_id, *id, Expected::Rev(*rev), input)
+        }
+        Intent::CreateRelationship { input } => insert_relationship(tx, &Stamp::new(), input),
+        Intent::UpdateRelationship {
+            id,
+            rev,
+            kind,
+            reason,
+        } => update_relationship_row(
+            tx,
+            school_id,
+            *id,
+            Expected::Rev(*rev),
+            kind,
+            reason.as_deref(),
+        ),
+        Intent::RequireResource { input } => {
+            insert_required_resource(tx, &Stamp::new(), school_id, input)
+        }
+        Intent::UpdateRequiredQuantity { id, rev, quantity } => {
+            update_required_quantity_row(tx, school_id, *id, Expected::Rev(*rev), *quantity)
+        }
+
+        // Handled by an earlier link in the chain.
         Intent::CreateTeacher { .. }
         | Intent::EmployTeacher { .. }
         | Intent::UpdateTeacher { .. }
         | Intent::CreateStudent { .. }
         | Intent::EnrolStudent { .. }
-        | Intent::UpdateStudent { .. } => unreachable!("handled by execute"),
+        | Intent::UpdateStudent { .. }
+        | Intent::CreateDepartment { .. }
+        | Intent::UpdateDepartment { .. }
+        | Intent::CreateSubject { .. }
+        | Intent::UpdateSubject { .. }
+        | Intent::CreateCourse { .. }
+        | Intent::UpdateCourse { .. }
+        | Intent::CreateSection { .. }
+        | Intent::UpdateSection { .. }
+        | Intent::Link { .. }
+        | Intent::AddOccurrences { .. }
+        | Intent::CreateCampus { .. }
+        | Intent::UpdateCampus { .. }
+        | Intent::CreateBuilding { .. }
+        | Intent::CreateRoomType { .. }
+        | Intent::UpdateRoomType { .. }
+        | Intent::CreateRoom { .. }
+        | Intent::UpdateRoom { .. }
+        | Intent::CreateResource { .. }
+        | Intent::UpdateResource { .. }
+        | Intent::CreateAcademicYear { .. }
+        | Intent::UpdateAcademicYear { .. }
+        | Intent::CreateTerm { .. }
+        | Intent::UpdateTerm { .. }
+        | Intent::CreateCycle { .. }
+        | Intent::UpdateCycle { .. }
+        | Intent::CreateCycleDay { .. }
+        | Intent::UpdateCycleDay { .. }
+        | Intent::CreateBellSchedule { .. }
+        | Intent::UpdateBellSchedule { .. }
+        | Intent::CreatePeriod { .. }
+        | Intent::UpdatePeriod { .. } => {
+            unreachable!("handled by an earlier link in the execute chain")
+        }
     }
 }
 

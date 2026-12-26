@@ -220,8 +220,17 @@ pub enum GroupKind {
 }
 
 impl GroupKind {
+    /// Every kind, in declaration order.
+    pub const ALL: &'static [Self] = &[
+        Self::Class,
+        Self::Cohort,
+        Self::Homeroom,
+        Self::ElectiveSet,
+        Self::TeachingSet,
+    ];
+
     /// The value stored in `student_group.kind`.
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Class => "CLASS",
             Self::Cohort => "COHORT",
@@ -230,6 +239,7 @@ impl GroupKind {
             Self::TeachingSet => "TEACHING_SET",
         }
     }
+
 }
 
 impl super::row::FromColumn for GroupKind {
@@ -258,7 +268,7 @@ impl super::row::FromColumn for GroupKind {
 
 // ------------------------------------------------------------------------ year level
 
-const YEAR_LEVEL_COLUMNS: &str = "id, school_id, name, ordinal, created_at, updated_at, rev";
+pub(crate) const YEAR_LEVEL_COLUMNS: &str = "id, school_id, name, ordinal, created_at, updated_at, rev";
 
 impl People<'_> {
     /// Creates a year level.
@@ -268,23 +278,7 @@ impl People<'_> {
     /// [`DbError::DuplicateValue`] if the name or the ordinal is taken within the school.
     pub fn create_year_level(&mut self, input: &YearLevelInput) -> Result<YearLevel> {
         let stamp = Stamp::new();
-        self.db.write(|tx| {
-            tx.execute(
-                "INSERT INTO year_level (id, school_id, name, ordinal, created_at, updated_at, rev)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    text(stamp.id),
-                    text(input.school_id),
-                    &input.name,
-                    input.ordinal,
-                    &stamp.created_at,
-                    &stamp.updated_at,
-                    stamp.rev,
-                ),
-            )
-            .map_err(|error| translate(error, "year level"))?;
-            Ok(())
-        })?;
+        self.db.write(|tx| insert_year_level(tx, &stamp, input))?;
         self.year_level(stamp.id)?.ok_or(DbError::NotFound {
             entity: "year level",
         })
@@ -338,18 +332,8 @@ impl People<'_> {
         expected: Expected,
         input: &YearLevelInput,
     ) -> Result<YearLevel> {
-        self.db.write(|tx| {
-            require_same_school(tx, "year level", "year_level", id, input.school_id)?;
-            update(
-                tx,
-                "year level",
-                "year_level",
-                id,
-                expected,
-                "name = ?, ordinal = ?",
-                &[&input.name, &input.ordinal],
-            )
-        })?;
+        self.db
+            .write(|tx| update_year_level_row(tx, id, expected, input))?;
         self.year_level(id)?.ok_or(DbError::NotFound {
             entity: "year level",
         })
@@ -1023,39 +1007,8 @@ impl People<'_> {
     /// if the parent does not exist or would form a cycle.
     pub fn create_student_group(&mut self, input: &StudentGroupInput) -> Result<StudentGroup> {
         let stamp = Stamp::new();
-        self.db.write(|tx| {
-            // A brand-new group cannot be its own ancestor, but its parent chain can still
-            // be checked for an existing cycle — cheap, and it fails here rather than in
-            // the first thing that tries to resolve the hierarchy.
-            if let Some(parent) = input.parent_group_id {
-                ensure_group_exists(tx, parent)?;
-                ensure_no_cycle(tx, stamp.id, parent)?;
-            }
-
-            tx.execute(
-                "INSERT INTO student_group (id, school_id, name, code, kind, year_level_id,
-                     parent_group_id, size, campus_id, children_are_disjoint,
-                     created_at, updated_at, rev)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    text(stamp.id),
-                    text(input.school_id),
-                    &input.name,
-                    &input.code,
-                    input.kind.as_str(),
-                    opt_text(input.year_level_id),
-                    opt_text(input.parent_group_id),
-                    input.size,
-                    opt_text(input.campus_id),
-                    input.children_are_disjoint,
-                    &stamp.created_at,
-                    &stamp.updated_at,
-                    stamp.rev,
-                ],
-            )
-            .map_err(|error| translate(error, "student group"))?;
-            Ok(())
-        })?;
+        self.db
+            .write(|tx| insert_student_group(tx, &stamp, input))?;
         self.student_group(stamp.id)?.ok_or(DbError::NotFound {
             entity: "student group",
         })
@@ -1105,32 +1058,8 @@ impl People<'_> {
         expected: Expected,
         input: &StudentGroupInput,
     ) -> Result<StudentGroup> {
-        self.db.write(|tx| {
-            require_same_school(tx, "student group", "student_group", id, input.school_id)?;
-            if let Some(parent) = input.parent_group_id {
-                ensure_group_exists(tx, parent)?;
-                ensure_no_cycle(tx, id, parent)?;
-            }
-
-            update(
-                tx,
-                "student group",
-                "student_group",
-                id,
-                expected,
-                STUDENT_GROUP_ASSIGNMENTS,
-                rusqlite::params![
-                    &input.name,
-                    &input.code,
-                    input.kind.as_str(),
-                    opt_text(input.year_level_id),
-                    opt_text(input.parent_group_id),
-                    input.size,
-                    opt_text(input.campus_id),
-                    input.children_are_disjoint,
-                ],
-            )
-        })?;
+        self.db
+            .write(|tx| update_student_group_row(tx, id, expected, input))?;
         self.student_group(id)?.ok_or(DbError::NotFound {
             entity: "student group",
         })
@@ -1489,4 +1418,124 @@ impl People<'_> {
                 .map_err(DbError::from)
         })
     }
+}
+
+/// Writes one year level row.
+///
+/// Extracted from [`People::create_year_level`] so an import can write several kinds of
+/// record inside one transaction — see `crate::import`. The public method and the importer
+/// go through this one statement.
+pub(crate) fn insert_year_level(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    input: &YearLevelInput,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO year_level (id, school_id, name, ordinal, created_at, updated_at, rev)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            text(stamp.id),
+            text(input.school_id),
+            &input.name,
+            input.ordinal,
+            &stamp.created_at,
+            &stamp.updated_at,
+            stamp.rev,
+        ),
+    )
+    .map_err(|error| translate(error, "year level"))?;
+    Ok(())
+}
+
+/// Changes one year level row.
+pub(crate) fn update_year_level_row(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    expected: Expected,
+    input: &YearLevelInput,
+) -> Result<()> {
+    require_same_school(tx, "year level", "year_level", id, input.school_id)?;
+    update(
+        tx,
+        "year level",
+        "year_level",
+        id,
+        expected,
+        "name = ?, ordinal = ?",
+        &[&input.name, &input.ordinal],
+    )?;
+    Ok(())
+}
+
+/// Writes one student group row.
+///
+/// The parent chain is checked here rather than by the caller, so an import gets the same
+/// refusal a screen does: a group is never its own ancestor.
+pub(crate) fn insert_student_group(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    input: &StudentGroupInput,
+) -> Result<()> {
+    if let Some(parent) = input.parent_group_id {
+        ensure_group_exists(tx, parent)?;
+        ensure_no_cycle(tx, stamp.id, parent)?;
+    }
+
+    tx.execute(
+        "INSERT INTO student_group (id, school_id, name, code, kind, year_level_id,
+             parent_group_id, size, campus_id, children_are_disjoint,
+             created_at, updated_at, rev)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rusqlite::params![
+            text(stamp.id),
+            text(input.school_id),
+            &input.name,
+            &input.code,
+            input.kind.as_str(),
+            opt_text(input.year_level_id),
+            opt_text(input.parent_group_id),
+            input.size,
+            opt_text(input.campus_id),
+            input.children_are_disjoint,
+            &stamp.created_at,
+            &stamp.updated_at,
+            stamp.rev,
+        ],
+    )
+    .map_err(|error| translate(error, "student group"))?;
+    Ok(())
+}
+
+/// Changes one student group row.
+pub(crate) fn update_student_group_row(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    expected: Expected,
+    input: &StudentGroupInput,
+) -> Result<()> {
+    require_same_school(tx, "student group", "student_group", id, input.school_id)?;
+    if let Some(parent) = input.parent_group_id {
+        ensure_group_exists(tx, parent)?;
+        ensure_no_cycle(tx, id, parent)?;
+    }
+
+    update(
+        tx,
+        "student group",
+        "student_group",
+        id,
+        expected,
+        STUDENT_GROUP_ASSIGNMENTS,
+        rusqlite::params![
+            &input.name,
+            &input.code,
+            input.kind.as_str(),
+            opt_text(input.year_level_id),
+            opt_text(input.parent_group_id),
+            input.size,
+            opt_text(input.campus_id),
+            input.children_are_disjoint,
+        ],
+    )?;
+    Ok(())
 }

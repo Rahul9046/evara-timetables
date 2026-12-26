@@ -152,7 +152,7 @@ entity! {
 }
 
 /// Column lists, in record declaration order.
-const LINE_COLUMNS: &str = "id, school_id, name, code, created_at, updated_at, rev";
+pub(crate) const LINE_COLUMNS: &str = "id, school_id, name, code, created_at, updated_at, rev";
 const LINE_MEMBER_COLUMNS: &str = "id, line_id, class_section_id, created_at, updated_at, rev";
 const RELATIONSHIP_COLUMNS: &str = "id, school_id, kind, first_class_section_id, \
      second_class_section_id, reason, created_at, updated_at, rev";
@@ -182,23 +182,7 @@ impl Relationships<'_> {
     /// - Propagates any database failure.
     pub fn create_line(&mut self, input: &LineInput) -> Result<Line> {
         let stamp = Stamp::new();
-        self.db.write(|tx| {
-            tx.execute(
-                "INSERT INTO line (id, school_id, name, code, created_at, updated_at, rev)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                rusqlite::params![
-                    text(stamp.id),
-                    text(input.school_id),
-                    input.name.trim(),
-                    input.code.as_deref().map(str::trim),
-                    stamp.created_at,
-                    stamp.updated_at,
-                    stamp.rev,
-                ],
-            )
-            .map_err(|error| translate(error, "line"))?;
-            Ok(())
-        })?;
+        self.db.write(|tx| insert_line(tx, &stamp, input))?;
         self.line(stamp.id)?
             .ok_or(DbError::NotFound { entity: "line" })
     }
@@ -247,22 +231,8 @@ impl Relationships<'_> {
         input: &LineInput,
         expected: Expected,
     ) -> Result<Line> {
-        self.db.write(|tx| {
-            require_same_school(tx, "line", "line", id, school_id)?;
-            update(
-                tx,
-                "line",
-                "line",
-                id,
-                expected,
-                "name = ?, code = ?",
-                &[
-                    &input.name.trim() as &dyn ToSql,
-                    &input.code.as_deref().map(str::trim),
-                ],
-            )?;
-            Ok(())
-        })?;
+        self.db
+            .write(|tx| update_line_row(tx, school_id, id, expected, input))?;
         self.line(id)?.ok_or(DbError::NotFound { entity: "line" })
     }
 
@@ -483,62 +453,8 @@ impl Relationships<'_> {
         &mut self,
         input: &LessonRelationshipInput,
     ) -> Result<LessonRelationship> {
-        use evara_core::scheduling::RelationshipKind;
-
-        let kind = RelationshipKind::from_key(&input.kind).ok_or_else(|| DbError::Invalid {
-            message: format!(
-                "{:?} is not a relationship this version of Evara implements. The five it \
-                 does are: {}.",
-                input.kind,
-                RelationshipKind::all()
-                    .iter()
-                    .map(|held| held.key())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        })?;
-        if input.first_class_section_id == input.second_class_section_id {
-            return Err(DbError::Invalid {
-                message: String::from(
-                    "a lesson cannot be related to itself: choose two different lessons.",
-                ),
-            });
-        }
-
-        // Normalised for the unordered kinds, so `(A, B)` and `(B, A)` collide rather than
-        // both being stored.
-        let (first, second) =
-            if kind.is_ordered() || input.first_class_section_id <= input.second_class_section_id {
-                (input.first_class_section_id, input.second_class_section_id)
-            } else {
-                (input.second_class_section_id, input.first_class_section_id)
-            };
-
         let stamp = Stamp::new();
-        self.db.write(|tx| {
-            for section in [first, second] {
-                require_school_owner(tx, "classSection", SECTION_OWNER, section, input.school_id)?;
-            }
-            tx.execute(
-                "INSERT INTO activity_link
-                     (id, school_id, kind, first_class_section_id, second_class_section_id,
-                      reason, created_at, updated_at, rev)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                rusqlite::params![
-                    text(stamp.id),
-                    text(input.school_id),
-                    kind.key(),
-                    text(first),
-                    text(second),
-                    input.reason.as_deref().map(str::trim),
-                    stamp.created_at,
-                    stamp.updated_at,
-                    stamp.rev,
-                ],
-            )
-            .map_err(|error| translate(error, "lessonRelationship"))?;
-            Ok(())
-        })?;
+        self.db.write(|tx| insert_relationship(tx, &stamp, input))?;
         self.relationship(stamp.id)?.ok_or(DbError::NotFound {
             entity: "lessonRelationship",
         })
@@ -628,30 +544,8 @@ impl Relationships<'_> {
         input: &SectionRoomInput,
     ) -> Result<SectionRoom> {
         let stamp = Stamp::new();
-        self.db.write(|tx| {
-            require_school_owner(
-                tx,
-                "classSection",
-                SECTION_OWNER,
-                input.class_section_id,
-                school_id,
-            )?;
-            tx.execute(
-                "INSERT INTO class_section_room
-                     (id, class_section_id, room_id, created_at, updated_at, rev)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                rusqlite::params![
-                    text(stamp.id),
-                    text(input.class_section_id),
-                    text(input.room_id),
-                    stamp.created_at,
-                    stamp.updated_at,
-                    stamp.rev,
-                ],
-            )
-            .map_err(|error| reachability(error, "the rooms a lesson may use"))?;
-            Ok(())
-        })?;
+        self.db
+            .write(|tx| insert_permitted_room(tx, &stamp, school_id, input))?;
         self.db
             .read(|conn| {
                 let mut stmt = conn.prepare(&format!(
@@ -804,40 +698,9 @@ impl Relationships<'_> {
         school_id: Uuid,
         input: &SectionResourceInput,
     ) -> Result<SectionResource> {
-        if input.quantity < 1 {
-            return Err(DbError::Invalid {
-                message: String::from(
-                    "a lesson needs at least one of a resource. To say it needs none, remove \
-                     the requirement.",
-                ),
-            });
-        }
         let stamp = Stamp::new();
-        self.db.write(|tx| {
-            require_school_owner(
-                tx,
-                "classSection",
-                SECTION_OWNER,
-                input.class_section_id,
-                school_id,
-            )?;
-            tx.execute(
-                "INSERT INTO class_section_resource
-                     (id, class_section_id, resource_id, quantity, created_at, updated_at, rev)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                rusqlite::params![
-                    text(stamp.id),
-                    text(input.class_section_id),
-                    text(input.resource_id),
-                    input.quantity,
-                    stamp.created_at,
-                    stamp.updated_at,
-                    stamp.rev,
-                ],
-            )
-            .map_err(|error| reachability(error, "the resources a lesson needs"))?;
-            Ok(())
-        })?;
+        self.db
+            .write(|tx| insert_required_resource(tx, &stamp, school_id, input))?;
         self.section_resource(stamp.id)?.ok_or(DbError::NotFound {
             entity: "sectionResource",
         })
@@ -872,27 +735,8 @@ impl Relationships<'_> {
         quantity: i64,
         expected: Expected,
     ) -> Result<SectionResource> {
-        if quantity < 1 {
-            return Err(DbError::Invalid {
-                message: String::from(
-                    "a lesson needs at least one of a resource. To say it needs none, remove \
-                     the requirement.",
-                ),
-            });
-        }
-        self.db.write(|tx| {
-            require_section_of(tx, "class_section_resource", id, school_id)?;
-            update(
-                tx,
-                "sectionResource",
-                "class_section_resource",
-                id,
-                expected,
-                "quantity = ?",
-                &[&quantity as &dyn ToSql],
-            )?;
-            Ok(())
-        })?;
+        self.db
+            .write(|tx| update_required_quantity_row(tx, school_id, id, expected, quantity))?;
         self.section_resource(id)?.ok_or(DbError::NotFound {
             entity: "sectionResource",
         })
@@ -1030,4 +874,275 @@ fn reachability(error: rusqlite::Error, what: &str) -> DbError {
         };
     }
     translate(error, "sectionRoom")
+}
+
+// ============================================================ transaction-scoped writes
+//
+// Extracted from the methods above so an import can write several kinds of record inside
+// **one** transaction. See `crate::import` and ADR 0030 §5; the public methods call these,
+// so there is one statement per table rather than two copies.
+
+/// Writes one line row.
+pub(crate) fn insert_line(tx: &Transaction<'_>, stamp: &Stamp, input: &LineInput) -> Result<()> {
+    tx.execute(
+        "INSERT INTO line (id, school_id, name, code, created_at, updated_at, rev)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            text(stamp.id),
+            text(input.school_id),
+            input.name.trim(),
+            input.code.as_deref().map(str::trim),
+            stamp.created_at,
+            stamp.updated_at,
+            stamp.rev,
+        ],
+    )
+    .map_err(|error| translate(error, "line"))?;
+    Ok(())
+}
+
+/// Changes one line row.
+pub(crate) fn update_line_row(
+    tx: &Transaction<'_>,
+    school_id: Uuid,
+    id: Uuid,
+    expected: Expected,
+    input: &LineInput,
+) -> Result<()> {
+    require_same_school(tx, "line", "line", id, school_id)?;
+    update(
+        tx,
+        "line",
+        "line",
+        id,
+        expected,
+        "name = ?, code = ?",
+        &[
+            &input.name.trim() as &dyn ToSql,
+            &input.code.as_deref().map(str::trim),
+        ],
+    )?;
+    Ok(())
+}
+
+/// The pair of sections a relationship is stored under, and the kind it names.
+///
+/// The ordered kinds keep the caller's order because it *is* the rule; the unordered ones
+/// are normalised so `(A, B)` and `(B, A)` collide rather than both being stored. Shared by
+/// the screen path and the import so the two cannot disagree about which direction a stored
+/// row faces — an import that stored the un-normalised pair would produce a duplicate the
+/// screen could never have made.
+pub(crate) fn relationship_shape(
+    input: &LessonRelationshipInput,
+) -> Result<(&'static str, Uuid, Uuid)> {
+    use evara_core::scheduling::RelationshipKind;
+
+    let kind = RelationshipKind::from_key(&input.kind).ok_or_else(|| DbError::Invalid {
+        message: format!(
+            "{:?} is not a relationship this version of Evara implements. The five it does \
+             are: {}.",
+            input.kind,
+            RelationshipKind::all()
+                .iter()
+                .map(|held| held.key())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    })?;
+    if input.first_class_section_id == input.second_class_section_id {
+        return Err(DbError::Invalid {
+            message: String::from(
+                "a lesson cannot be related to itself: choose two different lessons.",
+            ),
+        });
+    }
+
+    let (first, second) =
+        if kind.is_ordered() || input.first_class_section_id <= input.second_class_section_id {
+            (input.first_class_section_id, input.second_class_section_id)
+        } else {
+            (input.second_class_section_id, input.first_class_section_id)
+        };
+    Ok((kind.key(), first, second))
+}
+
+/// Writes one lesson relationship row.
+pub(crate) fn insert_relationship(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    input: &LessonRelationshipInput,
+) -> Result<()> {
+    let (kind, first, second) = relationship_shape(input)?;
+    for section in [first, second] {
+        require_school_owner(tx, "classSection", SECTION_OWNER, section, input.school_id)?;
+    }
+    tx.execute(
+        "INSERT INTO activity_link
+             (id, school_id, kind, first_class_section_id, second_class_section_id,
+              reason, created_at, updated_at, rev)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        rusqlite::params![
+            text(stamp.id),
+            text(input.school_id),
+            kind,
+            text(first),
+            text(second),
+            input.reason.as_deref().map(str::trim),
+            stamp.created_at,
+            stamp.updated_at,
+            stamp.rev,
+        ],
+    )
+    .map_err(|error| translate(error, "lessonRelationship"))?;
+    Ok(())
+}
+
+/// Changes the kind and the note of one stored relationship, leaving its pair alone.
+///
+/// The pair is **not** touched. `activity_link` is unique on `(first, second)` and the
+/// unordered kinds are normalised before they are written, so rewriting the pair here could
+/// collide with another row or silently reverse an ordered rule — and reversing
+/// `ordered-before` is a different statement, not an edit of the same one. A caller that
+/// wants the other direction removes the relationship and enters it again, which is what the
+/// import's refusal names.
+///
+/// # Errors
+///
+/// - [`DbError::Invalid`] if the kind is not one this build implements.
+/// - [`DbError::WrongSchool`] if the row belongs to another school.
+/// - [`DbError::Conflict`] if the row has moved on since the caller read it.
+pub(crate) fn update_relationship_row(
+    tx: &Transaction<'_>,
+    school_id: Uuid,
+    id: Uuid,
+    expected: Expected,
+    kind: &str,
+    reason: Option<&str>,
+) -> Result<()> {
+    use evara_core::scheduling::RelationshipKind;
+
+    let kind = RelationshipKind::from_key(kind).ok_or_else(|| DbError::Invalid {
+        message: format!(
+            "{kind:?} is not a relationship this version of Evara implements. The five it \
+             does are: {}.",
+            RelationshipKind::all()
+                .iter()
+                .map(|held| held.key())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    })?;
+    require_same_school(tx, "lessonRelationship", "activity_link", id, school_id)?;
+    update(
+        tx,
+        "lessonRelationship",
+        "activity_link",
+        id,
+        expected,
+        "kind = ?, reason = ?",
+        &[&kind.key() as &dyn ToSql, &reason.map(str::trim)],
+    )?;
+    Ok(())
+}
+
+/// Writes one permitted-room row.
+pub(crate) fn insert_permitted_room(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    school_id: Uuid,
+    input: &SectionRoomInput,
+) -> Result<()> {
+    require_school_owner(
+        tx,
+        "classSection",
+        SECTION_OWNER,
+        input.class_section_id,
+        school_id,
+    )?;
+    tx.execute(
+        "INSERT INTO class_section_room
+             (id, class_section_id, room_id, created_at, updated_at, rev)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            text(stamp.id),
+            text(input.class_section_id),
+            text(input.room_id),
+            stamp.created_at,
+            stamp.updated_at,
+            stamp.rev,
+        ],
+    )
+    .map_err(|error| reachability(error, "the rooms a lesson may use"))?;
+    Ok(())
+}
+
+/// Writes one resource requirement row.
+pub(crate) fn insert_required_resource(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    school_id: Uuid,
+    input: &SectionResourceInput,
+) -> Result<()> {
+    require_quantity(input.quantity)?;
+    require_school_owner(
+        tx,
+        "classSection",
+        SECTION_OWNER,
+        input.class_section_id,
+        school_id,
+    )?;
+    tx.execute(
+        "INSERT INTO class_section_resource
+             (id, class_section_id, resource_id, quantity, created_at, updated_at, rev)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            text(stamp.id),
+            text(input.class_section_id),
+            text(input.resource_id),
+            input.quantity,
+            stamp.created_at,
+            stamp.updated_at,
+            stamp.rev,
+        ],
+    )
+    .map_err(|error| reachability(error, "the resources a lesson needs"))?;
+    Ok(())
+}
+
+/// Changes how many of a resource one lesson holds.
+pub(crate) fn update_required_quantity_row(
+    tx: &Transaction<'_>,
+    school_id: Uuid,
+    id: Uuid,
+    expected: Expected,
+    quantity: i64,
+) -> Result<()> {
+    require_quantity(quantity)?;
+    require_section_of(tx, "class_section_resource", id, school_id)?;
+    update(
+        tx,
+        "sectionResource",
+        "class_section_resource",
+        id,
+        expected,
+        "quantity = ?",
+        &[&quantity as &dyn ToSql],
+    )?;
+    Ok(())
+}
+
+/// A requirement is for at least one.
+///
+/// Zero is not a smaller requirement, it is the absence of one, and saying so is what keeps
+/// *remove the requirement* the only way to express it.
+fn require_quantity(quantity: i64) -> Result<()> {
+    if quantity < 1 {
+        return Err(DbError::Invalid {
+            message: String::from(
+                "a lesson needs at least one of a resource. To say it needs none, remove the \
+                 requirement.",
+            ),
+        });
+    }
+    Ok(())
 }

@@ -1608,6 +1608,107 @@ fn a_section_code_is_resolved_within_its_course_and_not_across_the_school() {
 // ================================================================== activities
 
 #[test]
+fn two_lesson_shapes_for_one_section_are_two_rows_and_not_a_duplicate() {
+    // The shape a real lesson file has: a class that meets four times as single periods and
+    // once as a double. The in-file duplicate key is the *shape* — `(section, duration,
+    // label)`, the same tuple idempotency is counted by — and not the section, because two
+    // rows describing two different lessons of one class are not two descriptions of one
+    // record. Keying on the section alone reported the second row as a duplicate of the
+    // first, which the export round trip is what found.
+    let mut fixture = Fixture::new();
+    let north = fixture.north;
+    let maths = fixture.subject(north, "Mathematics", "MAT");
+    let course = fixture.course(north, maths, "Year 9 Mathematics", "9MAT");
+    fixture.section(north, course, "A", "9MAT-A");
+
+    let fields = [
+        "courseCode",
+        "sectionCode",
+        "durationPeriods",
+        "occurrences",
+        "name",
+    ];
+    let mixed = table(
+        &fields,
+        &[
+            &["9MAT", "9MAT-A", "1", "4", ""],
+            &["9MAT", "9MAT-A", "2", "1", ""],
+            &["9MAT", "9MAT-A", "2", "1", "Workshop"],
+        ],
+    );
+    let map = mapping(&fields);
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::Activities, &mixed, &map, &[])
+        .expect("plan");
+    assert_eq!(plan.counts.invalid, 0, "{:?}", plan.rows);
+    assert_eq!(plan.counts.create, 3, "{:?}", plan.rows);
+
+    fixture
+        .db()
+        .import()
+        .apply(
+            north,
+            ImportKind::Activities,
+            &mixed,
+            &map,
+            &[],
+            &plan.fingerprint,
+        )
+        .expect("apply");
+    // Four singles, one unlabelled double, one labelled double.
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM activity"), 6);
+
+    // And the same file again is still a no-op, which is the property the key had to keep.
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::Activities, &mixed, &map, &[])
+        .expect("plan again");
+    assert_eq!(plan.counts.unchanged, 3, "{:?}", plan.rows);
+}
+
+#[test]
+fn two_rows_of_the_same_lesson_shape_are_still_a_duplicate() {
+    // The other half of the rule above: widening the key to the shape must not stop it
+    // catching the mistake it exists for. Two rows both saying "four singles" is a file
+    // mistake, and applying both would add eight.
+    let mut fixture = Fixture::new();
+    let north = fixture.north;
+    let maths = fixture.subject(north, "Mathematics", "MAT");
+    let course = fixture.course(north, maths, "Year 9 Mathematics", "9MAT");
+    fixture.section(north, course, "A", "9MAT-A");
+
+    let fields = [
+        "courseCode",
+        "sectionCode",
+        "durationPeriods",
+        "occurrences",
+    ];
+    let twice = table(
+        &fields,
+        &[
+            &["9MAT", "9MAT-A", "1", "4"],
+            &["9MAT", "9MAT-A", "1", "4"],
+        ],
+    );
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::Activities, &twice, &mapping(&fields), &[])
+        .expect("plan");
+    assert_eq!(plan.counts.invalid, 1, "{:?}", plan.rows);
+    assert_eq!(plan.rows[1].action, RowAction::Invalid);
+    assert!(
+        plan.rows[1].findings[0].message.contains("row 2 of this file"),
+        "{:?}",
+        plan.rows[1].findings
+    );
+}
+
+#[test]
 fn activities_are_counted_to_a_target_and_never_deleted() {
     let mut fixture = Fixture::new();
     let north = fixture.north;

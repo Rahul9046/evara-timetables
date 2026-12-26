@@ -837,26 +837,205 @@ pub struct ImportSummary {
     pub rows: Vec<PlannedRow>,
 }
 
+// ============================================================================== export
+
+/// What a school's records look like on their way back out to a spreadsheet.
+///
+/// Deliberately the *import's* vocabulary rather than a shape of its own: a row is keyed by
+/// [`FieldSpec::key`], so `evara-import` writes the columns the template writes, in the
+/// order the template writes them, under the headings the mapper recognises. That is the
+/// whole of the round-trip guarantee — exporting a school and importing the result changes
+/// nothing — and it is a property of sharing one column table rather than of two
+/// implementations agreeing.
+///
+/// Everything is **text**, for the reason [`SourceCell::code`] gives: a code is not a
+/// number, and the one place a leading zero can still be lost is the file Evara itself
+/// writes. The workbook writer formats those columns as text; the values reaching it are
+/// already strings so there is nothing to round.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ExportTable {
+    /// What was exported. Decides the columns, the headings and the file name.
+    pub kind: ImportKind,
+    /// The school it came from.
+    pub school_id: uuid::Uuid,
+    /// One entry per record, each keyed by field key. A key the kind does not have is
+    /// ignored by the writer, and a key the record has no value for is written blank.
+    pub rows: Vec<BTreeMap<String, String>>,
+}
+
+impl ExportTable {
+    /// An export of nothing, which is a legal answer and not an error.
+    ///
+    /// A school with no resources exports a file with headings and no rows, because the
+    /// headings are what tells somebody what to type. Refusing would be worse: *"there is
+    /// nothing to export"* reads as a fault when it is the correct report.
+    #[must_use]
+    pub const fn empty(kind: ImportKind, school_id: uuid::Uuid) -> Self {
+        Self {
+            kind,
+            school_id,
+            rows: Vec::new(),
+        }
+    }
+
+    /// How many records it holds.
+    #[must_use]
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+}
+
+/// Builds one export row, field by field.
+///
+/// A tiny builder rather than a `BTreeMap` literal at thirty call sites: it keeps the
+/// *"blank means no value"* rule in one place, so a `None` cannot accidentally be written
+/// as the string `None` — which is exactly the sort of thing that reaches a school's
+/// spreadsheet and is then imported back as a code.
+#[derive(Debug, Default)]
+pub struct ExportRow(BTreeMap<String, String>);
+
+impl ExportRow {
+    /// An empty row.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    /// Sets a field from anything that displays, leaving it blank for `None`.
+    #[must_use]
+    pub fn set(mut self, field: &str, value: Option<impl std::fmt::Display>) -> Self {
+        if let Some(value) = value {
+            self.0.insert(field.to_owned(), value.to_string());
+        }
+        self
+    }
+
+    /// Sets a field that always has a value.
+    #[must_use]
+    pub fn put(self, field: &str, value: impl std::fmt::Display) -> Self {
+        self.set(field, Some(value))
+    }
+
+    /// Sets a yes/no field in the spelling the import reads back.
+    ///
+    /// `Yes`/`No` rather than `TRUE`/`FALSE`, because a school reads the file and
+    /// [`SourceCell::flag`] accepts both — the round trip is safe either way, and one of the
+    /// two is English.
+    #[must_use]
+    pub fn flag(self, field: &str, value: bool) -> Self {
+        self.put(field, if value { "Yes" } else { "No" })
+    }
+
+    /// The finished row.
+    #[must_use]
+    pub fn build(self) -> BTreeMap<String, String> {
+        self.0
+    }
+}
+
 // =============================================================================== kinds
+
+/// Which part of the setup a kind belongs to.
+///
+/// Presentation only, and deliberately so: nothing in the engine branches on it. It exists
+/// because thirty kinds in one flat list is not a chooser, and because the groups are the
+/// same ones the setup navigation already uses — so a school looking for "rooms" finds the
+/// import beside the screen it was going to type them into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ImportGroup {
+    /// Campuses, buildings, rooms, room types and resources.
+    Facilities,
+    /// Academic years, terms, and the cycle and bell-schedule model.
+    Calendar,
+    /// Year levels, departments and subjects.
+    Curriculum,
+    /// Teachers, students and the groups they are organised into.
+    People,
+    /// Courses, class sections, and who teaches and attends them.
+    Classes,
+    /// Lines, lesson relationships, permitted rooms and required resources.
+    Structures,
+}
+
+impl ImportGroup {
+    /// Every group, in the order the chooser lists them.
+    pub const ALL: &'static [Self] = &[
+        Self::Facilities,
+        Self::Calendar,
+        Self::Curriculum,
+        Self::People,
+        Self::Classes,
+        Self::Structures,
+    ];
+
+    /// What the user reads.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Facilities => "Campuses, rooms and resources",
+            Self::Calendar => "Years, terms and the timetable grid",
+            Self::Curriculum => "Year levels, departments and subjects",
+            Self::People => "Teachers, students and groups",
+            Self::Classes => "Courses, class sections and lessons",
+            Self::Structures => "Lines, relationships and requirements",
+        }
+    }
+}
 
 /// What a file is being imported as.
 ///
-/// Ten kinds, grouped in the interface by the four problems they actually pose: who the
-/// people are, what the school teaches, who teaches and attends a class, and how often it
-/// meets. One engine serves all of them — see
-/// [ADR 0030](../../../docs/adr/0030-an-import-is-a-reviewed-plan.md) §3.
+/// Thirty kinds, grouped by [`ImportGroup`] into the parts of the setup they belong to. One
+/// engine serves all of them — see
+/// [ADR 0030](../../../docs/adr/0030-an-import-is-a-reviewed-plan.md) §3 — and every one of
+/// them is also an *export*, because [`crate::import`]'s field keys are what both halves
+/// name their columns by. See
+/// [ADR 0081](../../../docs/adr/0081-an-export-is-the-import-read-backwards.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum ImportKind {
-    /// Teacher identities and this school's employment of them.
-    Teachers,
-    /// Student identities and this school's enrolment of them.
-    Students,
+    /// Campuses of this school.
+    Campuses,
+    /// Buildings, each on one of this school's campuses.
+    Buildings,
+    /// Room types of this school.
+    RoomTypes,
+    /// Rooms, each on one of this school's campuses.
+    Rooms,
+    /// Shared resources — the trolleys and kits a lesson competes for.
+    Resources,
+    /// Academic years of this school.
+    AcademicYears,
+    /// Terms of this school's academic years.
+    Terms,
+    /// Timetable cycles of this school.
+    Cycles,
+    /// The days of a cycle, which are positions and never weekdays.
+    CycleDays,
+    /// Bell schedules — a named set of periods, optionally per campus.
+    BellSchedules,
+    /// The periods of a bell schedule.
+    Periods,
+    /// Year levels of this school.
+    YearLevels,
     /// Departments of this school.
     Departments,
     /// Subjects of this school.
     Subjects,
+    /// Teacher identities and this school's employment of them.
+    Teachers,
+    /// Which subjects a teacher is recorded as qualified to teach.
+    TeacherQualifications,
+    /// Student identities and this school's enrolment of them.
+    Students,
+    /// Student groups of this school.
+    StudentGroups,
+    /// Which named individuals are in a student group.
+    GroupMembers,
     /// Courses, as offerings of this school's subjects.
     Courses,
     /// Class sections of this school's courses.
@@ -869,76 +1048,197 @@ pub enum ImportKind {
     ClassEnrolments,
     /// How often a class section meets, expanded into one activity per occurrence.
     Activities,
+    /// Lines — sets of class sections that run simultaneously.
+    Lines,
+    /// Which class sections are in which line.
+    LineMembers,
+    /// Lesson relationships between two class sections.
+    LessonRelationships,
+    /// Which rooms a class section is permitted to use.
+    SectionRooms,
+    /// Which resources a class section requires, and how many.
+    SectionResources,
 }
 
 impl ImportKind {
     /// Every kind, in the order the interface offers them.
     ///
-    /// Dependency order, which is also the order a school would run them in: people and
-    /// the curriculum before the classes that reference both.
+    /// Dependency order, which is also the order a school would run them in: the places and
+    /// the calendar, then the curriculum and the people, then the classes that reference
+    /// both, then the structures that reference the classes.
     pub const ALL: &'static [Self] = &[
-        Self::Teachers,
-        Self::Students,
+        Self::Campuses,
+        Self::Buildings,
+        Self::RoomTypes,
+        Self::Rooms,
+        Self::Resources,
+        Self::AcademicYears,
+        Self::Terms,
+        Self::Cycles,
+        Self::CycleDays,
+        Self::BellSchedules,
+        Self::Periods,
+        Self::YearLevels,
         Self::Departments,
         Self::Subjects,
+        Self::Teachers,
+        Self::TeacherQualifications,
+        Self::Students,
+        Self::StudentGroups,
+        Self::GroupMembers,
         Self::Courses,
         Self::ClassSections,
         Self::ClassTeachers,
         Self::ClassGroups,
         Self::ClassEnrolments,
         Self::Activities,
+        Self::Lines,
+        Self::LineMembers,
+        Self::LessonRelationships,
+        Self::SectionRooms,
+        Self::SectionResources,
     ];
+
+    /// The part of the setup this kind belongs to.
+    #[must_use]
+    pub const fn group(self) -> ImportGroup {
+        match self {
+            Self::Campuses | Self::Buildings | Self::RoomTypes | Self::Rooms | Self::Resources => {
+                ImportGroup::Facilities
+            }
+            Self::AcademicYears
+            | Self::Terms
+            | Self::Cycles
+            | Self::CycleDays
+            | Self::BellSchedules
+            | Self::Periods => ImportGroup::Calendar,
+            Self::YearLevels | Self::Departments | Self::Subjects => ImportGroup::Curriculum,
+            Self::Teachers
+            | Self::TeacherQualifications
+            | Self::Students
+            | Self::StudentGroups
+            | Self::GroupMembers => ImportGroup::People,
+            Self::Courses
+            | Self::ClassSections
+            | Self::ClassTeachers
+            | Self::ClassGroups
+            | Self::ClassEnrolments
+            | Self::Activities => ImportGroup::Classes,
+            Self::Lines
+            | Self::LineMembers
+            | Self::LessonRelationships
+            | Self::SectionRooms
+            | Self::SectionResources => ImportGroup::Structures,
+        }
+    }
 
     /// What the user reads.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Teachers => "Teachers",
-            Self::Students => "Students",
+            Self::Campuses => "Campuses",
+            Self::Buildings => "Buildings",
+            Self::RoomTypes => "Room types",
+            Self::Rooms => "Rooms",
+            Self::Resources => "Resources",
+            Self::AcademicYears => "Academic years",
+            Self::Terms => "Terms",
+            Self::Cycles => "Cycles",
+            Self::CycleDays => "Cycle days",
+            Self::BellSchedules => "Bell schedules",
+            Self::Periods => "Periods",
+            Self::YearLevels => "Year levels",
             Self::Departments => "Departments",
             Self::Subjects => "Subjects",
+            Self::Teachers => "Teachers",
+            Self::TeacherQualifications => "Teacher qualifications",
+            Self::Students => "Students",
+            Self::StudentGroups => "Student groups",
+            Self::GroupMembers => "Student group members",
             Self::Courses => "Courses",
             Self::ClassSections => "Class sections",
             Self::ClassTeachers => "Class teachers",
             Self::ClassGroups => "Class groups",
             Self::ClassEnrolments => "Class enrolments",
             Self::Activities => "Lesson occurrences",
+            Self::Lines => "Lines",
+            Self::LineMembers => "Line members",
+            Self::LessonRelationships => "Lesson relationships",
+            Self::SectionRooms => "Permitted rooms",
+            Self::SectionResources => "Required resources",
         }
     }
 
-    /// A file name stem for the downloadable template.
+    /// The stem of the file a template or an export downloads as.
     #[must_use]
     pub const fn template_stem(self) -> &'static str {
         match self {
-            Self::Teachers => "evara-teachers",
-            Self::Students => "evara-students",
+            Self::Campuses => "evara-campuses",
+            Self::Buildings => "evara-buildings",
+            Self::RoomTypes => "evara-room-types",
+            Self::Rooms => "evara-rooms",
+            Self::Resources => "evara-resources",
+            Self::AcademicYears => "evara-academic-years",
+            Self::Terms => "evara-terms",
+            Self::Cycles => "evara-cycles",
+            Self::CycleDays => "evara-cycle-days",
+            Self::BellSchedules => "evara-bell-schedules",
+            Self::Periods => "evara-periods",
+            Self::YearLevels => "evara-year-levels",
             Self::Departments => "evara-departments",
             Self::Subjects => "evara-subjects",
+            Self::Teachers => "evara-teachers",
+            Self::TeacherQualifications => "evara-teacher-qualifications",
+            Self::Students => "evara-students",
+            Self::StudentGroups => "evara-student-groups",
+            Self::GroupMembers => "evara-group-members",
             Self::Courses => "evara-courses",
             Self::ClassSections => "evara-class-sections",
             Self::ClassTeachers => "evara-class-teachers",
             Self::ClassGroups => "evara-class-groups",
             Self::ClassEnrolments => "evara-class-enrolments",
             Self::Activities => "evara-activities",
+            Self::Lines => "evara-lines",
+            Self::LineMembers => "evara-line-members",
+            Self::LessonRelationships => "evara-lesson-relationships",
+            Self::SectionRooms => "evara-permitted-rooms",
+            Self::SectionResources => "evara-required-resources",
         }
     }
 
-    /// What this kind must have before it can run, in the user's words.
-    ///
-    /// Not a database check — the planner does that per row. This is the sentence the
-    /// type picker shows, so a school running them out of order is told why the file it
-    /// just chose is going to be all errors.
+    /// What has to exist first, in the user's own words.
     #[must_use]
     pub const fn depends_on(self) -> Option<&'static str> {
         match self {
-            Self::Teachers | Self::Students | Self::Departments => None,
+            Self::Campuses
+            | Self::RoomTypes
+            | Self::AcademicYears
+            | Self::Cycles
+            | Self::YearLevels
+            | Self::Departments
+            | Self::Teachers
+            | Self::Students
+            | Self::Lines => None,
+            Self::Buildings => Some("campuses"),
+            Self::Rooms => Some("campuses, and buildings and room types if a room names one"),
+            Self::Resources => Some("campuses, if a resource is kept at one"),
+            Self::Terms => Some("academic years"),
+            Self::CycleDays => Some("cycles"),
+            Self::BellSchedules => Some("campuses, if a bell schedule is for one"),
+            Self::Periods => Some("bell schedules"),
             Self::Subjects => Some("departments, if a subject names one"),
+            Self::TeacherQualifications => Some("teachers employed here, and subjects"),
+            Self::StudentGroups => Some("year levels and campuses, if a group names one"),
+            Self::GroupMembers => Some("student groups, and students enrolled here"),
             Self::Courses => Some("subjects"),
             Self::ClassSections => Some("courses"),
             Self::ClassTeachers => Some("class sections, and teachers employed here"),
             Self::ClassGroups => Some("class sections, and this school's student groups"),
             Self::ClassEnrolments => Some("class sections, and students enrolled here"),
-            Self::Activities => Some("class sections"),
+            Self::Activities | Self::LessonRelationships => Some("class sections"),
+            Self::LineMembers => Some("lines and class sections"),
+            Self::SectionRooms => Some("class sections and rooms"),
+            Self::SectionResources => Some("class sections and resources"),
         }
     }
 }
@@ -946,7 +1246,8 @@ impl ImportKind {
 #[cfg(test)]
 mod tests {
     use super::{
-        CellProblem, ColumnMapping, ImportKind, PlanCounts, RowAction, SourceCell, iso_date,
+        CellProblem, ColumnMapping, ImportGroup, ImportKind, PlanCounts, RowAction, SourceCell,
+        iso_date,
     };
 
     #[test]
@@ -1147,6 +1448,78 @@ mod tests {
                 "{kind:?} template name must be recognisable in a downloads folder"
             );
         }
-        assert_eq!(ImportKind::ALL.len(), 10);
+        assert_eq!(ImportKind::ALL.len(), 30);
+    }
+
+    #[test]
+    fn no_two_kinds_share_a_label_or_a_file_name() {
+        // Both reach a downloads folder. Two kinds writing `evara-rooms.xlsx` would have a
+        // school overwrite one export with another and never know which they kept.
+        let mut labels: Vec<&str> = ImportKind::ALL.iter().map(|k| k.label()).collect();
+        labels.sort_unstable();
+        let count = labels.len();
+        labels.dedup();
+        assert_eq!(labels.len(), count, "two kinds share a label");
+
+        let mut stems: Vec<&str> = ImportKind::ALL.iter().map(|k| k.template_stem()).collect();
+        stems.sort_unstable();
+        stems.dedup();
+        assert_eq!(stems.len(), count, "two kinds share a file name");
+    }
+
+    #[test]
+    fn every_kind_is_in_exactly_one_group_and_every_group_has_kinds() {
+        // The chooser renders group by group, so a group nothing is in would be an empty
+        // heading and a kind in no group would be invisible — neither is reachable while
+        // `group()` is a total function, but the second half is what asserts the first.
+        let mut seen = 0;
+        for group in ImportGroup::ALL {
+            let members = ImportKind::ALL
+                .iter()
+                .filter(|kind| kind.group() == *group)
+                .count();
+            assert!(members > 0, "{group:?} has no kinds in it");
+            assert_ne!(group.label(), "");
+            seen += members;
+        }
+        assert_eq!(seen, ImportKind::ALL.len(), "a kind is in no listed group");
+    }
+
+    #[test]
+    fn a_kind_never_depends_on_something_later_in_the_order() {
+        // The order is the order a school runs the imports in, so nothing may precede what
+        // it references. Asserted on the real references rather than on the prose, which is
+        // why `depends_on` is not the thing being checked here.
+        let position = |kind: &ImportKind| {
+            ImportKind::ALL
+                .iter()
+                .position(|candidate| candidate == kind)
+                .expect("every kind is in ALL")
+        };
+        for (kind, needs) in [
+            (ImportKind::Buildings, ImportKind::Campuses),
+            (ImportKind::Rooms, ImportKind::Buildings),
+            (ImportKind::Rooms, ImportKind::RoomTypes),
+            (ImportKind::Terms, ImportKind::AcademicYears),
+            (ImportKind::CycleDays, ImportKind::Cycles),
+            (ImportKind::Periods, ImportKind::BellSchedules),
+            (ImportKind::Subjects, ImportKind::Departments),
+            (ImportKind::TeacherQualifications, ImportKind::Teachers),
+            (ImportKind::TeacherQualifications, ImportKind::Subjects),
+            (ImportKind::GroupMembers, ImportKind::StudentGroups),
+            (ImportKind::GroupMembers, ImportKind::Students),
+            (ImportKind::Courses, ImportKind::Subjects),
+            (ImportKind::ClassSections, ImportKind::Courses),
+            (ImportKind::Activities, ImportKind::ClassSections),
+            (ImportKind::LineMembers, ImportKind::Lines),
+            (ImportKind::LineMembers, ImportKind::ClassSections),
+            (ImportKind::SectionRooms, ImportKind::Rooms),
+            (ImportKind::SectionResources, ImportKind::Resources),
+        ] {
+            assert!(
+                position(&needs) < position(&kind),
+                "{kind:?} is offered before {needs:?}, which it refers to"
+            );
+        }
     }
 }

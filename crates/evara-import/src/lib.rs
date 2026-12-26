@@ -49,8 +49,8 @@ use evara_core::import::{ColumnMapping, ImportKind, SourceCell, SourceRow, Sourc
 mod template;
 
 pub use template::{
-    TemplateColumn, TemplateFormat, field_specs, template_bytes, template_columns,
-    template_file_name,
+    TemplateColumn, TemplateFormat, export_bytes, export_file_name, field_specs, template_bytes,
+    template_columns, template_file_name,
 };
 
 /// What this crate will and will not read.

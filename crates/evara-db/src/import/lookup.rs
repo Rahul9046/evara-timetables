@@ -33,8 +33,19 @@ use crate::repo::curriculum::{SUBJECT_COLUMNS, Subject};
 use crate::repo::lessons::{CLASS_SECTION_COLUMNS, COURSE_COLUMNS, ClassSection, Course};
 use crate::repo::people::{
     STUDENT_COLUMNS, STUDENT_GROUP_COLUMNS, Student, StudentGroup, TEACHER_COLUMNS, Teacher,
+    YEAR_LEVEL_COLUMNS, YearLevel,
 };
+use crate::repo::relationships::{LINE_COLUMNS, Line};
 use crate::repo::row::text;
+use crate::repo::structure::{
+    ACADEMIC_YEAR_COLUMNS, AcademicYear, BUILDING_COLUMNS, Building, CAMPUS_COLUMNS, Campus,
+    RESOURCE_COLUMNS, ROOM_COLUMNS, ROOM_TYPE_COLUMNS, Resource, Room, RoomType, TERM_COLUMNS,
+    Term,
+};
+use crate::repo::time_model::{
+    CYCLE_COLUMNS, CYCLE_DAY_COLUMNS, Cycle, CycleDay, PERIOD_COLUMNS, PERIOD_STRUCTURE_COLUMNS,
+    Period, PeriodStructure,
+};
 
 /// What a lookup found.
 ///
@@ -685,4 +696,428 @@ fn qualify(columns: &str, alias: &str) -> String {
         .map(|column| format!("{alias}.{column}"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+// ========================================================================= facilities
+
+/// A campus of one school, by code or by name, as the whole record.
+///
+/// [`campus_by_key`] answers the same question and returns only the identifier, which is
+/// what a *reference* from another import needs. This one returns the row, because the
+/// campus import has to compare the file against what is stored.
+pub(super) fn campus_record(
+    conn: &Connection,
+    school_id: Uuid,
+    needle: &str,
+) -> Result<Found<Campus>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {CAMPUS_COLUMNS} FROM campus WHERE school_id = ? ORDER BY name, id"
+    ))?;
+    let rows = stmt
+        .query_map([text(school_id)], Campus::from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Found::of(
+        rows.into_iter()
+            .filter(|row| key(&row.code) == key(needle) || key(&row.name) == key(needle))
+            .collect(),
+    ))
+}
+
+/// A building of one campus, by name.
+///
+/// A building has no code at all — `building` carries `campus_id` and `name` and nothing
+/// else — so the name *is* the key here. That is not ADR 0031's "a name asks": the rule is
+/// about *identity* of people and of coded records, and a building named twice on one campus
+/// is refused by `building_name_unique` rather than being two buildings.
+pub(super) fn building_by_name(
+    conn: &Connection,
+    campus_id: Uuid,
+    needle: &str,
+) -> Result<Found<Building>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {BUILDING_COLUMNS} FROM building WHERE campus_id = ? ORDER BY name, id"
+    ))?;
+    let rows = stmt
+        .query_map([text(campus_id)], Building::from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Found::of(
+        rows.into_iter()
+            .filter(|row| key(&row.name) == key(needle))
+            .collect(),
+    ))
+}
+
+/// A building of one campus, by name, as an identifier — for a room row that names one.
+pub(super) fn building_reference(
+    conn: &Connection,
+    campus_id: Uuid,
+    needle: &str,
+) -> Result<Found<(Uuid, String)>> {
+    Ok(match building_by_name(conn, campus_id, needle)? {
+        Found::None => Found::None,
+        Found::One(building) => Found::One((building.id, building.name)),
+        Found::Many(rows) => Found::Many(rows.into_iter().map(|row| (row.id, row.name)).collect()),
+    })
+}
+
+/// A room type of one school, by code or by name, as the whole record.
+pub(super) fn room_type_record(
+    conn: &Connection,
+    school_id: Uuid,
+    needle: &str,
+) -> Result<Found<RoomType>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ROOM_TYPE_COLUMNS} FROM room_type WHERE school_id = ? ORDER BY name, id"
+    ))?;
+    let rows = stmt
+        .query_map([text(school_id)], RoomType::from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Found::of(
+        rows.into_iter()
+            .filter(|row| key(&row.code) == key(needle) || key(&row.name) == key(needle))
+            .collect(),
+    ))
+}
+
+/// A room of one campus, by code or by name.
+pub(super) fn room_record(
+    conn: &Connection,
+    campus_id: Uuid,
+    needle: &str,
+) -> Result<Found<Room>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ROOM_COLUMNS} FROM room WHERE campus_id = ? ORDER BY code, id"
+    ))?;
+    let rows = stmt
+        .query_map([text(campus_id)], Room::from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Found::of(
+        rows.into_iter()
+            .filter(|row| key(&row.code) == key(needle) || key(&row.name) == key(needle))
+            .collect(),
+    ))
+}
+
+/// A room reachable from one school, by code or by name.
+///
+/// Reads through `room_campus` rather than `room.campus_id`, because ADR 0019 makes a room a
+/// shared facility: a room another school owns but this school's campus shares is a room
+/// this school may name on a permitted-room list. `room.campus_id` is the *home* campus and
+/// is not the answer to "which schools can see it?".
+pub(super) fn room_in_school(
+    conn: &Connection,
+    school_id: Uuid,
+    needle: &str,
+) -> Result<Found<(Uuid, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT r.id, r.name, r.code
+         FROM room r
+         JOIN room_campus rc ON rc.room_id = r.id
+         JOIN campus c       ON c.id = rc.campus_id
+         WHERE c.school_id = ?
+         ORDER BY r.code, r.id",
+    )?;
+    let rows = stmt
+        .query_map([text(school_id)], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    collapse_keyed(rows, needle, "room.id")
+}
+
+/// A resource of one school, by code or by name.
+pub(super) fn resource_record(
+    conn: &Connection,
+    school_id: Uuid,
+    needle: &str,
+) -> Result<Found<Resource>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {RESOURCE_COLUMNS} FROM resource WHERE school_id = ? ORDER BY name, id"
+    ))?;
+    let rows = stmt
+        .query_map([text(school_id)], Resource::from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Found::of(
+        rows.into_iter()
+            .filter(|row| key(&row.code) == key(needle) || key(&row.name) == key(needle))
+            .collect(),
+    ))
+}
+
+// =========================================================================== calendar
+
+/// An academic year of one school, by name.
+pub(super) fn academic_year_record(
+    conn: &Connection,
+    school_id: Uuid,
+    needle: &str,
+) -> Result<Found<AcademicYear>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ACADEMIC_YEAR_COLUMNS} FROM academic_year WHERE school_id = ? ORDER BY name, id"
+    ))?;
+    let rows = stmt
+        .query_map([text(school_id)], AcademicYear::from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Found::of(
+        rows.into_iter()
+            .filter(|row| key(&row.name) == key(needle))
+            .collect(),
+    ))
+}
+
+/// A term of one academic year, by name.
+pub(super) fn term_record(
+    conn: &Connection,
+    academic_year_id: Uuid,
+    needle: &str,
+) -> Result<Found<Term>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {TERM_COLUMNS} FROM term WHERE academic_year_id = ? ORDER BY ordinal, id"
+    ))?;
+    let rows = stmt
+        .query_map([text(academic_year_id)], Term::from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Found::of(
+        rows.into_iter()
+            .filter(|row| key(&row.name) == key(needle))
+            .collect(),
+    ))
+}
+
+/// A cycle of one school, by name.
+pub(super) fn cycle_record(
+    conn: &Connection,
+    school_id: Uuid,
+    needle: &str,
+) -> Result<Found<Cycle>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {CYCLE_COLUMNS} FROM cycle WHERE school_id = ? ORDER BY name, id"
+    ))?;
+    let rows = stmt
+        .query_map([text(school_id)], Cycle::from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Found::of(
+        rows.into_iter()
+            .filter(|row| key(&row.name) == key(needle))
+            .collect(),
+    ))
+}
+
+/// The day at one position of one cycle.
+///
+/// By **ordinal**, which ADR 0033 makes a cycle day's only scheduling identity — never by
+/// label, which is display and which two days may legitimately share. A cycle-day import is
+/// therefore almost always an update: `create_cycle` already laid the positions out.
+pub(super) fn cycle_day_at(
+    conn: &Connection,
+    cycle_id: Uuid,
+    ordinal: i64,
+) -> Result<Option<CycleDay>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {CYCLE_DAY_COLUMNS} FROM cycle_day WHERE cycle_id = ? AND ordinal = ?"
+    ))?;
+    let mut rows = stmt.query_map(
+        rusqlite::params![text(cycle_id), ordinal],
+        CycleDay::from_row,
+    )?;
+    rows.next().transpose().map_err(DbError::from)
+}
+
+/// A bell schedule of one school, by name.
+pub(super) fn period_structure_record(
+    conn: &Connection,
+    school_id: Uuid,
+    needle: &str,
+) -> Result<Found<PeriodStructure>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {PERIOD_STRUCTURE_COLUMNS} FROM period_structure
+         WHERE school_id = ? ORDER BY name, id"
+    ))?;
+    let rows = stmt
+        .query_map([text(school_id)], PeriodStructure::from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Found::of(
+        rows.into_iter()
+            .filter(|row| key(&row.name) == key(needle))
+            .collect(),
+    ))
+}
+
+/// The period at one position of one bell schedule.
+///
+/// By ordinal, for the reason [`cycle_day_at`] is: the position is the identity and the
+/// label is display.
+pub(super) fn period_at(
+    conn: &Connection,
+    period_structure_id: Uuid,
+    ordinal: i64,
+) -> Result<Option<Period>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {PERIOD_COLUMNS} FROM period WHERE period_structure_id = ? AND ordinal = ?"
+    ))?;
+    let mut rows = stmt.query_map(
+        rusqlite::params![text(period_structure_id), ordinal],
+        Period::from_row,
+    )?;
+    rows.next().transpose().map_err(DbError::from)
+}
+
+// ========================================================================= curriculum
+
+/// A year level of one school, by name, as the whole record.
+pub(super) fn year_level_record(
+    conn: &Connection,
+    school_id: Uuid,
+    needle: &str,
+) -> Result<Found<YearLevel>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {YEAR_LEVEL_COLUMNS} FROM year_level WHERE school_id = ? ORDER BY ordinal, id"
+    ))?;
+    let rows = stmt
+        .query_map([text(school_id)], YearLevel::from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Found::of(
+        rows.into_iter()
+            .filter(|row| key(&row.name) == key(needle))
+            .collect(),
+    ))
+}
+
+// ========================================================================= structures
+
+/// A line of one school, by code or by name.
+pub(super) fn line_record(
+    conn: &Connection,
+    school_id: Uuid,
+    needle: &str,
+) -> Result<Found<Line>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {LINE_COLUMNS} FROM line WHERE school_id = ? ORDER BY name, id"
+    ))?;
+    let rows = stmt
+        .query_map([text(school_id)], Line::from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Found::of(
+        rows.into_iter()
+            .filter(|row| same(row.code.as_deref(), needle) || key(&row.name) == key(needle))
+            .collect(),
+    ))
+}
+
+/// One stored relationship between two sections, in whichever direction it is held.
+#[derive(Debug, Clone)]
+pub(super) struct StoredRelationship {
+    /// The row.
+    pub(super) id: Uuid,
+    /// Its kind key.
+    pub(super) kind: String,
+    /// Its note.
+    pub(super) reason: Option<String>,
+    /// Its revision, for the update precondition.
+    pub(super) rev: i64,
+    /// The section in the row's *first* column.
+    pub(super) first: Uuid,
+}
+
+/// The relationship between two sections, whatever its kind and whichever way round.
+///
+/// Asked about the **pair** rather than about `(pair, kind)` on purpose: `activity_link` is
+/// unique on the pair, so a file asking for `not-same-day` where the school holds `same-day`
+/// is a disagreement a user has to answer — not a second row, and not a silent overwrite.
+///
+/// **Both directions are searched**, which is the part that cannot be skipped. An unordered
+/// kind is normalised before it is stored, so a file writing the pair the other way round
+/// would otherwise find nothing, propose a create, and then collide with the unique index
+/// at apply time — a refusal the preview had promised would not happen. Searching both and
+/// returning which way the stored row faces is what lets the planner tell *"the same rule,
+/// written backwards"* from *"the opposite rule"*.
+pub(super) fn relationship_between(
+    conn: &Connection,
+    school_id: Uuid,
+    one: Uuid,
+    other: Uuid,
+) -> Result<Option<StoredRelationship>> {
+    let found = conn
+        .query_row(
+            "SELECT id, kind, reason, rev, first_class_section_id FROM activity_link
+             WHERE school_id = ?
+               AND ((first_class_section_id = ? AND second_class_section_id = ?)
+                 OR (first_class_section_id = ? AND second_class_section_id = ?))",
+            [
+                text(school_id),
+                text(one),
+                text(other),
+                text(other),
+                text(one),
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(DbError::from)?;
+
+    let Some((id, kind, reason, rev, first)) = found else {
+        return Ok(None);
+    };
+    Ok(Some(StoredRelationship {
+        id: crate::repo::row::parse_id_text("activity_link.id", &id)?,
+        kind,
+        reason,
+        rev,
+        first: crate::repo::row::parse_id_text("activity_link.first_class_section_id", &first)?,
+    }))
+}
+
+/// A section's existing requirement for one resource, if it has one.
+pub(super) fn section_resource_row(
+    conn: &Connection,
+    class_section_id: Uuid,
+    resource_id: Uuid,
+) -> Result<Option<(Uuid, i64, i64)>> {
+    conn.query_row(
+        "SELECT id, quantity, rev FROM class_section_resource
+         WHERE class_section_id = ? AND resource_id = ?",
+        [text(class_section_id), text(resource_id)],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        },
+    )
+    .optional()
+    .map_err(DbError::from)?
+    .map(|(id, quantity, rev)| {
+        Ok((
+            crate::repo::row::parse_id_text("class_section_resource.id", &id)?,
+            quantity,
+            rev,
+        ))
+    })
+    .transpose()
+}
+
+/// How many rooms a section's permitted list already names.
+///
+/// Read so the preview can say what a file is about to narrow. Zero is *"any suitable
+/// room"*, which is a different statement from a list — see `repo::relationships`' header.
+pub(super) fn permitted_room_count(conn: &Connection, class_section_id: Uuid) -> Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM class_section_room WHERE class_section_id = ?",
+        [text(class_section_id)],
+        |row| row.get(0),
+    )
+    .map_err(DbError::from)
 }
