@@ -837,6 +837,108 @@ pub struct ImportSummary {
     pub rows: Vec<PlannedRow>,
 }
 
+// ============================================================================ workbook
+
+/// One sheet of a multi-sheet import, planned.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SheetPlan {
+    /// What this sheet is being imported as.
+    pub kind: ImportKind,
+    /// The worksheet it was read from.
+    pub sheet: String,
+    /// Whether the workbook held a sheet for this kind at all.
+    ///
+    /// A workbook with no **Class groups** sheet is not an error: a school that has not
+    /// decided who attends what yet is in an ordinary state, and refusing the whole file for
+    /// it would make the workbook useless until every sheet was filled in. An absent sheet
+    /// plans nothing and writes nothing, and the preview says so rather than showing an
+    /// empty table that reads like a sheet with no rows in it.
+    pub present: bool,
+    /// What would happen to each of its rows. Empty when the sheet is absent.
+    pub plan: Option<ImportPlan>,
+}
+
+/// A whole workbook, planned.
+///
+/// Sheet by sheet, **in dependency order**, each one planned against the database as the
+/// sheets before it would leave it — see `Database::rehearse` for why that is the only
+/// truthful answer and how it is obtained without writing anything.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorkbookPlan {
+    /// The school every record lands in.
+    pub school_id: uuid::Uuid,
+    /// One entry per kind the workbook covers, in the order they are applied.
+    pub sheets: Vec<SheetPlan>,
+    /// Every sheet's tally, added up.
+    pub counts: PlanCounts,
+    /// Agreement token over **all** the sheets, recomputed on apply.
+    pub fingerprint: ImportFingerprint,
+}
+
+impl WorkbookPlan {
+    /// Whether Apply may be offered.
+    ///
+    /// All of it or none of it: one sheet's unanswered row blocks the whole workbook,
+    /// because applying the rest would leave the file half-done with no record of which
+    /// half — and the sheets that did apply are the ones the blocked sheet refers to.
+    #[must_use]
+    pub const fn can_apply(&self) -> bool {
+        !self.counts.blocked()
+    }
+
+    /// Computes the fingerprint of an assembled list of sheets.
+    ///
+    /// Over each sheet's own fingerprint, in order, so a change to any row of any sheet
+    /// moves it. Order matters here where it does not within a sheet: the sheets are applied
+    /// in sequence and a different sequence is a different plan.
+    #[must_use]
+    pub fn fingerprint_of(school_id: uuid::Uuid, sheets: &[SheetPlan]) -> ImportFingerprint {
+        use std::fmt::Write as _;
+
+        let mut payload = format!("workbook|{school_id}|");
+        for sheet in sheets {
+            // `write!` to the buffer rather than `push_str(&format!(..))`: the same bytes,
+            // one allocation fewer per sheet, and it cannot fail into a `String`.
+            let _ = writeln!(
+                payload,
+                "{:?}:{}:{}",
+                sheet.kind,
+                sheet.present,
+                sheet
+                    .plan
+                    .as_ref()
+                    .map_or("-", |plan| plan.fingerprint.as_str())
+            );
+        }
+        ImportFingerprint(format!("{:016x}", fnv1a(payload.as_bytes())))
+    }
+}
+
+/// What a workbook import applied, once it had.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorkbookSummary {
+    /// One entry per sheet that was present, in the order they were applied.
+    pub sheets: Vec<ImportSummary>,
+    /// Which kinds the workbook covers but the file did not hold.
+    pub absent: Vec<ImportKind>,
+    /// Everything created across every sheet.
+    pub created: i64,
+    /// Everything changed.
+    pub updated: i64,
+    /// Everything already as the file said.
+    pub unchanged: i64,
+    /// Everything left alone.
+    pub skipped: i64,
+    /// Every warning.
+    pub warnings: i64,
+}
+
 // ============================================================================== export
 
 /// What a school's records look like on their way back out to a spreadsheet.
@@ -1098,6 +1200,40 @@ impl ImportKind {
         Self::SectionRooms,
         Self::SectionResources,
     ];
+
+    /// The kinds one lesson configuration workbook covers, in the order they are applied.
+    ///
+    /// The brief's list exactly: *courses, sections, teachers, attending groups and lesson
+    /// occurrences* — the five a school configures together and was otherwise navigating
+    /// between five screens to enter. One file, one review, one transaction.
+    ///
+    /// Deliberately **not** every kind. A workbook of thirty sheets is a worse version of
+    /// the thirty separate imports, because the one thing it would add is the chance to get
+    /// all thirty wrong at once; and these five are the set with the dependency chain that
+    /// makes separate files tedious — a section names a course, an assignment names a
+    /// section, an occurrence names a section.
+    ///
+    /// Rooms and resources are absent for a different reason: a permitted room list and a
+    /// resource requirement are *narrowings*, and a school enters them once it has seen a
+    /// timetable rather than while first describing its lessons.
+    pub const LESSON_WORKBOOK: &'static [Self] = &[
+        Self::Courses,
+        Self::ClassSections,
+        Self::ClassTeachers,
+        Self::ClassGroups,
+        Self::Activities,
+    ];
+
+    /// The worksheet this kind is read from and written to in a workbook.
+    ///
+    /// The label, which is what [`evara_import`](https://docs.rs)' template writer already
+    /// names a single-kind sheet — so a sheet lifted out of a workbook into its own file
+    /// still has the name the importer looks for, and a school that works one sheet at a
+    /// time is not punished for it.
+    #[must_use]
+    pub const fn sheet_name(self) -> &'static str {
+        self.label()
+    }
 
     /// The part of the setup this kind belongs to.
     #[must_use]

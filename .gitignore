@@ -179,3 +179,7 @@ bench-results/
 
 # Local prompt-run transcripts (kept on disk, never committed)
 docs/prompt-runs/
+
+# Local spike output — scratch HTML and experiments, never committed
+apps/desktop/print-spike/
+spike/

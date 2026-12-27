@@ -50,7 +50,7 @@ mod template;
 
 pub use template::{
     TemplateColumn, TemplateFormat, export_bytes, export_file_name, field_specs, template_bytes,
-    template_columns, template_file_name,
+    template_columns, template_file_name, workbook_bytes, workbook_file_name,
 };
 
 /// What this crate will and will not read.

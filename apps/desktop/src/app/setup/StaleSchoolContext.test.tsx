@@ -218,6 +218,8 @@ function context(): SetupContext {
     schools: [NORTH, SOUTH],
     selectSchool: vi.fn(),
     openSection: vi.fn(),
+    openImport: vi.fn(),
+    pendingImportKind: null,
     reloadSchools: vi.fn(),
   };
 }

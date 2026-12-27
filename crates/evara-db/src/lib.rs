@@ -80,7 +80,7 @@ pub use crate::cloud_sync::SyncedFolder;
 pub use crate::connection::{BUSY_TIMEOUT, PragmaReport};
 pub use crate::error::{DbError, InternalError, Result};
 pub use crate::export::Export;
-pub use crate::import::{Import, report_csv};
+pub use crate::import::{Import, Sheet as ImportSheet, report_csv};
 pub use crate::meta::ProjectIdentity;
 pub use crate::migrations::supported_schema_version;
 pub use crate::repo::availability::{
@@ -606,6 +606,46 @@ impl Database {
         let value = work(&tx)?;
         tx.commit()?;
         Ok(value)
+    }
+
+    /// Runs `work` in a transaction that is **always** rolled back, and returns its value.
+    ///
+    /// # Why this exists, and why it is not a second way to write
+    ///
+    /// A multi-sheet import cannot be previewed any other way. Sheet 2 of a lesson workbook
+    /// names the courses sheet 1 creates, so planning it against the database as it stands
+    /// would report every one of its rows as naming a course that does not exist — a preview
+    /// that is wrong about the thing the user is about to do. Planning it against the
+    /// database *as sheet 1 would leave it* is the only truthful answer, and running the real
+    /// engine is the only way to get that answer without a second implementation of every
+    /// planner that the apply path could then disagree with.
+    ///
+    /// So the rehearsal applies for real and discards the result. The rollback is
+    /// **unconditional** — not "on error", which is what [`Database::write`] does — so there
+    /// is no success path that commits and no argument to get wrong about which is which. A
+    /// caller cannot use this to write, because nothing it writes survives the call.
+    ///
+    /// What *does* survive: nothing in the database, the change feed included, because the
+    /// feed rows the triggers append are in the same transaction and go with it.
+    /// `tests_import::previewing_a_workbook_writes_nothing_at_all` asserts that over both.
+    ///
+    /// # Errors
+    ///
+    /// Propagates whatever `work` returns. An error rolls back for the same reason a success
+    /// does.
+    pub(crate) fn rehearse<T>(
+        &mut self,
+        work: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        if self.read_only {
+            return Err(DbError::ReadOnlyProject);
+        }
+        let tx = self.conn.transaction()?;
+        // Taken before the `?`, so the rollback below happens on both paths rather than only
+        // on the one a reader checks.
+        let value = work(&tx);
+        tx.rollback()?;
+        value
     }
 
     /// Reads with a prepared statement, for repositories.

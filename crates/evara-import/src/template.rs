@@ -319,6 +319,227 @@ fn xlsx_export(table: &ExportTable) -> Result<Vec<u8>, TemplateError> {
         .map_err(|error| write_failed(&error))
 }
 
+/// Writes one workbook holding a sheet per kind.
+///
+/// The consolidated lesson workbook: five sheets a school fills in together — courses,
+/// sections, who teaches them, who attends them, how often they meet — instead of five files
+/// and five trips through the import screen.
+///
+/// `tables` supplies the rows for whichever kinds a school already holds records for; a kind
+/// with no entry gets its headings and one example row, exactly as a template does. So the
+/// same function writes a blank workbook for a school starting out and a filled one for a
+/// school revising what it has, and the two are the same file to the importer.
+///
+/// # Why each sheet is named after its kind
+///
+/// [`ImportKind::sheet_name`] is the label, which is what a single-kind template already
+/// names its sheet. A school that splits one sheet out into its own file therefore has a
+/// file the importer still recognises, and a school that works one sheet at a time is not
+/// punished for it.
+///
+/// # Errors
+///
+/// Only a workbook-writer failure, which has no user-facing cause.
+pub fn workbook_bytes(
+    kinds: &[ImportKind],
+    tables: &[ExportTable],
+) -> Result<Vec<u8>, TemplateError> {
+    use rust_xlsxwriter::{Format, FormatAlign, Workbook};
+
+    let mut workbook = Workbook::new();
+    let heading_format = Format::new()
+        .set_bold()
+        .set_background_color(0x00_EE_EE_EE)
+        .set_align(FormatAlign::Left);
+    let text_format = Format::new().set_num_format("@");
+
+    for kind in kinds {
+        let columns = template_columns(*kind);
+        let rows = tables.iter().find(|table| table.kind == *kind);
+
+        let sheet = workbook.add_worksheet();
+        sheet
+            .set_name(kind.sheet_name())
+            .map_err(|error| TemplateError {
+                detail: error.to_string(),
+            })?;
+
+        for (index, column) in columns.iter().enumerate() {
+            let position = u16::try_from(index).unwrap_or(u16::MAX);
+            sheet
+                .write_string_with_format(0, position, column.heading, &heading_format)
+                .map_err(|error| write_failed(&error))?;
+            let width = f64::from(u16::try_from(column.heading.len().max(14)).unwrap_or(u16::MAX));
+            sheet
+                .set_column_width(position, width + 2.0)
+                .map_err(|error| write_failed(&error))?;
+            if column.is_code {
+                sheet
+                    .set_column_format(position, &text_format)
+                    .map_err(|error| write_failed(&error))?;
+            }
+        }
+
+        match rows {
+            // A school that already holds these gets them, so the workbook is something to
+            // *revise* rather than something to retype.
+            Some(table) => {
+                for (index, row) in table.rows.iter().enumerate() {
+                    let line = u32::try_from(index).unwrap_or(u32::MAX - 1) + 1;
+                    write_row(sheet, columns, &text_format, line, |key| {
+                        row.get(key).map_or("", String::as_str)
+                    })?;
+                }
+            }
+            // A school starting out gets the example, which is the only thing that shows the
+            // *shape* of a value — that a duration is a number of periods and a code is text.
+            None => {
+                write_row(sheet, columns, &text_format, 1, |key| {
+                    columns
+                        .iter()
+                        .find(|column| column.key == key)
+                        .map_or("", |column| column.example)
+                })?;
+            }
+        }
+
+        sheet
+            .set_freeze_panes(1, 0)
+            .map_err(|error| write_failed(&error))?;
+    }
+
+    write_workbook_notes(&mut workbook, kinds, &heading_format)?;
+    workbook
+        .save_to_buffer()
+        .map_err(|error| write_failed(&error))
+}
+
+/// The name a lesson workbook downloads as.
+#[must_use]
+pub fn workbook_file_name() -> String {
+    "evara-lesson-workbook.xlsx".to_owned()
+}
+
+/// Writes one row of a sheet, reading each cell through `value`.
+///
+/// Shared by the filled and the blank case so the **text formatting rule is one rule**: a
+/// code column is written as a string either way, which is what stops an example of `00124`
+/// coming back as `124` in a workbook a school typed over.
+// The returned `&str` borrows from whatever the closure *closes over* — a row's map, or the
+// static column table — and not from the key it is handed. Spelling that lifetime out is
+// what lets one function serve both cases; the elided form would demand the output borrow
+// from the key, which neither caller can satisfy.
+fn write_row<'value>(
+    sheet: &mut rust_xlsxwriter::Worksheet,
+    columns: &[TemplateColumn],
+    text_format: &rust_xlsxwriter::Format,
+    line: u32,
+    value: impl Fn(&str) -> &'value str,
+) -> Result<(), TemplateError> {
+    for (position, column) in columns.iter().enumerate() {
+        let cell = value(column.key);
+        if cell.is_empty() {
+            continue;
+        }
+        let position = u16::try_from(position).unwrap_or(u16::MAX);
+        if column.is_code {
+            sheet
+                .write_string_with_format(line, position, cell, text_format)
+                .map_err(|error| write_failed(&error))?;
+        } else {
+            sheet
+                .write_string(line, position, cell)
+                .map_err(|error| write_failed(&error))?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes the workbook's instructions sheet: what each sheet is, and in what order.
+///
+/// A workbook's own documentation, because the order the sheets are applied in is the one
+/// thing a school cannot work out from the sheets themselves — and getting it wrong is how a
+/// section row ends up naming a course that does not exist yet.
+fn write_workbook_notes(
+    workbook: &mut rust_xlsxwriter::Workbook,
+    kinds: &[ImportKind],
+    heading_format: &rust_xlsxwriter::Format,
+) -> Result<(), TemplateError> {
+    let notes = workbook.add_worksheet();
+    notes
+        .set_name("How to fill this in")
+        .map_err(|error| TemplateError {
+            detail: error.to_string(),
+        })?;
+    for (position, heading) in ["Sheet", "Order", "Needs first"].into_iter().enumerate() {
+        let column = u16::try_from(position).unwrap_or(u16::MAX);
+        notes
+            .write_string_with_format(0, column, heading, heading_format)
+            .map_err(|error| write_failed(&error))?;
+    }
+    notes
+        .set_column_width(0, 24.0)
+        .map_err(|error| write_failed(&error))?;
+    notes
+        .set_column_width(1, 10.0)
+        .map_err(|error| write_failed(&error))?;
+    notes
+        .set_column_width(2, 90.0)
+        .map_err(|error| write_failed(&error))?;
+
+    for (index, kind) in kinds.iter().enumerate() {
+        let row = u32::try_from(index).unwrap_or(u32::MAX - 1) + 1;
+        notes
+            .write_string(row, 0, kind.sheet_name())
+            .map_err(|error| write_failed(&error))?;
+        notes
+            .write_string(row, 1, format!("{}", index + 1))
+            .map_err(|error| write_failed(&error))?;
+        notes
+            .write_string(row, 2, kind.depends_on().unwrap_or("—"))
+            .map_err(|error| write_failed(&error))?;
+    }
+
+    let footer = u32::try_from(kinds.len()).unwrap_or(u32::MAX - 2) + 2;
+    for (offset, (title, body)) in [
+        (
+            "Order",
+            "Evara applies the sheets in the order above, in one go, so a later sheet may \
+             name something an earlier one creates — a class section may name a course this \
+             same workbook adds. Within a sheet the rows may be in any order.",
+        ),
+        (
+            "A sheet you do not need",
+            "Delete it, or leave it empty. A missing sheet is not an error: it means this \
+             workbook has nothing to say about that kind, and nothing is changed for it.",
+        ),
+        (
+            "All or nothing",
+            "If any row of any sheet fails, the whole workbook is undone. There is no \
+             half-imported state to clean up, and importing a corrected file again cannot \
+             create anything twice.",
+        ),
+        (
+            "Identifiers",
+            "Code columns are formatted as text so leading zeros survive. If you retype one, \
+             keep it as text — Evara refuses a code that arrived as a number, because the \
+             zeros are already lost by then.",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = footer + u32::try_from(offset).unwrap_or(0);
+        notes
+            .write_string(row, 0, title)
+            .map_err(|error| write_failed(&error))?;
+        notes
+            .write_string(row, 2, body)
+            .map_err(|error| write_failed(&error))?;
+    }
+    Ok(())
+}
+
 /// Why a template could not be written.
 #[derive(Debug, thiserror::Error)]
 #[error("the template could not be written: {detail}")]

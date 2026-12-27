@@ -267,17 +267,19 @@ fn lessons() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
 /// crosses, but a cell is what a sample row is made of.
 fn spreadsheet_import() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
     use evara_core::import::{
-        Choice, ColumnMapping, FieldSpec, ImportFingerprint, ImportKind, ImportPlan, ImportSummary,
-        PlanCounts, PlannedRow, RowAction, RowDecision, RowFinding, Severity, SourceCell,
-        SourceRow,
+        Choice, ColumnMapping, FieldSpec, ImportFingerprint, ImportGroup, ImportKind, ImportPlan,
+        ImportSummary, PlanCounts, PlannedRow, RowAction, RowDecision, RowFinding, Severity,
+        SheetPlan, SourceCell, SourceRow, WorkbookPlan, WorkbookSummary,
     };
     use evara_desktop_lib::commands::import::{
-        ImportKindView, ImportSourceView, SampleRow, TemplateKindFormat,
+        ExportPreparedView, ImportKindView, ImportSourceView, SampleRow, TemplateKindFormat,
+        WorkbookSheetView, WorkbookSourceView,
     };
 
     contract![
         // What is being imported, and the columns it has.
         ImportKind,
+        ImportGroup,
         FieldSpec,
         ColumnMapping,
         // What a file turned out to hold.
@@ -301,6 +303,15 @@ fn spreadsheet_import() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, Stri
         ImportSourceView,
         SampleRow,
         TemplateKindFormat,
+        // And the other direction. `ExportTable` is deliberately absent: it is held in the
+        // backend on its way to a file and never crosses, exactly as `SourceTable` does not.
+        ExportPreparedView,
+        // The consolidated lesson workbook.
+        WorkbookSourceView,
+        WorkbookSheetView,
+        WorkbookPlan,
+        SheetPlan,
+        WorkbookSummary,
     ]
 }
 

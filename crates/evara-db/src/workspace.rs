@@ -325,6 +325,15 @@ impl Workspace {
         Ok(self.open.as_mut().ok_or(DbError::NoProjectOpen)?.import())
     }
 
+    /// The configuration exporter for the open project.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NoProjectOpen`] if nothing is open.
+    pub fn export(&mut self) -> Result<crate::export::Export<'_>> {
+        Ok(self.open.as_mut().ok_or(DbError::NoProjectOpen)?.export())
+    }
+
     /// The availability repository for the open project.
     ///
     /// # Errors

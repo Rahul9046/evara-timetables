@@ -171,6 +171,8 @@ function context(overrides: Partial<SetupContext> = {}): SetupContext {
     schools: [NORTH, SOUTH],
     selectSchool: vi.fn(),
     openSection: vi.fn(),
+    openImport: vi.fn(),
+    pendingImportKind: null,
     reloadSchools: vi.fn(),
     ...overrides,
   };

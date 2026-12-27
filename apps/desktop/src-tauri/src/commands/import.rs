@@ -48,8 +48,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
 use evara_core::import::{
-    ColumnMapping, FieldSpec, ImportFingerprint, ImportKind, ImportPlan, ImportSummary,
-    RowDecision, SourceTable,
+    ColumnMapping, FieldSpec, ImportFingerprint, ImportGroup, ImportKind, ImportPlan,
+    ImportSummary, RowDecision, SourceTable, WorkbookPlan, WorkbookSummary,
 };
 use evara_db::report_csv;
 use evara_import::{Limits, TemplateFormat};
@@ -69,6 +69,12 @@ use super::workspace;
 #[derive(Debug, Default)]
 pub struct ImportSessions {
     current: Mutex<Option<ImportSession>>,
+    /// The consolidated lesson workbook in progress, if any.
+    ///
+    /// Its own lock rather than a mode of [`ImportSession`]: the two hold different things —
+    /// one parsed table against five — and every command reading the single-kind session
+    /// would otherwise have had to answer which of the two it meant.
+    workbook: Mutex<Option<WorkbookSession>>,
     /// The file last prepared for saving, if any.
     ///
     /// Its own lock rather than a field of [`ImportSession`] because a template is offered
@@ -87,6 +93,9 @@ impl ImportSessions {
     pub fn clear(&self) {
         if let Ok(mut current) = self.current.lock() {
             *current = None;
+        }
+        if let Ok(mut workbook) = self.workbook.lock() {
+            *workbook = None;
         }
         if let Ok(mut prepared) = self.prepared.lock() {
             *prepared = None;
@@ -206,6 +215,15 @@ pub struct ImportKindView {
     pub kind: ImportKind,
     /// What the user reads.
     pub label: &'static str,
+    /// Which part of the setup it belongs to.
+    ///
+    /// Carried so the chooser can group thirty kinds into the six areas the setup
+    /// navigation already uses. Presentation only — nothing in the engine branches on it —
+    /// but the grouping is `ImportKind::group`'s answer rather than a second list in
+    /// TypeScript, for the reason every other projected vocabulary in this application is.
+    pub group: ImportGroup,
+    /// What the group is called.
+    pub group_label: &'static str,
     /// What has to exist first, in the user's words, so the chooser can say so rather
     /// than letting a school import enrolments into courses they have not created.
     pub depends_on: Option<&'static str>,
@@ -225,6 +243,8 @@ pub fn import_kinds() -> SetupResult<Vec<ImportKindView>> {
         .map(|kind| ImportKindView {
             kind: *kind,
             label: kind.label(),
+            group: kind.group(),
+            group_label: kind.group().label(),
             depends_on: kind.depends_on(),
             fields: evara_import::field_specs(*kind),
         })
@@ -383,6 +403,292 @@ pub fn import_report(state: State<'_, AppState>) -> SetupResult<String> {
     Ok(file_name)
 }
 
+/// One sheet of a workbook the backend is holding.
+#[derive(Debug)]
+struct WorkbookSheet {
+    /// What this sheet is.
+    kind: ImportKind,
+    /// The worksheet's name in the file.
+    sheet: String,
+    /// The parsed sheet, or `None` for a kind the file holds no sheet for.
+    table: Option<SourceTable>,
+    /// Evara's suggested mapping, which the interface may override.
+    mapping: ColumnMapping,
+}
+
+/// A workbook that has been read and not yet applied.
+///
+/// Its own session rather than a mode of [`ImportSession`]: the two hold different things —
+/// one table against five — and every command that reads the single-kind session would have
+/// had to answer which it meant. A school has one or the other open, never both, which is
+/// why [`ImportSessions`] clears whichever it is holding when a project closes.
+#[derive(Debug)]
+struct WorkbookSession {
+    /// The file's name, for messages.
+    file_name: String,
+    /// One entry per kind the workbook covers, in the order they are applied.
+    sheets: Vec<WorkbookSheet>,
+}
+
+/// What the interface needs to show a workbook before previewing it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorkbookSourceView {
+    /// The file's name, as the user chose it.
+    pub file_name: String,
+    /// Every worksheet the file holds, named, so a school can see what Evara ignored.
+    pub available_sheets: Vec<String>,
+    /// One entry per kind the workbook covers.
+    pub sheets: Vec<WorkbookSheetView>,
+}
+
+/// One sheet of a workbook, as the interface shows it before a preview.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorkbookSheetView {
+    /// What this sheet is.
+    pub kind: ImportKind,
+    /// What the user reads.
+    pub label: &'static str,
+    /// The worksheet it was read from.
+    pub sheet: String,
+    /// Whether the file held a sheet for this kind at all.
+    pub present: bool,
+    /// How many data rows it holds. Nought for an absent sheet.
+    pub row_count: i64,
+    /// The row the parser stopped at, when the sheet was longer than the limit.
+    pub truncated_at: Option<i64>,
+    /// Which of this kind's required fields the headings did **not** match.
+    ///
+    /// The one thing a school has to act on before previewing, and the reason the workbook
+    /// does not offer a column mapper: five mappers is five times the work of fixing five
+    /// headings, and the headings are Evara's own in a file Evara wrote. So a mismatch is
+    /// reported as *"this sheet is missing these columns"* and the remedy is the template.
+    pub unmatched_required: Vec<&'static str>,
+}
+
+/// What an export produced, before it is written anywhere.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ExportPreparedView {
+    /// The name to suggest in the save dialogue.
+    pub file_name: String,
+    /// How many records it holds.
+    ///
+    /// Reported so the interface can say *"12 rooms"* before the dialogue opens, and so
+    /// **nought** reads as the answer it is — a school with no resources exports headings
+    /// and no rows, which is correct and is not a failure.
+    pub row_count: i64,
+}
+
+/// Prepares an export of one kind for one school, and returns the name to suggest.
+///
+/// Followed by [`import_save`] once the user has chosen where it goes — the same two-step
+/// arrangement a template has, and for the same reason: the dialogue needs a name before it
+/// opens, and the bytes never need to cross the IPC boundary at all.
+///
+/// Writes nothing to the project. An export is something a school does *while* deciding
+/// whether to change anything.
+///
+/// # Errors
+///
+/// - [`SetupError`] converted from [`evara_db::DbError`] if nothing is open or the school
+///   does not exist.
+/// - [`SetupError::Failed`] if the workbook writer fails, which has no user-facing cause.
+#[tauri::command]
+pub fn export_prepare(
+    state: State<'_, AppState>,
+    school_id: Uuid,
+    kind: ImportKind,
+    format: TemplateKindFormat,
+) -> SetupResult<ExportPreparedView> {
+    let format = TemplateFormat::from(format);
+    let table = {
+        let mut ws = workspace(&state)?;
+        ws.export()?.table(school_id, kind)?
+    };
+    let row_count = i64::try_from(table.row_count()).unwrap_or(i64::MAX);
+
+    let bytes = evara_import::export_bytes(&table, format).map_err(|error| SetupError::Failed {
+        // The writer's own words. It writes to memory and has no path to leak.
+        message: format!("That export could not be prepared. {error}"),
+    })?;
+    let file_name = evara_import::export_file_name(kind, format);
+    prepare(&state, &file_name, bytes)?;
+
+    Ok(ExportPreparedView {
+        file_name,
+        row_count,
+    })
+}
+
+// ------------------------------------------------------------- the lesson workbook
+
+/// Prepares the consolidated lesson workbook, and returns the name to suggest.
+///
+/// Filled with what the school already holds, so it is something to *revise* rather than
+/// something to retype; a kind the school holds none of gets its headings and one example,
+/// exactly as a template does. One function serves both because the two are the same file
+/// to the importer — see `evara_import::workbook_bytes`.
+///
+/// # Errors
+///
+/// Converted from [`evara_db::DbError`] if nothing is open or the school does not exist, and
+/// [`SetupError::Failed`] if the workbook writer fails.
+#[tauri::command]
+pub fn workbook_template(
+    state: State<'_, AppState>,
+    school_id: Uuid,
+) -> SetupResult<ExportPreparedView> {
+    let tables = {
+        let mut ws = workspace(&state)?;
+        let mut tables = Vec::with_capacity(ImportKind::LESSON_WORKBOOK.len());
+        for kind in ImportKind::LESSON_WORKBOOK {
+            tables.push(ws.export()?.table(school_id, *kind)?);
+        }
+        tables
+    };
+    let row_count = tables
+        .iter()
+        .map(|table| i64::try_from(table.row_count()).unwrap_or(i64::MAX))
+        .sum();
+
+    let bytes = evara_import::workbook_bytes(ImportKind::LESSON_WORKBOOK, &tables).map_err(
+        |error| SetupError::Failed {
+            message: format!("That workbook could not be prepared. {error}"),
+        },
+    )?;
+    let file_name = evara_import::workbook_file_name();
+    prepare(&state, &file_name, bytes)?;
+
+    Ok(ExportPreparedView {
+        file_name,
+        row_count,
+    })
+}
+
+/// Reads a chosen workbook and starts a workbook session, replacing any already in progress.
+///
+/// Each of [`ImportKind::LESSON_WORKBOOK`]'s kinds is looked for **by sheet name**, which is
+/// the kind's own label and is what both the template and a single-kind export write. A
+/// worksheet the workbook does not hold is not an error — see
+/// [`evara_core::import::SheetPlan::present`].
+///
+/// # Errors
+///
+/// [`SetupError::Invalid`] if the file cannot be read at all, with the parser's own words.
+#[tauri::command]
+pub fn workbook_begin(
+    state: State<'_, AppState>,
+    file_name: String,
+    base64: String,
+) -> SetupResult<WorkbookSourceView> {
+    let bytes = decode_base64(&base64)?;
+
+    // Read once to learn which worksheets the file holds, through whichever sheet the parser
+    // lands on first. A file with no readable sheet at all is refused here, with the reason.
+    let first = read_table(&file_name, &bytes, None)?;
+    let available_sheets = first.available_sheets.clone();
+
+    let mut sheets = Vec::with_capacity(ImportKind::LESSON_WORKBOOK.len());
+    for kind in ImportKind::LESSON_WORKBOOK {
+        let name = kind.sheet_name();
+        // A sheet that is absent and a sheet that is present but empty are told apart by the
+        // *list*, not by whether the read failed: an empty sheet has no header row and the
+        // parser refuses it, and reporting that as "absent" is the honest answer for both —
+        // a school that deleted a sheet and one that left it blank meant the same thing.
+        let table = if available_sheets.iter().any(|held| held == name) {
+            read_table(&file_name, &bytes, Some(name)).ok()
+        } else {
+            None
+        };
+        let mapping = table
+            .as_ref()
+            .map(|table| evara_import::suggest_mapping(*kind, &table.headers))
+            .unwrap_or_default();
+        sheets.push(WorkbookSheet {
+            kind: *kind,
+            sheet: name.to_owned(),
+            table,
+            mapping,
+        });
+    }
+
+    let view = workbook_view(&file_name, &available_sheets, &sheets);
+    let mut current = workbooks(&state)?;
+    *current = Some(WorkbookSession { file_name, sheets });
+    Ok(view)
+}
+
+/// The workbook as it stands, or `null`.
+///
+/// Read on mount so a school switch — which remounts the section — can restore the preview
+/// rather than asking for the file again. ADR 0023's case, and the same answer
+/// [`import_current`] gives.
+#[tauri::command]
+pub fn workbook_current(state: State<'_, AppState>) -> SetupResult<Option<WorkbookSourceView>> {
+    let current = workbooks(&state)?;
+    Ok(current
+        .as_ref()
+        .map(|session| workbook_view(&session.file_name, &[], &session.sheets)))
+}
+
+/// Builds a preview of the whole workbook. **Writes nothing.**
+///
+/// # Errors
+///
+/// - [`SetupError::Invalid`] if no workbook is open, or a sheet's headings do not carry a
+///   required column — named with the sheet, because five sheets make an unnamed one
+///   unactionable.
+/// - Converted from [`evara_db::DbError`] otherwise.
+#[tauri::command]
+pub fn workbook_preview(
+    state: State<'_, AppState>,
+    school_id: Uuid,
+    decisions: Vec<RowDecision>,
+) -> SetupResult<WorkbookPlan> {
+    let session = workbooks(&state)?;
+    let held = session.as_ref().ok_or_else(no_workbook)?;
+    let sheets = borrow_sheets(held);
+    let mut ws = workspace(&state)?;
+    Ok(ws.import()?.plan_workbook(school_id, &sheets, &decisions)?)
+}
+
+/// Applies a previewed workbook, in one transaction.
+///
+/// Every sheet or none of them.
+///
+/// # Errors
+///
+/// - [`SetupError::Invalid`] if no workbook is open.
+/// - `kind: "reviewRequired"` if any sheet's plan has moved since the preview, with
+///   **nothing written**.
+#[tauri::command]
+pub fn workbook_apply(
+    state: State<'_, AppState>,
+    school_id: Uuid,
+    decisions: Vec<RowDecision>,
+    fingerprint: ImportFingerprint,
+) -> SetupResult<WorkbookSummary> {
+    let session = workbooks(&state)?;
+    let held = session.as_ref().ok_or_else(no_workbook)?;
+    let sheets = borrow_sheets(held);
+    let mut ws = workspace(&state)?;
+    Ok(ws
+        .import()?
+        .apply_workbook(school_id, &sheets, &decisions, &fingerprint)?)
+}
+
+/// Ends the workbook session and forgets the file.
+#[tauri::command]
+pub fn workbook_cancel(state: State<'_, AppState>) -> SetupResult<bool> {
+    let mut current = workbooks(&state)?;
+    Ok(current.take().is_some())
+}
+
 /// Writes the file last prepared, to a path the user chose in a save dialogue.
 ///
 /// Takes no content. See [`PreparedFile`].
@@ -429,6 +735,83 @@ fn sessions<'a>(
     state: &'a State<'_, AppState>,
 ) -> SetupResult<std::sync::MutexGuard<'a, Option<ImportSession>>> {
     state.imports.current.lock().map_err(|_| poisoned())
+}
+
+/// Locks the workbook session.
+fn workbooks<'a>(
+    state: &'a State<'_, AppState>,
+) -> SetupResult<std::sync::MutexGuard<'a, Option<WorkbookSession>>> {
+    state.imports.workbook.lock().map_err(|_| poisoned())
+}
+
+/// Borrows a held workbook into the shape the engine takes.
+///
+/// Its own function because both the preview and the apply need it and neither may build the
+/// list differently: the **order** is `ImportKind::LESSON_WORKBOOK`'s, which is the order the
+/// sheets are applied in, and a list assembled twice is a list that can be assembled twice
+/// differently.
+fn borrow_sheets(session: &WorkbookSession) -> Vec<evara_db::ImportSheet<'_>> {
+    session
+        .sheets
+        .iter()
+        .map(|sheet| evara_db::ImportSheet {
+            kind: sheet.kind,
+            sheet: &sheet.sheet,
+            table: sheet.table.as_ref(),
+            mapping: sheet.table.as_ref().map(|_| &sheet.mapping),
+        })
+        .collect()
+}
+
+/// What the interface shows for a held workbook.
+///
+/// `available_sheets` is empty when restoring a session: the list is a property of the file
+/// as it was read, and the session keeps the sheets rather than the whole workbook. An empty
+/// list reads as *"not stated"* in the interface rather than as *"no sheets"*, which is why
+/// it is the restore path that has it and not the read path.
+fn workbook_view(
+    file_name: &str,
+    available_sheets: &[String],
+    sheets: &[WorkbookSheet],
+) -> WorkbookSourceView {
+    WorkbookSourceView {
+        file_name: file_name.to_owned(),
+        available_sheets: available_sheets.to_vec(),
+        sheets: sheets
+            .iter()
+            .map(|sheet| WorkbookSheetView {
+                kind: sheet.kind,
+                label: sheet.kind.label(),
+                sheet: sheet.sheet.clone(),
+                present: sheet.table.is_some(),
+                row_count: sheet
+                    .table
+                    .as_ref()
+                    .map_or(0, |table| i64::try_from(table.row_count()).unwrap_or(i64::MAX)),
+                truncated_at: sheet.table.as_ref().and_then(|table| table.truncated_at),
+                unmatched_required: sheet
+                    .table
+                    .as_ref()
+                    .map(|_| {
+                        evara_import::field_specs(sheet.kind)
+                            .into_iter()
+                            .filter(|field| {
+                                field.required && sheet.mapping.column_of(field.key).is_none()
+                            })
+                            .map(|field| field.label)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            })
+            .collect(),
+    }
+}
+
+/// What to say when a workbook command arrives with no workbook open.
+fn no_workbook() -> SetupError {
+    SetupError::Invalid {
+        message: "No workbook is open. Choose a lesson workbook and try again.".to_owned(),
+    }
 }
 
 /// Holds bytes for the next [`import_save`].

@@ -44,7 +44,8 @@
 
 use evara_core::import::{
     Choice, ColumnMapping, ImportFingerprint, ImportKind, ImportPlan, ImportSummary, PlanCounts,
-    PlannedRow, RowAction, RowDecision, RowFinding, Severity, SourceCell, SourceTable,
+    PlannedRow, RowAction, RowDecision, RowFinding, Severity, SheetPlan, SourceCell, SourceTable,
+    WorkbookPlan, WorkbookSummary,
 };
 use rusqlite::{Connection, Transaction};
 use uuid::Uuid;
@@ -872,6 +873,7 @@ fn clock_time(raw: &str) -> Option<String> {
 /// Built by the planner and executed by [`execute`]. Deliberately a *resolved* description
 /// — every reference is already a `Uuid` — so the executor does no lookups and cannot
 /// disagree with what the preview said.
+#[derive(Clone)]
 pub(crate) enum Intent {
     /// A new campus.
     CreateCampus {
@@ -1499,4 +1501,238 @@ fn insert_link(
     )
     .map_err(|error| crate::repo::translate(error, entity))?;
     Ok(())
+}
+
+// =========================================================================== workbook
+
+/// One sheet of a workbook, as the caller found it in the file.
+///
+/// `table` and `mapping` are `None` for a kind the workbook does not hold a sheet for,
+/// which is an ordinary state rather than an error — see [`SheetPlan::present`].
+#[derive(Debug, Clone, Copy)]
+pub struct Sheet<'a> {
+    /// What this sheet is.
+    pub kind: ImportKind,
+    /// The worksheet's name, for the preview.
+    pub sheet: &'a str,
+    /// The parsed sheet, or `None` if the file has no sheet for this kind.
+    pub table: Option<&'a SourceTable>,
+    /// Which column fills which field.
+    pub mapping: Option<&'a ColumnMapping>,
+}
+
+impl Import<'_> {
+    /// Plans a whole workbook, sheet by sheet, in the order the sheets are given.
+    ///
+    /// # Why this is not a loop over [`Import::plan`]
+    ///
+    /// Because the sheets depend on one another. The **Class sections** sheet names the
+    /// courses the **Courses** sheet creates, so planning it against the database as it
+    /// stands would report every one of its rows as naming a course that does not exist —
+    /// a preview that is confidently wrong about the thing the user is about to do.
+    ///
+    /// So each sheet is planned against the database **as the sheets before it would leave
+    /// it**: the plan is built, its intents are executed, and the next sheet is planned
+    /// against the result. The whole sequence runs inside `Database::rehearse`, which rolls
+    /// back unconditionally — so the preview is computed by the real engine, against real
+    /// intermediate state, and **writes nothing**.
+    ///
+    /// That is also what makes the preview and the apply agree: they are the same code
+    /// path, differing only in whether the transaction is committed.
+    ///
+    /// # Errors
+    ///
+    /// - [`DbError::Invalid`] if a sheet's mapping is incomplete or maps one column twice.
+    ///   The sheet is named, because "a required column is missing" is unactionable when
+    ///   five sheets are in play.
+    /// - [`DbError::NotFound`] if the school does not exist.
+    /// - [`DbError::ReadOnlyProject`] if the project was opened for inspection.
+    /// - Any database failure.
+    pub fn plan_workbook(
+        &mut self,
+        school_id: Uuid,
+        sheets: &[Sheet<'_>],
+        decisions: &[RowDecision],
+    ) -> Result<WorkbookPlan> {
+        self.db.rehearse(|tx| {
+            require_school(tx, school_id)?;
+            let planned = plan_sheets(tx, school_id, sheets, decisions)?;
+            Ok(assemble_workbook(school_id, planned))
+        })
+    }
+
+    /// Applies an approved workbook, in **one** transaction.
+    ///
+    /// Every sheet or none of them. A workbook that created forty courses and then failed on
+    /// the eleventh class section leaves no courses, which is the whole of ADR 0030 §5
+    /// applied to a file with five sheets in it rather than one.
+    ///
+    /// The plan is rebuilt inside the writing transaction and the fingerprint compared, for
+    /// the reason [`Import::apply`] gives — and here the recomputation matters more, not
+    /// less: five sheets is five times as much for somebody in another window to have
+    /// changed underneath.
+    ///
+    /// # Errors
+    ///
+    /// - [`DbError::ReviewRequired`] if any sheet's plan has moved since it was shown. The
+    ///   project is untouched.
+    /// - [`DbError::Invalid`] if any sheet still holds an unresolved error or conflict.
+    /// - Any constraint failure from any row, which rolls **every** sheet back.
+    pub fn apply_workbook(
+        &mut self,
+        school_id: Uuid,
+        sheets: &[Sheet<'_>],
+        decisions: &[RowDecision],
+        expected: &ImportFingerprint,
+    ) -> Result<WorkbookSummary> {
+        self.db.write(|tx| {
+            require_school(tx, school_id)?;
+            let planned = plan_sheets(tx, school_id, sheets, decisions)?;
+            let plan = assemble_workbook(school_id, planned);
+
+            if &plan.fingerprint != expected {
+                return Err(DbError::ReviewRequired {
+                    reviewed: expected.to_string(),
+                    current: plan.fingerprint.to_string(),
+                });
+            }
+            if plan.counts.blocked() {
+                return Err(DbError::Invalid {
+                    message: "This workbook still has rows that need attention. Resolve \
+                              them in the preview and try again."
+                        .to_owned(),
+                });
+            }
+
+            Ok(summarise_workbook(plan))
+        })
+    }
+}
+
+/// Plans and executes every sheet, in order, inside the caller's transaction.
+///
+/// Executing during a *plan* is what the rehearsal is for: see [`Import::plan_workbook`].
+fn plan_sheets(
+    tx: &Transaction<'_>,
+    school_id: Uuid,
+    sheets: &[Sheet<'_>],
+    decisions: &[RowDecision],
+) -> Result<Vec<SheetPlan>> {
+    let mut planned = Vec::with_capacity(sheets.len());
+
+    for sheet in sheets {
+        let (Some(table), Some(mapping)) = (sheet.table, sheet.mapping) else {
+            planned.push(SheetPlan {
+                kind: sheet.kind,
+                sheet: sheet.sheet.to_owned(),
+                present: false,
+                plan: None,
+            });
+            continue;
+        };
+
+        let request = Request {
+            school_id,
+            kind: sheet.kind,
+            table,
+            mapping,
+            decisions,
+        };
+        check_mapping(&request).map_err(|error| name_the_sheet(sheet.kind, error))?;
+
+        let built = build(tx, &request)?;
+        // Taken before `assemble` consumes them into the plan's rows, so the sheets after
+        // this one are planned against what this one would do. The plan is still the same
+        // plan the apply path computes, because this *is* the apply path.
+        let intents: Vec<Intent> = built.iter().filter_map(|item| item.intent.clone()).collect();
+        let plan = assemble(&request, built);
+
+        // A blocked sheet's intents are not executed, so the sheets after it see the
+        // database unchanged by it. That is the honest answer: the user has to resolve it,
+        // and resolving it may change what it creates.
+        if !plan.counts.blocked() {
+            for intent in &intents {
+                execute(tx, school_id, intent)?;
+            }
+        }
+
+        planned.push(SheetPlan {
+            kind: sheet.kind,
+            sheet: sheet.sheet.to_owned(),
+            present: true,
+            plan: Some(plan),
+        });
+    }
+
+    Ok(planned)
+}
+
+/// Adds a sheet's name to a mapping refusal.
+///
+/// "This import still needs a column for: courseCode" is actionable for one file and not for
+/// five. Only the wording changes; the error keeps its kind, so a caller matching on
+/// [`DbError::Invalid`] is unaffected.
+fn name_the_sheet(kind: ImportKind, error: DbError) -> DbError {
+    match error {
+        DbError::Invalid { message } => DbError::Invalid {
+            message: format!("On the “{}” sheet: {message}", kind.sheet_name()),
+        },
+        other => other,
+    }
+}
+
+/// Adds the sheets' tallies up and fingerprints the whole thing.
+fn assemble_workbook(school_id: Uuid, sheets: Vec<SheetPlan>) -> WorkbookPlan {
+    let mut counts = PlanCounts::default();
+    for plan in sheets.iter().filter_map(|sheet| sheet.plan.as_ref()) {
+        counts.create += plan.counts.create;
+        counts.update += plan.counts.update;
+        counts.unchanged += plan.counts.unchanged;
+        counts.skipped += plan.counts.skipped;
+        counts.conflict += plan.counts.conflict;
+        counts.invalid += plan.counts.invalid;
+        counts.warnings += plan.counts.warnings;
+    }
+    WorkbookPlan {
+        school_id,
+        fingerprint: WorkbookPlan::fingerprint_of(school_id, &sheets),
+        sheets,
+        counts,
+    }
+}
+
+/// Turns an applied workbook plan into what to tell the user.
+fn summarise_workbook(plan: WorkbookPlan) -> WorkbookSummary {
+    let mut summary = WorkbookSummary {
+        sheets: Vec::new(),
+        absent: Vec::new(),
+        created: 0,
+        updated: 0,
+        unchanged: 0,
+        skipped: 0,
+        warnings: 0,
+    };
+
+    for sheet in plan.sheets {
+        let Some(each) = sheet.plan else {
+            summary.absent.push(sheet.kind);
+            continue;
+        };
+        summary.created += each.counts.create;
+        summary.updated += each.counts.update;
+        summary.unchanged += each.counts.unchanged;
+        summary.skipped += each.counts.skipped;
+        summary.warnings += each.counts.warnings;
+        summary.sheets.push(ImportSummary {
+            kind: sheet.kind,
+            created: each.counts.create,
+            updated: each.counts.update,
+            unchanged: each.counts.unchanged,
+            skipped: each.counts.skipped,
+            warnings: each.counts.warnings,
+            rows_processed: each.counts.total(),
+            rows: each.rows,
+        });
+    }
+    summary
 }
