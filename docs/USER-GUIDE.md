@@ -81,9 +81,9 @@ Lessons are a chain: a **subject** has **courses**, a course has **class section
 classes), and a section has **lessons** — the periods it needs each cycle. You can type these in
 under **Lessons**, or import them, which is far faster for a real school.
 
-**School Setup ▸ Import data** handles ten kinds of record, each as its own file: teachers,
-students, departments, subjects, courses, class sections, class teachers, class groups, class
-enrolments and activities. Import them in that order — Evara invents nothing, so what a row
+**School Setup ▸ Import data** handles **thirty** kinds of record — everything from campuses,
+rooms and bell schedules through to lines and required resources — each as its own file. Import
+them in the order §2 of [IMPORT.md](IMPORT.md) lists, because Evara invents nothing: what a row
 refers to must already exist.
 
 1. Choose what you are importing.
@@ -95,12 +95,21 @@ refers to must already exist.
    what it cannot resolve.
 4. Apply it. Either every row lands or none does.
 
+You do not have to start from a blank template. **Every setup section that is about an
+importable record type has a Bulk data bar**, offering import, **export** and a blank template
+for that record type. Export what the school already holds, change the cells you meant to
+change, and bring the file back: an export is the import read backwards, so a file that comes
+out and goes straight back in changes nothing at all.
+
+**School Setup ▸ Lesson workbook** is the shortcut for the part that is five files: courses,
+class sections, class teachers, class groups and lesson occurrences, as **one** workbook with
+five sheets, one review and one transaction. A class section may name a course the same
+workbook adds. There is no column-mapping step, because the headings are Evara's own — if a
+sheet's headings are wrong, the one-kind import above has the full mapper.
+
 A worked example to practise on is [acceptance/sample-school/](acceptance/sample-school/) — a
 synthetic secondary school with two year levels, nine subjects, 39 classes and 117 periods a
 cycle. [IMPORT.md](IMPORT.md) is the full reference.
-
-> **Student groups, rooms and resources are not importable.** They are entered on their own
-> sections. For the sample school that is nine groups and about eleven rooms.
 
 ## 4. Lines, related lessons, rooms and equipment
 
@@ -279,7 +288,7 @@ things to report. Please say so in the title.
 | | |
 | --- | --- |
 | [INSTALLATION.md](INSTALLATION.md) | Installing, verifying, upgrading, uninstalling, where data lives |
-| [IMPORT.md](IMPORT.md) | Spreadsheet import in full |
+| [IMPORT.md](IMPORT.md) | Spreadsheet import and export in full |
 | [CONSTRAINTS.md](CONSTRAINTS.md) | Every scheduling rule, and what each one checks |
 | [TIMETABLE-OUTPUT.md](TIMETABLE-OUTPUT.md) | What a CSV, a workbook and a printed page contain |
 | [PROJECT-FORMAT.md](PROJECT-FORMAT.md) | Export, import, and the `.evara` format |

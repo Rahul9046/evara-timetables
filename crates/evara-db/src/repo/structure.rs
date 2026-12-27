@@ -811,7 +811,8 @@ fn require_may_unshare(
 
 // ---------------------------------------------------------------------------- campus
 
-pub(crate) const CAMPUS_COLUMNS: &str = "id, school_id, name, code, address, created_at, updated_at, rev";
+pub(crate) const CAMPUS_COLUMNS: &str =
+    "id, school_id, name, code, address, created_at, updated_at, rev";
 
 impl Structure<'_> {
     /// Creates a campus.
@@ -1625,8 +1626,7 @@ impl Structure<'_> {
         let stamp = Stamp::new();
         let extra = others(shared_with, input.campus_id);
 
-        self.db
-            .write(|tx| insert_room(tx, &stamp, input, &extra))?;
+        self.db.write(|tx| insert_room(tx, &stamp, input, &extra))?;
         self.room(stamp.id)?
             .ok_or(DbError::NotFound { entity: "room" })
     }

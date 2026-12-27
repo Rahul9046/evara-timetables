@@ -125,7 +125,7 @@ sidecar process.
 | --- | --- |
 | [USER-GUIDE.md](docs/USER-GUIDE.md) | From installing to a finished timetable, in order |
 | [INSTALLATION.md](docs/INSTALLATION.md) | Downloads, verification, upgrading, uninstalling, where data lives |
-| [IMPORT.md](docs/IMPORT.md) | Importing a roster from a spreadsheet |
+| [IMPORT.md](docs/IMPORT.md) | Bulk configuration: spreadsheets in and out |
 | [CONSTRAINTS.md](docs/CONSTRAINTS.md) | Every scheduling rule and what it checks |
 | [TIMETABLE-OUTPUT.md](docs/TIMETABLE-OUTPUT.md) | What a CSV, workbook and printed page contain |
 | [PROJECT-FORMAT.md](docs/PROJECT-FORMAT.md) | The portable `.evara` format: export, import, integrity |

@@ -556,11 +556,12 @@ pub fn workbook_template(
         .map(|table| i64::try_from(table.row_count()).unwrap_or(i64::MAX))
         .sum();
 
-    let bytes = evara_import::workbook_bytes(ImportKind::LESSON_WORKBOOK, &tables).map_err(
-        |error| SetupError::Failed {
-            message: format!("That workbook could not be prepared. {error}"),
-        },
-    )?;
+    let bytes =
+        evara_import::workbook_bytes(ImportKind::LESSON_WORKBOOK, &tables).map_err(|error| {
+            SetupError::Failed {
+                message: format!("That workbook could not be prepared. {error}"),
+            }
+        })?;
     let file_name = evara_import::workbook_file_name();
     prepare(&state, &file_name, bytes)?;
 
@@ -784,10 +785,9 @@ fn workbook_view(
                 label: sheet.kind.label(),
                 sheet: sheet.sheet.clone(),
                 present: sheet.table.is_some(),
-                row_count: sheet
-                    .table
-                    .as_ref()
-                    .map_or(0, |table| i64::try_from(table.row_count()).unwrap_or(i64::MAX)),
+                row_count: sheet.table.as_ref().map_or(0, |table| {
+                    i64::try_from(table.row_count()).unwrap_or(i64::MAX)
+                }),
                 truncated_at: sheet.table.as_ref().and_then(|table| table.truncated_at),
                 unmatched_required: sheet
                     .table

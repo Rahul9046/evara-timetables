@@ -1,0 +1,9 @@
+Bell Schedule,Position,Period Label,Starts At,Ends At,Period Kind,Counts as Load
+Standard Day,1,Period 1,08:40,09:35,Teaching,Yes
+Standard Day,2,Period 2,09:35,10:30,Teaching,Yes
+Standard Day,3,Morning Break,10:30,10:50,Break,No
+Standard Day,4,Period 3,10:50,11:45,Teaching,Yes
+Standard Day,5,Period 4,11:45,12:40,Teaching,Yes
+Standard Day,6,Lunch,12:40,13:25,Break,No
+Standard Day,7,Period 5,13:25,14:20,Teaching,Yes
+Standard Day,8,Period 6,14:20,15:15,Teaching,Yes

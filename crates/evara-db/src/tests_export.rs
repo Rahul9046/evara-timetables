@@ -40,7 +40,9 @@ use crate::repo::structure::{
     AcademicYearInput, BuildingInput, CampusInput, ResourceInput, RoomInput, RoomTypeInput,
     SchoolInput, TermInput,
 };
-use crate::repo::time_model::{CycleInput, CycleKind, PeriodInput, PeriodKind, PeriodStructureInput};
+use crate::repo::time_model::{
+    CycleInput, CycleKind, PeriodInput, PeriodKind, PeriodStructureInput,
+};
 use crate::workspace::Workspace;
 use crate::{Database, PROJECT_EXTENSION};
 
@@ -349,7 +351,13 @@ impl Populated {
             .expect("membership");
 
         // --- the lessons ----------------------------------------------------------------
-        let maths = this.course(school, subject, "Year 9 Mathematics", "9MAT", Some(room_type));
+        let maths = this.course(
+            school,
+            subject,
+            "Year 9 Mathematics",
+            "9MAT",
+            Some(room_type),
+        );
         let sciences = this.course(school, science, "Year 9 Science", "9SCI", None);
         let maths_a = this.section(school, maths, "A", "9MAT-A", Some(campus));
         let science_a = this.section(school, sciences, "A", "9SCI-A", Some(campus));

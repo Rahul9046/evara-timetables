@@ -239,7 +239,6 @@ impl GroupKind {
             Self::TeachingSet => "TEACHING_SET",
         }
     }
-
 }
 
 impl super::row::FromColumn for GroupKind {
@@ -268,7 +267,8 @@ impl super::row::FromColumn for GroupKind {
 
 // ------------------------------------------------------------------------ year level
 
-pub(crate) const YEAR_LEVEL_COLUMNS: &str = "id, school_id, name, ordinal, created_at, updated_at, rev";
+pub(crate) const YEAR_LEVEL_COLUMNS: &str =
+    "id, school_id, name, ordinal, created_at, updated_at, rev";
 
 impl People<'_> {
     /// Creates a year level.

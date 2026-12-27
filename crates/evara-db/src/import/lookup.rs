@@ -780,11 +780,7 @@ pub(super) fn room_type_record(
 }
 
 /// A room of one campus, by code or by name.
-pub(super) fn room_record(
-    conn: &Connection,
-    campus_id: Uuid,
-    needle: &str,
-) -> Result<Found<Room>> {
+pub(super) fn room_record(conn: &Connection, campus_id: Uuid, needle: &str) -> Result<Found<Room>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {ROOM_COLUMNS} FROM room WHERE campus_id = ? ORDER BY code, id"
     ))?;
@@ -990,11 +986,7 @@ pub(super) fn year_level_record(
 // ========================================================================= structures
 
 /// A line of one school, by code or by name.
-pub(super) fn line_record(
-    conn: &Connection,
-    school_id: Uuid,
-    needle: &str,
-) -> Result<Found<Line>> {
+pub(super) fn line_record(conn: &Connection, school_id: Uuid, needle: &str) -> Result<Found<Line>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {LINE_COLUMNS} FROM line WHERE school_id = ? ORDER BY name, id"
     ))?;

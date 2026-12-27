@@ -759,3 +759,7 @@ mod tests_constraints;
 /// An export is the import read backwards, and the round trip is inert.
 #[cfg(test)]
 mod tests_export;
+
+/// The shipped acceptance dataset, imported end to end and then imported again.
+#[cfg(test)]
+mod tests_sample_school;

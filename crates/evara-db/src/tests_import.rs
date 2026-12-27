@@ -1707,20 +1707,25 @@ fn two_rows_of_the_same_lesson_shape_are_still_a_duplicate() {
     ];
     let twice = table(
         &fields,
-        &[
-            &["9MAT", "9MAT-A", "1", "4"],
-            &["9MAT", "9MAT-A", "1", "4"],
-        ],
+        &[&["9MAT", "9MAT-A", "1", "4"], &["9MAT", "9MAT-A", "1", "4"]],
     );
     let plan = fixture
         .db()
         .import()
-        .plan(north, ImportKind::Activities, &twice, &mapping(&fields), &[])
+        .plan(
+            north,
+            ImportKind::Activities,
+            &twice,
+            &mapping(&fields),
+            &[],
+        )
         .expect("plan");
     assert_eq!(plan.counts.invalid, 1, "{:?}", plan.rows);
     assert_eq!(plan.rows[1].action, RowAction::Invalid);
     assert!(
-        plan.rows[1].findings[0].message.contains("row 2 of this file"),
+        plan.rows[1].findings[0]
+            .message
+            .contains("row 2 of this file"),
         "{:?}",
         plan.rows[1].findings
     );
@@ -2370,10 +2375,7 @@ fn lesson_workbook() -> Vec<OwnedSheet> {
         (
             ImportKind::ClassTeachers,
             &["courseCode", "sectionCode", "teacherCode"],
-            &[
-                &["9MAT", "9MAT-A", "T-0007"],
-                &["9SCI", "9SCI-A", "T-0007"],
-            ],
+            &[&["9MAT", "9MAT-A", "T-0007"], &["9SCI", "9SCI-A", "T-0007"]],
         ),
         (
             ImportKind::ClassGroups,
@@ -2382,11 +2384,13 @@ fn lesson_workbook() -> Vec<OwnedSheet> {
         ),
         (
             ImportKind::Activities,
-            &["courseCode", "sectionCode", "durationPeriods", "occurrences"],
             &[
-                &["9MAT", "9MAT-A", "1", "4"],
-                &["9SCI", "9SCI-A", "2", "2"],
+                "courseCode",
+                "sectionCode",
+                "durationPeriods",
+                "occurrences",
             ],
+            &[&["9MAT", "9MAT-A", "1", "4"], &["9SCI", "9SCI-A", "2", "2"]],
         ),
     ])
 }
@@ -2531,10 +2535,20 @@ fn one_bad_row_on_the_last_sheet_leaves_none_of_the_earlier_ones() {
     owned[4] = (
         ImportKind::Activities,
         table(
-            &["courseCode", "sectionCode", "durationPeriods", "occurrences"],
+            &[
+                "courseCode",
+                "sectionCode",
+                "durationPeriods",
+                "occurrences",
+            ],
             &[&["9MAT", "9MAT-Z", "1", "4"]],
         ),
-        mapping(&["courseCode", "sectionCode", "durationPeriods", "occurrences"]),
+        mapping(&[
+            "courseCode",
+            "sectionCode",
+            "durationPeriods",
+            "occurrences",
+        ]),
     );
     let borrowed = as_sheets(&owned);
 

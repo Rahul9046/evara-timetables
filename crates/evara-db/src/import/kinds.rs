@@ -2622,7 +2622,13 @@ fn resources(
         return Ok(invalid(row, label));
     }
 
-    let campus_id = resolve_one(conn, row, school_id, campus_key.as_deref(), Reference::Campus)?;
+    let campus_id = resolve_one(
+        conn,
+        row,
+        school_id,
+        campus_key.as_deref(),
+        Reference::Campus,
+    )?;
     if let Some(quantity) = quantity
         && quantity < 1
     {
@@ -3157,7 +3163,13 @@ fn bell_schedules(
         return Ok(invalid(row, label));
     }
 
-    let campus_id = resolve_one(conn, row, school_id, campus_key.as_deref(), Reference::Campus)?;
+    let campus_id = resolve_one(
+        conn,
+        row,
+        school_id,
+        campus_key.as_deref(),
+        Reference::Campus,
+    )?;
     if row.has_error() {
         return Ok(invalid(row, label));
     }
@@ -3239,13 +3251,9 @@ fn periods(
             .clone()
             .unwrap_or_else(|| "(no label)".to_owned()),
     };
-    let (Some(schedule_key), Some(ordinal), Some(period_label), Some(starts_at), Some(ends_at)) = (
-        schedule_key,
-        ordinal,
-        period_label,
-        starts_at,
-        ends_at,
-    ) else {
+    let (Some(schedule_key), Some(ordinal), Some(period_label), Some(starts_at), Some(ends_at)) =
+        (schedule_key, ordinal, period_label, starts_at, ends_at)
+    else {
         return Ok(invalid(row, label));
     };
     if row.has_error() || !claim(row, seen, &format!("{schedule_key}/{ordinal}")) {
@@ -4441,11 +4449,7 @@ fn fold(value: &str) -> String {
 
 /// A `course / section` label for a row that has not resolved yet.
 fn pair_label(course: Option<&str>, section: Option<&str>) -> String {
-    format!(
-        "{} / {}",
-        course.unwrap_or("?"),
-        section.unwrap_or("?")
-    )
+    format!("{} / {}", course.unwrap_or("?"), section.unwrap_or("?"))
 }
 
 /// Resolves a `course` + `section` pair against named columns.

@@ -153,8 +153,8 @@ interface Section {
 }
 
 /**
- * The eighteen sections: seventeen in the order a school is actually configured, and the
- * spreadsheet import after them.
+ * The twenty sections: eighteen in the order a school is actually configured, and the two
+ * bulk-data entries appended after them.
  *
  * Exported so a test can assert the list rather than the rendering: the set of sections and
  * their order is a product decision, and a silently dropped or reordered one would

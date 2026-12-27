@@ -1,0 +1,12 @@
+Campus Code,Room Code,Room Name,Building,Room Type,Capacity,Bookable,Notes
+MAIN,G-01,Classroom 1,,GEN,30,Yes,
+MAIN,G-02,Classroom 2,,GEN,30,Yes,
+MAIN,G-03,Classroom 3,,GEN,30,Yes,
+MAIN,G-04,Classroom 4,,GEN,30,Yes,
+MAIN,G-05,Classroom 5,,GEN,30,Yes,
+MAIN,G-06,Classroom 6,,GEN,30,Yes,
+MAIN,S-01,Laboratory 1,,LAB,30,Yes,
+MAIN,S-02,Laboratory 2,,LAB,30,Yes,
+MAIN,A-01,Art Studio,,ART,26,Yes,
+MAIN,W-01,Technology Workshop,,WRK,26,Yes,
+MAIN,GYM,Sports Hall,,GYM,60,Yes,

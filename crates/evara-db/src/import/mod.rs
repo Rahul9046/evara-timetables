@@ -1644,7 +1644,10 @@ fn plan_sheets(
         // Taken before `assemble` consumes them into the plan's rows, so the sheets after
         // this one are planned against what this one would do. The plan is still the same
         // plan the apply path computes, because this *is* the apply path.
-        let intents: Vec<Intent> = built.iter().filter_map(|item| item.intent.clone()).collect();
+        let intents: Vec<Intent> = built
+            .iter()
+            .filter_map(|item| item.intent.clone())
+            .collect();
         let plan = assemble(&request, built);
 
         // A blocked sheet's intents are not executed, so the sheets after it see the

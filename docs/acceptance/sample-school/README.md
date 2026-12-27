@@ -10,17 +10,28 @@ ever may — `CLAUDE.md` rule 3.
 
 | | |
 | --- | --- |
+| Campuses | 1 |
+| Rooms | 11, across 5 room types |
+| Academic year | 1, with 4 terms |
+| Cycle | 1 — five days, one week |
+| Bell schedule | 1 — 6 teaching periods and 2 breaks a day, so **30 teaching slots a cycle** |
 | Year levels | Year 9, Year 10 |
 | Departments | 7 |
 | Subjects | 9 |
 | Courses | 15 — six core per year, plus three Year 10 electives |
 | Class sections | 39 |
 | Teachers | 16 |
-| Lessons (activity rows) | 46 |
-| **Periods per cycle** | **117** |
+| Student groups | 9 |
+| **Lesson occurrences** | **110** — the placeable records |
+| **Periods per cycle** | **117** — because seven of those occurrences are doubles |
 
 Sized so a generation run finishes in seconds while still being recognisable as a school: three
 form groups per year taking six core subjects, and a Year 10 option block.
+
+> **110 and 117 are different numbers and both are right.** One `activity` row is one
+> placeable *occurrence*, and a double period is one occurrence of two periods — so 110 rows
+> spend 117 of the cycle's slots. Six Science doubles and one Design and Technology double is
+> exactly the difference.
 
 ## What it deliberately exercises
 
@@ -34,50 +45,70 @@ form groups per year taking six core subjects, and a Year 10 option block.
   which is what makes the line satisfiable.
 - **Shared staff across year levels.** Humanities teachers take both History and Geography in
   both years, so teacher load is real rather than trivially spread.
+- **Breaks inside the day.** The bell schedule has a morning break and a lunch, which are the
+  only thing that ends a run of consecutive periods — so the comfort rules have a day shape to
+  measure rather than a flat block of six.
 
 ## What it does not contain, and why
 
-Four kinds of record are **not importable** and must be entered in the application first. This
-is a limitation of the import feature, not of the dataset.
+**Nothing has to be typed in first.** Every record this dataset needs is in it, and the whole
+school imports from an empty project. An earlier edition of this README listed campuses, rooms,
+year levels, student groups and the time model as "not importable"; all thirty record types
+import now, and that list is gone.
 
-| Must be created by hand | How many | Notes |
-| --- | --- | --- |
-| **Campus** | 1 | Leave the campus columns blank in these files and one campus is enough |
-| **Cycle, cycle days, bell schedule, periods** | 1 cycle | A 5-day week with 6 teaching periods a day gives 30 slots for 117 periods |
-| **Year levels** | 2 | Named exactly `Year 9` and `Year 10` — `courses.csv` refers to them by that text |
-| **Student groups** | 9 | `9A`, `9B`, `9C`, `10A`, `10B`, `10C` at size 26; `10-ART` 18, `10-MUS` 16, `10-DT` 20 |
-| **Rooms and room types** | ~11 | 6 general classrooms, 2 science laboratories, 1 art room, 1 workshop, 1 gymnasium. Give the laboratories, art room and workshop capacities of at least 26 |
+Two deliberate omissions remain:
 
-Also absent: students and class enrolments. Evara builds a complete timetable from group *sizes*
-alone, so the dataset leaves them out — add a handful by hand if you want to check the
-per-student timetable view.
+- **Students and class enrolments.** Evara builds a complete timetable from group *sizes*
+  alone — ADR 0006 — so the dataset leaves individual children out. Add a handful by hand if
+  you want to check the per-student timetable view.
+- **A cycle-days file.** Creating a cycle lays its days out, so the five days arrive named
+  `Day 1`…`Day 5` and a file renaming them to weekdays would be a *rename*, which the import
+  correctly treats as a question rather than applying silently. Rename them on the Cycles
+  section if you want weekday labels; nothing in Evara schedules on a day's label.
 
 ## Import order
 
-Each file is a separate import under **School Setup ▸ Import data**. The order matters, because
-Evara invents nothing: a row naming something that does not exist is an error on that row.
+Each file is a separate import under **School Setup ▸ Import data**, or from the **Bulk data**
+bar on the section it belongs to. The order matters, because Evara invents nothing: a row naming
+something that does not exist is an error on that row.
 
 | # | File | Needs first |
 | --- | --- | --- |
-| 1 | `departments.csv` | — |
-| 2 | `subjects.csv` | departments |
-| 3 | `teachers.csv` | departments |
-| 4 | `courses.csv` | subjects, **year levels** |
-| 5 | `class-sections.csv` | courses |
-| 6 | `class-teachers.csv` | class sections, teachers |
-| 7 | `class-groups.csv` | class sections, **student groups** |
-| 8 | `activities.csv` | class sections |
+| 1 | `campuses.csv` | — |
+| 2 | `room-types.csv` | — |
+| 3 | `rooms.csv` | campuses, room types |
+| 4 | `academic-years.csv` | — |
+| 5 | `terms.csv` | academic years |
+| 6 | `cycles.csv` | — |
+| 7 | `bell-schedules.csv` | — |
+| 8 | `periods.csv` | bell schedules |
+| 9 | `year-levels.csv` | — |
+| 10 | `departments.csv` | — |
+| 11 | `subjects.csv` | departments |
+| 12 | `teachers.csv` | departments |
+| 13 | `student-groups.csv` | year levels, campuses |
+| 14 | `courses.csv` | subjects, year levels |
+| 15 | `class-sections.csv` | courses |
+| 16 | `class-teachers.csv` | class sections, teachers |
+| 17 | `class-groups.csv` | class sections, student groups |
+| 18 | `activities.csv` | class sections |
 
-Bold entries are the hand-created prerequisites from the table above.
+Files 14 to 18 are the five the **Lesson workbook** section covers as one file. You can import
+them one at a time as above, or paste these five into one workbook and apply them in a single
+transaction — the sheet names are the record-type labels.
 
 The headings in these files are copied from Evara's own templates, so the column mapper should
-match every one of them without you touching it. If it does not, that is worth reporting — it
-means a template heading changed and this dataset was not updated with it.
+match every one of them without you touching it. **That is asserted rather than hoped for**:
+`crates/evara-db/src/tests_sample_school.rs` imports all eighteen files, in this order, into a
+fresh project on every build, matching the columns with the same `suggest_mapping` the screen
+uses — so a renamed template heading fails the build rather than your acceptance session. It
+then imports them a second time and asserts **nothing at all is written**, which is the
+dataset's half of the "importing twice is safe" promise.
 
 ## After importing
 
-A reasonable first run: open **Timetables**, generate against the cycle and term you created,
-and expect all 117 periods to be placed with no hard violation. Then try the acceptance rows in
+A reasonable first run: open **Timetables**, generate against the cycle and `Term 1`, and expect
+all 117 periods to be placed with no hard violation. Then try the acceptance rows in
 [../MVP-ACCEPTANCE-CHECKLIST.md](../MVP-ACCEPTANCE-CHECKLIST.md) that depend on real data —
 lines, permitted rooms, resources, manual editing, repair, and output.
 
