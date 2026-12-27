@@ -21,7 +21,7 @@
 //! then has to refuse, created by our own template. A workbook column formatted as text
 //! survives the round trip.
 
-use evara_core::import::{FieldSpec, ImportKind};
+use evara_core::import::{ExportTable, FieldSpec, ImportKind};
 
 /// How a template is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,8 +77,23 @@ impl TemplateColumn {
 #[must_use]
 pub fn template_columns(kind: ImportKind) -> &'static [TemplateColumn] {
     match kind {
+        ImportKind::Campuses => CAMPUSES,
+        ImportKind::Buildings => BUILDINGS,
+        ImportKind::RoomTypes => ROOM_TYPES,
+        ImportKind::Rooms => ROOMS,
+        ImportKind::Resources => RESOURCES,
+        ImportKind::AcademicYears => ACADEMIC_YEARS,
+        ImportKind::Terms => TERMS,
+        ImportKind::Cycles => CYCLES,
+        ImportKind::CycleDays => CYCLE_DAYS,
+        ImportKind::BellSchedules => BELL_SCHEDULES,
+        ImportKind::Periods => PERIODS,
+        ImportKind::YearLevels => YEAR_LEVELS,
         ImportKind::Teachers => TEACHERS,
+        ImportKind::TeacherQualifications => TEACHER_QUALIFICATIONS,
         ImportKind::Students => STUDENTS,
+        ImportKind::StudentGroups => STUDENT_GROUPS,
+        ImportKind::GroupMembers => GROUP_MEMBERS,
         ImportKind::Departments => DEPARTMENTS,
         ImportKind::Subjects => SUBJECTS,
         ImportKind::Courses => COURSES,
@@ -87,6 +102,11 @@ pub fn template_columns(kind: ImportKind) -> &'static [TemplateColumn] {
         ImportKind::ClassGroups => CLASS_GROUPS,
         ImportKind::ClassEnrolments => CLASS_ENROLMENTS,
         ImportKind::Activities => ACTIVITIES,
+        ImportKind::Lines => LINES,
+        ImportKind::LineMembers => LINE_MEMBERS,
+        ImportKind::LessonRelationships => LESSON_RELATIONSHIPS,
+        ImportKind::SectionRooms => SECTION_ROOMS,
+        ImportKind::SectionResources => SECTION_RESOURCES,
     }
 }
 
@@ -107,38 +127,33 @@ pub fn field_specs(kind: ImportKind) -> Vec<FieldSpec> {
 pub(crate) fn accepted_headings(
     kind: ImportKind,
 ) -> &'static [(&'static str, &'static [&'static str])] {
-    // Lazily built once per kind. A `OnceLock` per kind rather than one map, so the
-    // returned slice can be `'static` and the caller needs no lifetime.
-    macro_rules! cached {
-        ($name:ident, $kind:expr) => {{
-            static CELL: std::sync::OnceLock<Vec<(&'static str, &'static [&'static str])>> =
-                std::sync::OnceLock::new();
-            CELL.get_or_init(|| {
-                template_columns($kind)
+    // Built once for every kind, on the first ask. One map rather than a `OnceLock` per
+    // kind: the per-kind form needed one match arm each, which at thirty kinds is thirty
+    // places to forget a new one — and forgetting one here means a template Evara wrote and
+    // cannot map, the exact failure this function exists to prevent.
+    type Headings = &'static [(&'static str, &'static [&'static str])];
+    static CELL: std::sync::OnceLock<std::collections::BTreeMap<ImportKind, Headings>> =
+        std::sync::OnceLock::new();
+
+    CELL.get_or_init(|| {
+        ImportKind::ALL
+            .iter()
+            .map(|kind| {
+                let rows: Vec<(&'static str, &'static [&'static str])> = template_columns(*kind)
                     .iter()
                     .map(|column| {
                         let headings: &'static [&'static str] =
                             Box::leak(column.headings().into_boxed_slice());
                         (column.key, headings)
                     })
-                    .collect()
+                    .collect();
+                (*kind, Box::leak(rows.into_boxed_slice()) as Headings)
             })
-            .as_slice()
-        }};
-    }
-
-    match kind {
-        ImportKind::Teachers => cached!(TEACHERS, ImportKind::Teachers),
-        ImportKind::Students => cached!(STUDENTS, ImportKind::Students),
-        ImportKind::Departments => cached!(DEPARTMENTS, ImportKind::Departments),
-        ImportKind::Subjects => cached!(SUBJECTS, ImportKind::Subjects),
-        ImportKind::Courses => cached!(COURSES, ImportKind::Courses),
-        ImportKind::ClassSections => cached!(CLASS_SECTIONS, ImportKind::ClassSections),
-        ImportKind::ClassTeachers => cached!(CLASS_TEACHERS, ImportKind::ClassTeachers),
-        ImportKind::ClassGroups => cached!(CLASS_GROUPS, ImportKind::ClassGroups),
-        ImportKind::ClassEnrolments => cached!(CLASS_ENROLMENTS, ImportKind::ClassEnrolments),
-        ImportKind::Activities => cached!(ACTIVITIES, ImportKind::Activities),
-    }
+            .collect()
+    })
+    .get(&kind)
+    .copied()
+    .expect("ImportKind::ALL holds every kind, and this map is built from it")
 }
 
 /// The file name a template downloads as.
@@ -167,6 +182,362 @@ pub fn template_bytes(kind: ImportKind, format: TemplateFormat) -> Result<Vec<u8
         TemplateFormat::Csv => Ok(csv_template(kind)),
         TemplateFormat::Xlsx => xlsx_template(kind),
     }
+}
+
+/// Writes a school's records out, in the template's own shape.
+///
+/// # Why this is the same function as the template
+///
+/// It very nearly is. A template is this with no rows and one example; an export is this
+/// with the school's records. Both read [`template_columns`], so the headings an export
+/// writes are the headings the mapper recognises and the code columns an export writes are
+/// formatted as text — which means *"export, edit in Excel, import again"* cannot lose a
+/// leading zero, and `an_export_maps_itself` asserts it for all thirty kinds.
+///
+/// Writing them from two column tables would be the drift ADR 0030 §4's template rule
+/// exists to prevent, one step further on: a file Evara generated, that Evara cannot map,
+/// *containing the school's live data*.
+///
+/// # Errors
+///
+/// Only a workbook-writer failure, which has no user-facing cause.
+pub fn export_bytes(table: &ExportTable, format: TemplateFormat) -> Result<Vec<u8>, TemplateError> {
+    match format {
+        TemplateFormat::Csv => Ok(csv_export(table)),
+        TemplateFormat::Xlsx => xlsx_export(table),
+    }
+}
+
+/// The file name an export downloads as.
+///
+/// `-export` rather than `-template`, so the two cannot be confused in a downloads folder —
+/// one of them holds a school's data and the other does not.
+#[must_use]
+pub fn export_file_name(kind: ImportKind, format: TemplateFormat) -> String {
+    let extension = match format {
+        TemplateFormat::Xlsx => "xlsx",
+        TemplateFormat::Csv => "csv",
+    };
+    format!("{}-export.{extension}", kind.template_stem())
+}
+
+/// A CSV export: the template's headings, then one line per record.
+fn csv_export(table: &ExportTable) -> Vec<u8> {
+    let columns = template_columns(table.kind);
+    let mut writer = csv::Writer::from_writer(Vec::new());
+
+    // `expect` is sound throughout: the writer's target is an in-memory `Vec`, which cannot
+    // fail to accept bytes.
+    writer
+        .write_record(columns.iter().map(|column| column.heading))
+        .expect("writing to a Vec cannot fail");
+    for row in &table.rows {
+        writer
+            .write_record(
+                columns
+                    .iter()
+                    .map(|column| row.get(column.key).map_or("", String::as_str)),
+            )
+            .expect("writing to a Vec cannot fail");
+    }
+    writer.flush().expect("flushing a Vec cannot fail");
+    writer
+        .into_inner()
+        .expect("the writer owns an in-memory buffer")
+}
+
+/// A workbook export: a data sheet and the same documentation sheet a template carries.
+fn xlsx_export(table: &ExportTable) -> Result<Vec<u8>, TemplateError> {
+    use rust_xlsxwriter::{Format, FormatAlign, Workbook};
+
+    let columns = template_columns(table.kind);
+    let mut workbook = Workbook::new();
+
+    let heading_format = Format::new()
+        .set_bold()
+        .set_background_color(0x00_EE_EE_EE)
+        .set_align(FormatAlign::Left);
+    let text_format = Format::new().set_num_format("@");
+
+    let sheet = workbook.add_worksheet();
+    sheet
+        .set_name(table.kind.label())
+        .map_err(|error| TemplateError {
+            detail: error.to_string(),
+        })?;
+
+    for (index, column) in columns.iter().enumerate() {
+        let position = u16::try_from(index).unwrap_or(u16::MAX);
+        sheet
+            .write_string_with_format(0, position, column.heading, &heading_format)
+            .map_err(|error| write_failed(&error))?;
+        let width = f64::from(u16::try_from(column.heading.len().max(14)).unwrap_or(u16::MAX));
+        sheet
+            .set_column_width(position, width + 2.0)
+            .map_err(|error| write_failed(&error))?;
+        if column.is_code {
+            sheet
+                .set_column_format(position, &text_format)
+                .map_err(|error| write_failed(&error))?;
+        }
+    }
+
+    for (index, row) in table.rows.iter().enumerate() {
+        // `+ 1` for the heading row, and `u32` because a worksheet is taller than 65,536
+        // rows. The row limit the parser enforces is far below either.
+        let line = u32::try_from(index).unwrap_or(u32::MAX - 1) + 1;
+        for (position, column) in columns.iter().enumerate() {
+            let value = row.get(column.key).map_or("", String::as_str);
+            if value.is_empty() {
+                continue;
+            }
+            let position = u16::try_from(position).unwrap_or(u16::MAX);
+            // Everything is written as a **string**, including the numbers. A count written
+            // as a number comes back as one and reads fine; a code written as a number comes
+            // back having lost its leading zeros, and the column format alone does not stop
+            // that for a value the writer typed as numeric. One rule for every column is the
+            // only one with no exception to forget.
+            if column.is_code {
+                sheet
+                    .write_string_with_format(line, position, value, &text_format)
+                    .map_err(|error| write_failed(&error))?;
+            } else {
+                sheet
+                    .write_string(line, position, value)
+                    .map_err(|error| write_failed(&error))?;
+            }
+        }
+    }
+
+    sheet
+        .set_freeze_panes(1, 0)
+        .map_err(|error| write_failed(&error))?;
+    write_notes_sheet(&mut workbook, table.kind, &heading_format)?;
+
+    workbook
+        .save_to_buffer()
+        .map_err(|error| write_failed(&error))
+}
+
+/// Writes one workbook holding a sheet per kind.
+///
+/// The consolidated lesson workbook: five sheets a school fills in together — courses,
+/// sections, who teaches them, who attends them, how often they meet — instead of five files
+/// and five trips through the import screen.
+///
+/// `tables` supplies the rows for whichever kinds a school already holds records for; a kind
+/// with no entry gets its headings and one example row, exactly as a template does. So the
+/// same function writes a blank workbook for a school starting out and a filled one for a
+/// school revising what it has, and the two are the same file to the importer.
+///
+/// # Why each sheet is named after its kind
+///
+/// [`ImportKind::sheet_name`] is the label, which is what a single-kind template already
+/// names its sheet. A school that splits one sheet out into its own file therefore has a
+/// file the importer still recognises, and a school that works one sheet at a time is not
+/// punished for it.
+///
+/// # Errors
+///
+/// Only a workbook-writer failure, which has no user-facing cause.
+pub fn workbook_bytes(
+    kinds: &[ImportKind],
+    tables: &[ExportTable],
+) -> Result<Vec<u8>, TemplateError> {
+    use rust_xlsxwriter::{Format, FormatAlign, Workbook};
+
+    let mut workbook = Workbook::new();
+    let heading_format = Format::new()
+        .set_bold()
+        .set_background_color(0x00_EE_EE_EE)
+        .set_align(FormatAlign::Left);
+    let text_format = Format::new().set_num_format("@");
+
+    for kind in kinds {
+        let columns = template_columns(*kind);
+        let rows = tables.iter().find(|table| table.kind == *kind);
+
+        let sheet = workbook.add_worksheet();
+        sheet
+            .set_name(kind.sheet_name())
+            .map_err(|error| TemplateError {
+                detail: error.to_string(),
+            })?;
+
+        for (index, column) in columns.iter().enumerate() {
+            let position = u16::try_from(index).unwrap_or(u16::MAX);
+            sheet
+                .write_string_with_format(0, position, column.heading, &heading_format)
+                .map_err(|error| write_failed(&error))?;
+            let width = f64::from(u16::try_from(column.heading.len().max(14)).unwrap_or(u16::MAX));
+            sheet
+                .set_column_width(position, width + 2.0)
+                .map_err(|error| write_failed(&error))?;
+            if column.is_code {
+                sheet
+                    .set_column_format(position, &text_format)
+                    .map_err(|error| write_failed(&error))?;
+            }
+        }
+
+        match rows {
+            // A school that already holds these gets them, so the workbook is something to
+            // *revise* rather than something to retype.
+            Some(table) => {
+                for (index, row) in table.rows.iter().enumerate() {
+                    let line = u32::try_from(index).unwrap_or(u32::MAX - 1) + 1;
+                    write_row(sheet, columns, &text_format, line, |key| {
+                        row.get(key).map_or("", String::as_str)
+                    })?;
+                }
+            }
+            // A school starting out gets the example, which is the only thing that shows the
+            // *shape* of a value — that a duration is a number of periods and a code is text.
+            None => {
+                write_row(sheet, columns, &text_format, 1, |key| {
+                    columns
+                        .iter()
+                        .find(|column| column.key == key)
+                        .map_or("", |column| column.example)
+                })?;
+            }
+        }
+
+        sheet
+            .set_freeze_panes(1, 0)
+            .map_err(|error| write_failed(&error))?;
+    }
+
+    write_workbook_notes(&mut workbook, kinds, &heading_format)?;
+    workbook
+        .save_to_buffer()
+        .map_err(|error| write_failed(&error))
+}
+
+/// The name a lesson workbook downloads as.
+#[must_use]
+pub fn workbook_file_name() -> String {
+    "evara-lesson-workbook.xlsx".to_owned()
+}
+
+/// Writes one row of a sheet, reading each cell through `value`.
+///
+/// Shared by the filled and the blank case so the **text formatting rule is one rule**: a
+/// code column is written as a string either way, which is what stops an example of `00124`
+/// coming back as `124` in a workbook a school typed over.
+// The returned `&str` borrows from whatever the closure *closes over* — a row's map, or the
+// static column table — and not from the key it is handed. Spelling that lifetime out is
+// what lets one function serve both cases; the elided form would demand the output borrow
+// from the key, which neither caller can satisfy.
+fn write_row<'value>(
+    sheet: &mut rust_xlsxwriter::Worksheet,
+    columns: &[TemplateColumn],
+    text_format: &rust_xlsxwriter::Format,
+    line: u32,
+    value: impl Fn(&str) -> &'value str,
+) -> Result<(), TemplateError> {
+    for (position, column) in columns.iter().enumerate() {
+        let cell = value(column.key);
+        if cell.is_empty() {
+            continue;
+        }
+        let position = u16::try_from(position).unwrap_or(u16::MAX);
+        if column.is_code {
+            sheet
+                .write_string_with_format(line, position, cell, text_format)
+                .map_err(|error| write_failed(&error))?;
+        } else {
+            sheet
+                .write_string(line, position, cell)
+                .map_err(|error| write_failed(&error))?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes the workbook's instructions sheet: what each sheet is, and in what order.
+///
+/// A workbook's own documentation, because the order the sheets are applied in is the one
+/// thing a school cannot work out from the sheets themselves — and getting it wrong is how a
+/// section row ends up naming a course that does not exist yet.
+fn write_workbook_notes(
+    workbook: &mut rust_xlsxwriter::Workbook,
+    kinds: &[ImportKind],
+    heading_format: &rust_xlsxwriter::Format,
+) -> Result<(), TemplateError> {
+    let notes = workbook.add_worksheet();
+    notes
+        .set_name("How to fill this in")
+        .map_err(|error| TemplateError {
+            detail: error.to_string(),
+        })?;
+    for (position, heading) in ["Sheet", "Order", "Needs first"].into_iter().enumerate() {
+        let column = u16::try_from(position).unwrap_or(u16::MAX);
+        notes
+            .write_string_with_format(0, column, heading, heading_format)
+            .map_err(|error| write_failed(&error))?;
+    }
+    notes
+        .set_column_width(0, 24.0)
+        .map_err(|error| write_failed(&error))?;
+    notes
+        .set_column_width(1, 10.0)
+        .map_err(|error| write_failed(&error))?;
+    notes
+        .set_column_width(2, 90.0)
+        .map_err(|error| write_failed(&error))?;
+
+    for (index, kind) in kinds.iter().enumerate() {
+        let row = u32::try_from(index).unwrap_or(u32::MAX - 1) + 1;
+        notes
+            .write_string(row, 0, kind.sheet_name())
+            .map_err(|error| write_failed(&error))?;
+        notes
+            .write_string(row, 1, format!("{}", index + 1))
+            .map_err(|error| write_failed(&error))?;
+        notes
+            .write_string(row, 2, kind.depends_on().unwrap_or("—"))
+            .map_err(|error| write_failed(&error))?;
+    }
+
+    let footer = u32::try_from(kinds.len()).unwrap_or(u32::MAX - 2) + 2;
+    for (offset, (title, body)) in [
+        (
+            "Order",
+            "Evara applies the sheets in the order above, in one go, so a later sheet may \
+             name something an earlier one creates — a class section may name a course this \
+             same workbook adds. Within a sheet the rows may be in any order.",
+        ),
+        (
+            "A sheet you do not need",
+            "Delete it, or leave it empty. A missing sheet is not an error: it means this \
+             workbook has nothing to say about that kind, and nothing is changed for it.",
+        ),
+        (
+            "All or nothing",
+            "If any row of any sheet fails, the whole workbook is undone. There is no \
+             half-imported state to clean up, and importing a corrected file again cannot \
+             create anything twice.",
+        ),
+        (
+            "Identifiers",
+            "Code columns are formatted as text so leading zeros survive. If you retype one, \
+             keep it as text — Evara refuses a code that arrived as a number, because the \
+             zeros are already lost by then.",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = footer + u32::try_from(offset).unwrap_or(0);
+        notes
+            .write_string(row, 0, title)
+            .map_err(|error| write_failed(&error))?;
+        notes
+            .write_string(row, 2, body)
+            .map_err(|error| write_failed(&error))?;
+    }
+    Ok(())
 }
 
 /// Why a template could not be written.
@@ -595,6 +966,391 @@ static ACTIVITIES: &[TemplateColumn] = &[
         aka: ["Label", "Activity Name", "Name"],
         "Optional. Only where a lesson needs its own name — “Laboratory”, “Double”. Most \
          do not."),
+];
+
+// ------------------------------------------------------------------------- facilities
+
+/// Campuses of one school.
+static CAMPUSES: &[TemplateColumn] = &[
+    column!("code", "Campus Code", required: true, code: true, example: "MAIN",
+        aka: ["Code", "Site Code", "Campus ID"],
+        "Required. Every other import that mentions a campus refers to it by this code. \
+         Unique within this school."),
+    column!("name", "Campus Name", required: true, code: false, example: "Main Campus",
+        aka: ["Name", "Campus", "Site"],
+        "Required. Unique within this school."),
+    column!("address", "Address", required: false, code: false, example: "",
+        aka: ["Location", "Street Address"],
+        "Optional free text. Nothing schedules against it — Evara never looks up a \
+         distance or a travel time."),
+];
+
+/// Buildings, each on one campus.
+static BUILDINGS: &[TemplateColumn] = &[
+    column!("campusCode", "Campus Code", required: true, code: true, example: "MAIN",
+        aka: ["Campus", "Site", "Campus Name"],
+        "Required. Must name one of this school's existing campuses. A building import \
+         never creates a campus."),
+    column!("name", "Building Name", required: true, code: false, example: "Science Block",
+        aka: ["Name", "Building", "Block"],
+        "Required. Unique within the campus."),
+];
+
+/// Room types of one school.
+static ROOM_TYPES: &[TemplateColumn] = &[
+    column!("code", "Room Type Code", required: true, code: true, example: "LAB",
+        aka: ["Code", "Type Code", "Room Type ID"],
+        "Required. A course's room requirement and a room's type both refer to it by this \
+         code. Unique within this school."),
+    column!("name", "Room Type Name", required: true, code: false, example: "Science Laboratory",
+        aka: ["Name", "Room Type", "Type", "Space Type"],
+        "Required. Unique within this school."),
+];
+
+/// Rooms, each on one campus.
+static ROOMS: &[TemplateColumn] = &[
+    column!("campusCode", "Campus Code", required: true, code: true, example: "MAIN",
+        aka: ["Campus", "Site", "Campus Name"],
+        "Required. Must name one of this school's existing campuses. Sharing a room with a \
+         second campus is done in the application, not here — this names the room's home."),
+    column!("code", "Room Code", required: true, code: true, example: "S-01",
+        aka: ["Code", "Room Number", "Room ID"],
+        "Required. Unique within the campus. The permitted-rooms import refers to a room \
+         by this code."),
+    column!("name", "Room Name", required: true, code: false, example: "Laboratory 1",
+        aka: ["Name", "Room", "Classroom"],
+        "Required. Unique within the campus."),
+    column!("buildingName", "Building", required: false, code: false, example: "Science Block",
+        aka: ["Building Name", "Block"],
+        "Optional. Must name an existing building of that campus. A room import never \
+         creates a building."),
+    column!("roomType", "Room Type", required: false, code: true, example: "LAB",
+        aka: ["Type", "Room Type Code", "Space Type"],
+        "Optional. Must name one of this school's existing room types, by code or by name. \
+         This is what a course's room requirement is matched against."),
+    column!("capacity", "Capacity", required: false, code: false, example: "30",
+        aka: ["Seats", "Size", "Max Students"],
+        "Optional, default 0. How many people the room holds. A capacity of 0 means \
+         unstated and the capacity rule — which ships switched off — ignores the room."),
+    column!("isBookable", "Bookable", required: false, code: false, example: "Yes",
+        aka: ["Is Bookable", "Available", "Schedulable"],
+        "Optional, default Yes. No means the room exists on the plan but is never offered \
+         to a lesson."),
+    column!("notes", "Notes", required: false, code: false, example: "",
+        aka: ["Comment", "Description"],
+        "Optional free text."),
+];
+
+/// Shared resources of one school.
+static RESOURCES: &[TemplateColumn] = &[
+    column!("code", "Resource Code", required: true, code: true, example: "LAPTOPS",
+        aka: ["Code", "Resource ID"],
+        "Required. The required-resources import refers to a resource by this code. Unique \
+         within this school."),
+    column!("name", "Resource Name", required: true, code: false, example: "Laptop Trolley",
+        aka: ["Name", "Resource", "Equipment"],
+        "Required. Unique within this school."),
+    column!("quantity", "Quantity", required: false, code: false, example: "2",
+        aka: ["Count", "How Many", "Available"],
+        "Optional, default 1. How many there are. This is the threshold the resource-clash \
+         rule compares simultaneous demand against."),
+    column!("campusCode", "Campus Code", required: false, code: true, example: "",
+        aka: ["Campus", "Site", "Kept At"],
+        "Optional. Leave blank for a resource the whole school shares; name a campus for \
+         one that never leaves it."),
+];
+
+// --------------------------------------------------------------------------- calendar
+
+/// Academic years of one school.
+static ACADEMIC_YEARS: &[TemplateColumn] = &[
+    column!("name", "Academic Year", required: true, code: false, example: "2026",
+        aka: ["Name", "Year", "Session"],
+        "Required. Unique within this school. The term import refers to a year by this \
+         name."),
+    column!("startsOn", "Starts On", required: true, code: false, example: "2026-01-28",
+        aka: ["Start", "Start Date", "From"],
+        "Required. YYYY-MM-DD, or a cell your spreadsheet has formatted as a date. An \
+         ambiguous text date is refused rather than guessed at."),
+    column!("endsOn", "Ends On", required: true, code: false, example: "2026-12-11",
+        aka: ["End", "End Date", "To"],
+        "Required. YYYY-MM-DD, and on or after the start."),
+];
+
+/// Terms of one academic year.
+static TERMS: &[TemplateColumn] = &[
+    column!("academicYear", "Academic Year", required: true, code: false, example: "2026",
+        aka: ["Year", "Session"],
+        "Required. Must name one of this school's existing academic years. A term import \
+         never creates a year."),
+    column!("name", "Term Name", required: true, code: false, example: "Term 1",
+        aka: ["Name", "Term", "Semester"],
+        "Required. Unique within the academic year."),
+    column!("ordinal", "Order", required: true, code: false, example: "1",
+        aka: ["Ordinal", "Sequence", "Term Number"],
+        "Required. The school's own order, 1 first. Not derived from the dates."),
+    column!("startsOn", "Starts On", required: true, code: false, example: "2026-01-28",
+        aka: ["Start", "Start Date", "From"],
+        "Required. YYYY-MM-DD, and within the academic year."),
+    column!("endsOn", "Ends On", required: true, code: false, example: "2026-04-02",
+        aka: ["End", "End Date", "To"],
+        "Required. YYYY-MM-DD, and on or after the start."),
+];
+
+/// Timetable cycles of one school.
+static CYCLES: &[TemplateColumn] = &[
+    column!("name", "Cycle Name", required: true, code: false, example: "Weekly",
+        aka: ["Name", "Cycle", "Timetable Cycle"],
+        "Required. Unique within this school. The cycle-day import refers to a cycle by \
+         this name."),
+    column!("kind", "Cycle Kind", required: false, code: false, example: "Weekly",
+        aka: ["Kind", "Type", "Cycle Type"],
+        "Optional, default Weekly. Weekly or Custom. A weekly cycle is seven days long and \
+         its days are named for you; a custom one is as long as Days says."),
+    column!("dayCount", "Days", required: false, code: false, example: "7",
+        aka: ["Day Count", "Number of Days", "Cycle Length"],
+        "Optional. Required for a Custom cycle — how many positions it has. Ignored for a \
+         Weekly cycle, which is always seven."),
+    column!("weekCount", "Weeks", required: false, code: false, example: "1",
+        aka: ["Week Count", "Number of Weeks"],
+        "Optional, default 1. How many weeks the cycle spans."),
+    column!("isDefault", "Default", required: false, code: false, example: "Yes",
+        aka: ["Is Default", "Primary"],
+        "Optional, default No. The cycle this school's screens open on. Only one cycle can \
+         be the default, so setting it on a second one is an error rather than a silent \
+         demotion of the first."),
+];
+
+/// The days of one cycle.
+static CYCLE_DAYS: &[TemplateColumn] = &[
+    column!("cycleName", "Cycle", required: true, code: false, example: "Weekly",
+        aka: ["Cycle Name", "Timetable Cycle"],
+        "Required. Must name one of this school's existing cycles."),
+    column!("ordinal", "Position", required: true, code: false, example: "1",
+        aka: ["Ordinal", "Day Number", "Order", "Day"],
+        "Required. The day's position in the cycle, 1 first. **This is the only scheduling \
+         identity a day has** — nothing in Evara reads a weekday."),
+    column!("label", "Day Label", required: true, code: false, example: "Monday",
+        aka: ["Label", "Name", "Day Name"],
+        "Required. What a reader sees. Display only: calling position 1 “Monday” does not \
+         make Evara treat it as one."),
+    column!("weekdayHint", "Weekday Hint", required: false, code: false, example: "1",
+        aka: ["Weekday", "Day of Week", "Hint"],
+        "Optional. 1 for Monday through 7 for Sunday, for the calendar screen's \
+         convenience. Never read by anything that schedules."),
+];
+
+/// Bell schedules of one school.
+static BELL_SCHEDULES: &[TemplateColumn] = &[
+    column!("name", "Bell Schedule", required: true, code: false, example: "Standard Day",
+        aka: ["Name", "Period Structure", "Schedule", "Bell Schedule Name"],
+        "Required. Unique within this school. The period import refers to a bell schedule \
+         by this name."),
+    column!("campusCode", "Campus Code", required: false, code: true, example: "",
+        aka: ["Campus", "Site"],
+        "Optional. Leave blank for a schedule the whole school rings to; name a campus for \
+         one that is only its. Two campuses on two schedules are never merged into one \
+         row of a grid."),
+    column!("isDefault", "Default", required: false, code: false, example: "Yes",
+        aka: ["Is Default", "Primary"],
+        "Optional, default No. The schedule used where nothing more specific applies."),
+];
+
+/// The periods of one bell schedule.
+static PERIODS: &[TemplateColumn] = &[
+    column!("bellSchedule", "Bell Schedule", required: true, code: false, example: "Standard Day",
+        aka: ["Period Structure", "Schedule", "Structure"],
+        "Required. Must name one of this school's existing bell schedules."),
+    column!("ordinal", "Position", required: true, code: false, example: "1",
+        aka: ["Ordinal", "Period Number", "Order", "Sequence"],
+        "Required. The period's position in the day, 1 first. Adjacency for a double \
+         lesson is decided by this, within one schedule."),
+    column!("label", "Period Label", required: true, code: false, example: "Period 1",
+        aka: ["Label", "Name", "Period"],
+        "Required. What a reader sees."),
+    column!("startsAt", "Starts At", required: true, code: false, example: "08:40",
+        aka: ["Start", "Start Time", "From"],
+        "Required. HH:MM, 24-hour. A clash is overlapping minutes, so these are what two \
+         campuses' schedules are compared by."),
+    column!("endsAt", "Ends At", required: true, code: false, example: "09:30",
+        aka: ["End", "End Time", "To"],
+        "Required. HH:MM, 24-hour, and after the start."),
+    column!("kind", "Period Kind", required: false, code: false, example: "Teaching",
+        aka: ["Kind", "Type"],
+        "Optional, default Teaching. Teaching, Break, Registration or Other. Only a \
+         Teaching period can hold a lesson, and a Break ends a run of consecutive ones."),
+    column!("countsAsLoad", "Counts as Load", required: false, code: false, example: "Yes",
+        aka: ["Counts As Load", "Load", "Workload"],
+        "Optional, defaults to Yes for a teaching period and No for the rest. Whether a \
+         lesson here counts towards a teacher's period ceilings."),
+];
+
+// ------------------------------------------------------------------------- curriculum
+
+/// Year levels of one school.
+static YEAR_LEVELS: &[TemplateColumn] = &[
+    column!("name", "Year Level", required: true, code: false, example: "Year 9",
+        aka: ["Name", "Grade", "Year", "Year Group"],
+        "Required. Unique within this school. Courses, students and groups refer to a year \
+         level by this exact text, so keep the spelling consistent across the files."),
+    column!("ordinal", "Order", required: true, code: false, example: "9",
+        aka: ["Ordinal", "Sequence", "Progression"],
+        "Required. The school's own progression order, lowest first. Not an age and not \
+         derived from a date of birth."),
+];
+
+// ----------------------------------------------------------------------------- people
+
+/// Which subjects a teacher is recorded as qualified to teach.
+static TEACHER_QUALIFICATIONS: &[TemplateColumn] = &[
+    column!("teacherCode", "Teacher Code", required: true, code: true, example: "T-0007",
+        aka: ["Staff ID", "Teacher", "Staff Code"],
+        "Required. Must name a teacher this school employs. A qualification is a property \
+         of the person and outlives their employment here, but it is entered against a \
+         teacher this school can see."),
+    column!("subjectCode", "Subject Code", required: true, code: true, example: "MAT",
+        aka: ["Subject", "Subject Name"],
+        "Required. Must name one of this school's existing subjects, by code or by name."),
+];
+
+/// Student groups of one school.
+static STUDENT_GROUPS: &[TemplateColumn] = &[
+    column!("code", "Group Code", required: true, code: true, example: "9A",
+        aka: ["Code", "Student Group Code", "Class Code", "Group ID"],
+        "Required. The class-group and membership imports refer to a group by this code. \
+         Unique within this school."),
+    column!("name", "Group Name", required: true, code: false, example: "9A",
+        aka: ["Name", "Group", "Student Group", "Class"],
+        "Required. Unique within this school."),
+    column!("size", "Size", required: false, code: false, example: "26",
+        aka: ["Student Count", "Headcount", "Number of Students"],
+        "Strongly recommended. **This is the audience a timetable is built around** — Evara \
+         builds a complete timetable from group sizes with no student records at all. Left \
+         blank, nothing guesses, and the room-capacity rule has nothing to compare."),
+    column!("kind", "Group Kind", required: false, code: false, example: "Class",
+        aka: ["Kind", "Type", "Group Type"],
+        "Optional, default Class. Class, Cohort, Homeroom, ElectiveSet or TeachingSet. \
+         Descriptive — no scheduling rule branches on it."),
+    column!("yearLevel", "Year Level", required: false, code: false, example: "Year 9",
+        aka: ["Grade", "Year", "Year Group"],
+        "Optional. Must name one of this school's existing year levels."),
+    column!("campusCode", "Campus Code", required: false, code: true, example: "",
+        aka: ["Campus", "Site"],
+        "Optional. One of this school's existing campus codes."),
+    column!("parentGroupCode", "Parent Group", required: false, code: true, example: "",
+        aka: ["Parent", "Parent Group Code", "Belongs To"],
+        "Optional. Must name another group of this school, already imported — a parent \
+         always comes before its children in the file. A group is never its own parent and \
+         a cycle of parents is refused."),
+    column!("childrenAreDisjoint", "Children Do Not Overlap", required: false, code: false,
+        example: "",
+        aka: ["Children Are Disjoint", "Disjoint", "No Overlap"],
+        "Optional, and three answers rather than two: blank means nobody has said, Yes \
+         means no child shares a student with another, No means some do. Blank and No give \
+         the same clash answer and are deliberately different statements."),
+];
+
+/// Which named individuals are in a student group.
+static GROUP_MEMBERS: &[TemplateColumn] = &[
+    column!("groupCode", "Group Code", required: true, code: true, example: "9A",
+        aka: ["Group", "Student Group", "Class"],
+        "Required. Must name one of this school's existing student groups, by code or by \
+         name."),
+    column!("studentCode", "Student Code", required: true, code: true, example: "00124",
+        aka: ["Student ID", "Admission Number", "Student"],
+        "Required. Must name a student currently enrolled at this school. Membership is a \
+         roster: it is **never** added to the group's declared size, which is what a \
+         timetable is built around."),
+];
+
+// ------------------------------------------------------------------------- structures
+
+/// Lines of one school.
+static LINES: &[TemplateColumn] = &[
+    column!("code", "Line Code", required: true, code: true, example: "Y10-OPT",
+        aka: ["Code", "Line ID", "Block Code"],
+        "Required. The line-member import refers to a line by this code. Unique within \
+         this school."),
+    column!("name", "Line Name", required: true, code: false, example: "Year 10 Options",
+        aka: ["Name", "Line", "Block", "Option Block"],
+        "Required. Unique within this school."),
+];
+
+/// Which class sections are in which line.
+static LINE_MEMBERS: &[TemplateColumn] = &[
+    column!("lineCode", "Line Code", required: true, code: true, example: "Y10-OPT",
+        aka: ["Line", "Block", "Line Name"],
+        "Required. Must name one of this school's existing lines."),
+    column!("courseCode", "Course Code", required: true, code: true, example: "10ART",
+        aka: ["Course", "Course Name"],
+        "Required. Must name one of this school's existing courses."),
+    column!("sectionCode", "Section Code", required: true, code: true, example: "10ART-A",
+        aka: ["Section", "Class", "Section Name", "Class Code"],
+        "Required. Must name an existing section of that course. Members are paired **by \
+         position**: the first occurrence of each section runs with the first of every \
+         other, so sections meeting a different number of times leave a ragged end that is \
+         reported and left unconstrained."),
+];
+
+/// Lesson relationships between two class sections.
+static LESSON_RELATIONSHIPS: &[TemplateColumn] = &[
+    column!("kind", "Relationship", required: true, code: false, example: "SAME_DAY",
+        aka: ["Kind", "Type", "Rule"],
+        "Required. One of: CONSECUTIVE, SAME_PERIOD, DIFFERENT_PERIOD, SAME_DAY, \
+         DIFFERENT_DAY. Spacing and capitals are ignored, so “Same Day” is accepted too."),
+    column!("firstCourseCode", "First Course Code", required: true, code: true, example: "9MAT",
+        aka: ["First Course", "Course Code", "Course A"],
+        "Required. Must name one of this school's existing courses."),
+    column!("firstSectionCode", "First Section Code", required: true, code: true,
+        example: "9MAT-A",
+        aka: ["First Section", "Section Code", "Section A"],
+        "Required. Must name an existing section of that course."),
+    column!("secondCourseCode", "Second Course Code", required: true, code: true, example: "9SCI",
+        aka: ["Second Course", "Course B"],
+        "Required. Must name one of this school's existing courses."),
+    column!("secondSectionCode", "Second Section Code", required: true, code: true,
+        example: "9SCI-A",
+        aka: ["Second Section", "Section B"],
+        "Required. Must name an existing section of that course, and not the same section \
+         as the first. CONSECUTIVE is the one kind where the order of the two columns is \
+         itself the rule; for the other four the two halves are interchangeable, and only \
+         one relationship is held for a pair."),
+    column!("reason", "Reason", required: false, code: false, example: "",
+        aka: ["Note", "Why", "Comment"],
+        "Optional free text, so whoever reads the rule later knows why it is there."),
+];
+
+/// Which rooms a class section is permitted to use.
+static SECTION_ROOMS: &[TemplateColumn] = &[
+    column!("courseCode", "Course Code", required: true, code: true, example: "9SCI",
+        aka: ["Course", "Course Name"],
+        "Required. Must name one of this school's existing courses."),
+    column!("sectionCode", "Section Code", required: true, code: true, example: "9SCI-A",
+        aka: ["Section", "Class", "Section Name", "Class Code"],
+        "Required. Must name an existing section of that course."),
+    column!("roomCode", "Room Code", required: true, code: true, example: "S-01",
+        aka: ["Room", "Room Number", "Room Name"],
+        "Required. Must name a room on a campus this school holds. Naming any room at all \
+         **narrows the section to the rooms named** — so a file listing one room says \
+         “only this room”, and a section with no rows here may use any suitable room."),
+];
+
+/// Which resources a class section requires.
+static SECTION_RESOURCES: &[TemplateColumn] = &[
+    column!("courseCode", "Course Code", required: true, code: true, example: "9SCI",
+        aka: ["Course", "Course Name"],
+        "Required. Must name one of this school's existing courses."),
+    column!("sectionCode", "Section Code", required: true, code: true, example: "9SCI-A",
+        aka: ["Section", "Class", "Section Name", "Class Code"],
+        "Required. Must name an existing section of that course."),
+    column!("resourceCode", "Resource Code", required: true, code: true, example: "LAPTOPS",
+        aka: ["Resource", "Equipment", "Resource Name"],
+        "Required. Must name one of this school's existing resources."),
+    column!("requiredQuantity", "Quantity Required", required: false, code: false, example: "1",
+        aka: ["Quantity", "How Many", "Required Quantity"],
+        "Optional, default 1. How many of the resource one lesson of this section needs. \
+         Simultaneous demand above the resource's own quantity is what the resource-clash \
+         rule charges for."),
 ];
 
 #[cfg(test)]

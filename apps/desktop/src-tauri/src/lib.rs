@@ -80,6 +80,15 @@ pub fn run() {
             commands::import::import_report,
             commands::import::import_save,
             commands::import::import_cancel,
+            // The other half: a school's configuration on its way back out.
+            commands::import::export_prepare,
+            // The consolidated lesson workbook — five sheets, one review, one transaction.
+            commands::import::workbook_template,
+            commands::import::workbook_begin,
+            commands::import::workbook_current,
+            commands::import::workbook_preview,
+            commands::import::workbook_apply,
+            commands::import::workbook_cancel,
             // School Setup, availability — Phase 2.
             commands::availability::setup_availability_set,
             commands::availability::setup_availability_clear,

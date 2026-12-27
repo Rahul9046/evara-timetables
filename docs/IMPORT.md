@@ -1,12 +1,20 @@
-# Importing a roster from a spreadsheet
+# Bulk configuration: spreadsheets in and out
 
-The reference for what Evara reads out of a workbook, what it does with each row, and what
-it refuses. Written for whoever is preparing the file as much as for whoever is reading the
-code.
+The reference for what Evara reads out of a workbook, what it writes into one, what it does
+with each row, and what it refuses. Written for whoever is preparing the file as much as for
+whoever is reading the code.
 
-The decisions behind it are [ADR 0030](adr/0030-an-import-is-a-reviewed-plan.md) — an
-import is a reviewed plan, applied in one transaction — and
-[ADR 0031](adr/0031-import-identity-matching.md) — a code matches, a name asks.
+There are three ways in, and they share one engine:
+
+- **An import** of one record type, with the full column mapper — §2 and §5–§9.
+- **An export** of one record type, which is that import read backwards — §3.
+- **The lesson workbook**, five sheets in one file and one transaction — §4.
+
+The decisions behind them are [ADR 0030](adr/0030-an-import-is-a-reviewed-plan.md) — an
+import is a reviewed plan, applied in one transaction —
+[ADR 0031](adr/0031-import-identity-matching.md) — a code matches, a name asks — and
+[ADR 0081](adr/0081-an-export-is-the-import-read-backwards.md) — one column table serves
+both directions, and a preview may rehearse.
 
 **Evara never sends your file anywhere.** It is read on this computer, by this
 application, and the bytes do not leave it. Nothing in the import path opens a socket.
@@ -23,34 +31,169 @@ These hold for every kind of import, and the screen states them before the first
 | **All or nothing** | If any row fails, the whole import is undone. There is no half-imported state to clean up, and no risk of creating everything twice when you correct the file and import again. |
 | **Existing records are never overwritten silently** | Where the file disagrees with what Evara holds, the row is a question with four equally weighted answers. |
 | **Nothing is invented** | A row naming a subject, course, year level or anything else Evara does not hold is reported. No placeholder record is created. |
-| **Importing twice is safe** | Rows that already match are left exactly as they are, including their revisions. (With one caveat — see §6.) |
+| **Importing twice is safe** | Rows that already match are left exactly as they are, including their revisions. (With one caveat — see §8.) |
 
 ---
 
 ## 2. What can be imported, and in what order
 
-Ten kinds. Each is a separate import, into one explicitly selected school.
+**Thirty kinds**, grouped by the part of the setup they belong to, and listed in dependency
+order within each group. Each is a separate import, into one explicitly selected school.
+
+### Campuses, rooms and resources
+
+| Kind | Needs first |
+| --- | --- |
+| Campuses | — |
+| Buildings | Campuses |
+| Room types | — |
+| Rooms | Campuses, and buildings and room types if a room names one |
+| Resources | Campuses, if a resource is kept at one |
+
+### Years, terms and the timetable grid
+
+| Kind | Needs first |
+| --- | --- |
+| Academic years | — |
+| Terms | Academic years |
+| Cycles | — |
+| Cycle days | Cycles |
+| Bell schedules | Campuses, if a bell schedule is for one |
+| Periods | Bell schedules |
+
+### Year levels, departments and subjects
+
+| Kind | Needs first |
+| --- | --- |
+| Year levels | — |
+| Departments | — |
+| Subjects | Departments, if a subject names one |
+
+### Teachers, students and groups
 
 | Kind | Needs first |
 | --- | --- |
 | Teachers | — |
+| Teacher qualifications | Teachers employed here, and subjects |
 | Students | — |
-| Departments | — |
-| Subjects | Departments, if a subject names one |
+| Student groups | Year levels and campuses, if a group names one |
+| Student group members | Student groups, and students enrolled here |
+
+### Courses, class sections and lessons
+
+| Kind | Needs first |
+| --- | --- |
 | Courses | Subjects |
 | Class sections | Courses |
 | Class teachers | Class sections, and teachers employed here |
 | Class groups | Class sections, and this school's student groups |
 | Class enrolments | Class sections, and students enrolled here |
-| Activities | Class sections |
+| Lesson occurrences | Class sections |
+
+### Lines, relationships and requirements
+
+| Kind | Needs first |
+| --- | --- |
+| Lines | — |
+| Line members | Lines and class sections |
+| Lesson relationships | Class sections |
+| Permitted rooms | Class sections and rooms |
+| Required resources | Class sections and resources |
 
 The order is a consequence of §1's fourth promise: nothing is invented, so what a row
 refers to has to exist already. The type chooser says what each kind needs before you pick
 a file, rather than letting you discover it as two hundred identical row errors.
 
+That ordering is not prose. `a_kind_never_depends_on_something_later_in_the_order` asserts
+it against the real references, so a kind added in the wrong place fails the build rather
+than producing a file nobody can import.
+
+### Where to find the actions
+
+Every section of School Setup that is about an importable record type carries a **Bulk
+data** bar, collapsed until you open it, offering the three things you can do with that
+record type: import a file, export what is there, or download a blank template. Which
+kinds a section covers is a property of the navigation rather than of fifteen separate
+screens, and the union of those lists is asserted to be every one of the thirty — so a kind
+with no way to reach it fails the build.
+
+**Import** from a section does not import in place. It hands the record type to the
+**Import data** section with it already chosen, because a five-step review has one
+implementation and fifteen copies of it would drift.
+
 ---
 
-## 3. The file
+## 3. Exporting what you already have
+
+Every one of the thirty kinds exports, and an export is **the import read backwards**: it
+writes the headings the mapper recognises, in the order the template writes them, with the
+code columns formatted as text.
+
+The guarantee is that **export, then import, changes nothing** — every row comes back
+`Unchanged`, no revision is used, and no change-log entry is appended. It is asserted for
+all thirty kinds, in both formats, over a school holding at least one of each, using the
+real writer and the real parser on both sides.
+
+This is what makes bulk editing safe. Export what you have, change the twenty cells you
+meant to change, import the file back, and the preview shows twenty updates and nothing
+else.
+
+Two things follow from how it is written:
+
+- **A reference is written as a code, never an identifier.** Where the referenced record
+  has no code, its name is written — which is exactly what the import accepts in its place.
+  No cell of any export holds a UUID, and that is checked cell by cell.
+- **An export is read-only on the project.** Preparing the bytes and writing the file are
+  two steps, and the only thing that crosses from the window is the path you chose.
+
+An export of a record type the school holds none of is a file with its headings and no
+rows. That is a report, not a failure.
+
+---
+
+## 4. The lesson workbook
+
+Configuring a school's lessons means courses, class sections, who teaches each one, who
+attends it, and how often it meets — five record types with a dependency chain running
+through them. Entering them one kind at a time means five files and five trips through the
+five-step import, in an order you have to get right.
+
+The **Lesson workbook** section is those five imports as one file: five sheets, one review,
+one transaction. Download it filled in with what the school already holds, revise it, bring
+it back.
+
+It has **three steps, not five**. Choose the file, review every sheet, apply. The mapping
+step is gone, and that is the one real difference — five column mappers is five times the
+work of correcting five headings, and the headings in question are Evara's own, in a file
+Evara wrote. A sheet whose headings do not carry a required column is reported as *missing
+that column*, and the remedy is the workbook itself.
+
+A school with an unusual file still has the one-kind import, which has the full mapper.
+That is the escape hatch, and it is why dropping the mapper here costs nothing.
+
+What the workbook promises is everything §1 promises, read across sheets:
+
+| | |
+| --- | --- |
+| **Nothing is written until you apply it** | And then it is every sheet or none of them, in one transaction. |
+| **A sheet the file does not hold changes nothing** | A workbook with no Class groups sheet is an ordinary state, not an error. The summary names the kinds it did not touch. |
+| **One sheet's unanswered row blocks the whole workbook** | The sheets that would apply are the ones the blocked sheet refers to, so applying the rest is not a partial success. |
+| **A plan that moved is refused** | With nothing written, and the same sentence the one-kind import uses. |
+
+Each sheet is found by its **name**, which is the label of the record type it holds — so a
+sheet lifted out of the workbook into its own file is still a file the one-kind importer
+recognises.
+
+The subtlety is the dependency chain: the Class sections sheet names courses the Courses
+sheet creates. Planning it against the database as it stands would report every row as
+naming a missing course, so each sheet is planned against the state the sheets before it
+would leave. That is `Database::rehearse` — it applies for real, in a transaction it rolls
+back unconditionally — which is the only way the preview and the apply cannot disagree. See
+[ADR 0081](adr/0081-an-export-is-the-import-read-backwards.md) §4.
+
+---
+
+## 5. The file
 
 | | |
 | --- | --- |
@@ -62,8 +205,9 @@ a file, rather than letting you discover it as two hundred identical row errors.
 | **Columns** | Up to 128 |
 | **One cell** | Up to 4,096 characters |
 
-A workbook may hold several worksheets; Evara reads the first and offers the rest, without
-asking for the file again.
+A workbook may hold several worksheets; a one-kind import reads the first and offers the
+rest, without asking for the file again. The lesson workbook is the exception: it finds each
+sheet **by name**, and the names are the record-type labels in §2.
 
 ### The header row
 
@@ -119,7 +263,7 @@ silently mean "no".
 
 ---
 
-## 4. Mapping columns to fields
+## 6. Mapping columns to fields
 
 Evara suggests a mapping from your headings, matching them exactly once case, spacing and
 punctuation are ignored. It never guesses at a near-miss: a suggestion you can see and
@@ -142,7 +286,7 @@ plan with one sentence naming it.
 
 ---
 
-## 5. What the preview tells you
+## 7. What the preview tells you
 
 Each row gets one outcome:
 
@@ -180,7 +324,7 @@ outcome and not an error.
 
 ---
 
-## 6. How a row finds its record
+## 8. How a row finds its record
 
 **A code matches. A name asks.**
 
@@ -230,7 +374,7 @@ place in the timetable with it, is not something a spreadsheet cell does.
 
 ---
 
-## 7. The report
+## 9. The report
 
 After an import, the report lists **every row and everything Evara said about it**, one
 line per finding, with the row number first.
@@ -242,19 +386,30 @@ is the only change made to any value: the preview and the report always agree.
 
 ---
 
-## 8. For the implementer
+## 10. For the implementer
 
 | | |
 | --- | --- |
-| `crates/evara-core/src/import.rs` | The vocabulary: `SourceCell`, `SourceTable`, `ColumnMapping`, `ImportPlan`, `ImportSummary`, `ImportKind`. No I/O. |
-| `crates/evara-import/` | Bytes → `SourceTable`, and the templates. `calamine`, `csv`, `rust_xlsxwriter`. Depends on `evara-core` only. |
-| `crates/evara-db/src/import/` | `lookup.rs` (resolution reads), `kinds.rs` (one arm per kind), `mod.rs` (`plan`, `apply`, the intents), `report.rs` (the CSV). |
-| `crates/evara-db/src/tests_import.rs` | The guarantees, asserted. Start with `previewing_writes_nothing_at_all` and `a_constraint_failure_rolls_the_whole_import_back`. |
-| `apps/desktop/src-tauri/src/commands/import.rs` | Nine commands and the session. |
-| `apps/desktop/src/app/setup/ImportData.tsx` | Section 18 of School Setup, five steps. |
+| `crates/evara-core/src/import.rs` | The vocabulary: `SourceCell`, `SourceTable`, `ColumnMapping`, `ImportPlan`, `ImportSummary`, `ImportKind`, `ImportGroup`. No I/O. |
+| `crates/evara-import/` | Bytes → `SourceTable`, the templates, and `export_bytes`. `calamine`, `csv`, `rust_xlsxwriter`. Depends on `evara-core` only. |
+| `crates/evara-import/src/template.rs` | `template_columns` — **one** table, read by the template writer, the export writer and the mapper's suggestions. |
+| `crates/evara-db/src/import/` | `lookup.rs` (resolution reads), `kinds.rs` (one arm per kind), `mod.rs` (`plan`, `apply`, `plan_workbook`, `apply_workbook`, the intents), `report.rs` (the CSV). |
+| `crates/evara-db/src/export.rs` | One read per kind, writing `COALESCE(code, name)` for every reference. |
+| `crates/evara-db/src/lib.rs` | `Database::rehearse` — applies for real in a transaction it rolls back unconditionally. The workbook preview, and nothing else, uses it. |
+| `crates/evara-db/src/tests_import.rs` | The guarantees, asserted. Start with `previewing_writes_nothing_at_all`, `a_constraint_failure_rolls_the_whole_import_back` and `previewing_a_workbook_writes_nothing_at_all`. |
+| `crates/evara-db/src/tests_export.rs` | The round trip, for all thirty kinds in both formats, and `an_export_never_writes_an_identifier`. |
+| `apps/desktop/src-tauri/src/commands/import.rs` | The import session, `export_prepare`, and the six `workbook_*` commands. |
+| `apps/desktop/src/app/setup/ImportData.tsx` | Section 19 of School Setup, five steps. |
+| `apps/desktop/src/app/setup/LessonWorkbook.tsx` | Section 20, three steps and no mapper. |
+| `apps/desktop/src/app/setup/BulkData.tsx` | The per-section bar. Its `kinds` lists live in `SchoolSetup.tsx`'s `SECTIONS`. |
 
-Adding a kind means: a variant on `ImportKind`, a column table in
+Adding a kind means: a variant on `ImportKind`, its group, a column table in
 `evara-import/src/template.rs`, the same field list in `evara_db::import::evara_import_fields`
 (held in step by `every_required_field_matches_the_template`), an arm in `kinds.rs`, an
-`Intent` variant with its execution, and tests. Nothing in the interface changes: the type
-chooser, the mapper and the preview are generic over `ImportKind`.
+`Intent` variant with its execution, a read in `export.rs`, the kind on one section's `bulk`
+list, and tests. Nothing else in the interface changes: the type chooser, the mapper, the
+preview and the bulk bar are all generic over `ImportKind`.
+
+Four assertions stop a kind being added halfway: `a_kind_never_depends_on_something_later_in_the_order`,
+`every_required_field_matches_the_template`, the round trip in `tests_export.rs`, and
+`the bulk actions cover every importable kind` in `BulkData.test.tsx`.

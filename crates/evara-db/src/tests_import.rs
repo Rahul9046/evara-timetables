@@ -194,6 +194,24 @@ impl Fixture {
             .id
     }
 
+    fn group(&mut self, school: Uuid, name: &str, code: &str) -> Uuid {
+        self.db()
+            .people()
+            .create_student_group(&crate::repo::people::StudentGroupInput {
+                school_id: school,
+                name: name.to_owned(),
+                code: Some(code.to_owned()),
+                kind: crate::repo::people::GroupKind::Class,
+                year_level_id: None,
+                parent_group_id: None,
+                size: Some(26),
+                campus_id: None,
+                children_are_disjoint: None,
+            })
+            .expect("create student group")
+            .id
+    }
+
     fn teacher(&mut self, school: Uuid, code: &str, given: &str, family: &str) -> Uuid {
         self.db()
             .people()
@@ -1608,6 +1626,112 @@ fn a_section_code_is_resolved_within_its_course_and_not_across_the_school() {
 // ================================================================== activities
 
 #[test]
+fn two_lesson_shapes_for_one_section_are_two_rows_and_not_a_duplicate() {
+    // The shape a real lesson file has: a class that meets four times as single periods and
+    // once as a double. The in-file duplicate key is the *shape* — `(section, duration,
+    // label)`, the same tuple idempotency is counted by — and not the section, because two
+    // rows describing two different lessons of one class are not two descriptions of one
+    // record. Keying on the section alone reported the second row as a duplicate of the
+    // first, which the export round trip is what found.
+    let mut fixture = Fixture::new();
+    let north = fixture.north;
+    let maths = fixture.subject(north, "Mathematics", "MAT");
+    let course = fixture.course(north, maths, "Year 9 Mathematics", "9MAT");
+    fixture.section(north, course, "A", "9MAT-A");
+
+    let fields = [
+        "courseCode",
+        "sectionCode",
+        "durationPeriods",
+        "occurrences",
+        "name",
+    ];
+    let mixed = table(
+        &fields,
+        &[
+            &["9MAT", "9MAT-A", "1", "4", ""],
+            &["9MAT", "9MAT-A", "2", "1", ""],
+            &["9MAT", "9MAT-A", "2", "1", "Workshop"],
+        ],
+    );
+    let map = mapping(&fields);
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::Activities, &mixed, &map, &[])
+        .expect("plan");
+    assert_eq!(plan.counts.invalid, 0, "{:?}", plan.rows);
+    assert_eq!(plan.counts.create, 3, "{:?}", plan.rows);
+
+    fixture
+        .db()
+        .import()
+        .apply(
+            north,
+            ImportKind::Activities,
+            &mixed,
+            &map,
+            &[],
+            &plan.fingerprint,
+        )
+        .expect("apply");
+    // Four singles, one unlabelled double, one labelled double.
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM activity"), 6);
+
+    // And the same file again is still a no-op, which is the property the key had to keep.
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::Activities, &mixed, &map, &[])
+        .expect("plan again");
+    assert_eq!(plan.counts.unchanged, 3, "{:?}", plan.rows);
+}
+
+#[test]
+fn two_rows_of_the_same_lesson_shape_are_still_a_duplicate() {
+    // The other half of the rule above: widening the key to the shape must not stop it
+    // catching the mistake it exists for. Two rows both saying "four singles" is a file
+    // mistake, and applying both would add eight.
+    let mut fixture = Fixture::new();
+    let north = fixture.north;
+    let maths = fixture.subject(north, "Mathematics", "MAT");
+    let course = fixture.course(north, maths, "Year 9 Mathematics", "9MAT");
+    fixture.section(north, course, "A", "9MAT-A");
+
+    let fields = [
+        "courseCode",
+        "sectionCode",
+        "durationPeriods",
+        "occurrences",
+    ];
+    let twice = table(
+        &fields,
+        &[&["9MAT", "9MAT-A", "1", "4"], &["9MAT", "9MAT-A", "1", "4"]],
+    );
+    let plan = fixture
+        .db()
+        .import()
+        .plan(
+            north,
+            ImportKind::Activities,
+            &twice,
+            &mapping(&fields),
+            &[],
+        )
+        .expect("plan");
+    assert_eq!(plan.counts.invalid, 1, "{:?}", plan.rows);
+    assert_eq!(plan.rows[1].action, RowAction::Invalid);
+    assert!(
+        plan.rows[1].findings[0]
+            .message
+            .contains("row 2 of this file"),
+        "{:?}",
+        plan.rows[1].findings
+    );
+}
+
+#[test]
 fn activities_are_counted_to_a_target_and_never_deleted() {
     let mut fixture = Fixture::new();
     let north = fixture.north;
@@ -2194,4 +2318,432 @@ fn an_empty_file_is_a_plan_with_no_rows_rather_than_an_error() {
         .expect("apply");
     assert_eq!(summary.rows_processed, 0);
     assert_eq!(fixture.feed_length(), before);
+}
+
+// ================================================================== the lesson workbook
+
+/// One sheet as the test owns it, before it is borrowed into a [`crate::import::Sheet`].
+type OwnedSheet = (ImportKind, SourceTable, ColumnMapping);
+
+/// One sheet as the test describes it: a kind, its field keys, and its rows.
+type SheetSpec<'a> = (ImportKind, &'a [&'a str], &'a [&'a [&'a str]]);
+
+/// The sheets of a workbook, built from field lists and rows the way `table` builds one.
+///
+/// Returns owned tables so the caller can hand out borrows of them; a `Sheet` holds
+/// references, and the tables have to outlive the planning call.
+fn sheets(entries: &[SheetSpec<'_>]) -> Vec<OwnedSheet> {
+    entries
+        .iter()
+        .map(|(kind, fields, rows)| (*kind, table(fields, rows), mapping(fields)))
+        .collect()
+}
+
+/// Borrows the owned sheets into the shape the engine takes.
+fn as_sheets(owned: &[OwnedSheet]) -> Vec<crate::import::Sheet<'_>> {
+    owned
+        .iter()
+        .map(|(kind, table, mapping)| crate::import::Sheet {
+            kind: *kind,
+            sheet: kind.sheet_name(),
+            table: Some(table),
+            mapping: Some(mapping),
+        })
+        .collect()
+}
+
+/// A full lesson workbook: a course, two sections, a teacher each, a group, and occurrences.
+fn lesson_workbook() -> Vec<OwnedSheet> {
+    sheets(&[
+        (
+            ImportKind::Courses,
+            &["code", "name", "subjectCode", "periodsPerCycle"],
+            &[
+                &["9MAT", "Year 9 Mathematics", "MAT", "4"],
+                &["9SCI", "Year 9 Science", "SCI", "4"],
+            ],
+        ),
+        (
+            ImportKind::ClassSections,
+            &["courseCode", "name", "code"],
+            &[
+                &["9MAT", "A", "9MAT-A"],
+                &["9MAT", "B", "9MAT-B"],
+                &["9SCI", "A", "9SCI-A"],
+            ],
+        ),
+        (
+            ImportKind::ClassTeachers,
+            &["courseCode", "sectionCode", "teacherCode"],
+            &[&["9MAT", "9MAT-A", "T-0007"], &["9SCI", "9SCI-A", "T-0007"]],
+        ),
+        (
+            ImportKind::ClassGroups,
+            &["courseCode", "sectionCode", "groupCode"],
+            &[&["9MAT", "9MAT-A", "9A"]],
+        ),
+        (
+            ImportKind::Activities,
+            &[
+                "courseCode",
+                "sectionCode",
+                "durationPeriods",
+                "occurrences",
+            ],
+            &[&["9MAT", "9MAT-A", "1", "4"], &["9SCI", "9SCI-A", "2", "2"]],
+        ),
+    ])
+}
+
+/// The school a lesson workbook lands in: subjects, a teacher and a group, and nothing else.
+///
+/// Deliberately *not* the courses or the sections — those are what the workbook is for, and
+/// a fixture that already held them would make the dependency chain untestable.
+fn ready_for_a_workbook(fixture: &mut Fixture) -> Uuid {
+    let north = fixture.north;
+    fixture.subject(north, "Mathematics", "MAT");
+    fixture.subject(north, "Science", "SCI");
+    fixture.teacher(north, "T-0007", "Ada", "Lovelace");
+    fixture.group(north, "9A", "9A");
+    north
+}
+
+#[test]
+fn a_workbook_plans_each_sheet_against_what_the_sheets_before_it_would_do() {
+    // The whole reason `plan_workbook` is not a loop over `plan`. The class-section sheet
+    // names courses that do not exist yet and *this workbook creates them*, so planning it
+    // against the database as it stands would report three rows naming a missing course —
+    // a preview confidently wrong about the thing the user is about to do.
+    let mut fixture = Fixture::new();
+    let north = ready_for_a_workbook(&mut fixture);
+    let owned = lesson_workbook();
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan_workbook(north, &as_sheets(&owned), &[])
+        .expect("plan the workbook");
+
+    assert_eq!(plan.counts.invalid, 0, "{:#?}", plan.sheets);
+    assert_eq!(plan.counts.conflict, 0, "{:#?}", plan.sheets);
+    // Two courses, three sections, two assignments, one group, two occurrence rows.
+    assert_eq!(plan.counts.create, 10, "{:#?}", plan.sheets);
+    assert!(plan.can_apply());
+    assert_eq!(plan.sheets.len(), 5);
+    assert!(plan.sheets.iter().all(|sheet| sheet.present));
+}
+
+#[test]
+fn previewing_a_workbook_writes_nothing_at_all() {
+    // The claim `Database::rehearse` makes, and the one that has to be proved rather than
+    // argued: the rehearsal applies for real and rolls back, so *nothing* survives it — not
+    // a row, and not a change-log entry, because the feed rows the triggers append are in the
+    // same transaction and go with it.
+    let mut fixture = Fixture::new();
+    let north = ready_for_a_workbook(&mut fixture);
+    let owned = lesson_workbook();
+
+    let before = fixture.feed_length();
+    let courses_before = fixture.count("SELECT COUNT(*) FROM course");
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan_workbook(north, &as_sheets(&owned), &[])
+        .expect("plan the workbook");
+    assert_eq!(plan.counts.create, 10);
+
+    assert_eq!(
+        fixture.feed_length(),
+        before,
+        "a preview appended to the change feed"
+    );
+    assert_eq!(
+        fixture.count("SELECT COUNT(*) FROM course"),
+        courses_before,
+        "a preview created a course"
+    );
+    for table in ["class_section", "class_teacher", "class_group", "activity"] {
+        assert_eq!(
+            fixture.count(&format!("SELECT COUNT(*) FROM {table}")),
+            0,
+            "a preview wrote to {table}"
+        );
+    }
+
+    // And previewing twice gives the same answer, which it would not if the first had left
+    // anything behind.
+    let again = fixture
+        .db()
+        .import()
+        .plan_workbook(north, &as_sheets(&owned), &[])
+        .expect("plan again");
+    assert_eq!(again.fingerprint, plan.fingerprint);
+}
+
+#[test]
+fn applying_a_workbook_writes_every_sheet_in_one_transaction() {
+    let mut fixture = Fixture::new();
+    let north = ready_for_a_workbook(&mut fixture);
+    let owned = lesson_workbook();
+    let borrowed = as_sheets(&owned);
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan_workbook(north, &borrowed, &[])
+        .expect("plan");
+    let summary = fixture
+        .db()
+        .import()
+        .apply_workbook(north, &borrowed, &[], &plan.fingerprint)
+        .expect("apply");
+
+    assert_eq!(summary.created, 10);
+    assert_eq!(summary.sheets.len(), 5);
+    assert_eq!(summary.absent, Vec::new());
+
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM course"), 2);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM class_section"), 3);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM class_teacher"), 2);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM class_group"), 1);
+    // Four single periods and two doubles: six rows, because one activity row is one
+    // placeable occurrence. ADR 0029.
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM activity"), 6);
+
+    // And the same workbook again changes nothing, which is the property that makes a
+    // corrected re-import safe.
+    let plan = fixture
+        .db()
+        .import()
+        .plan_workbook(north, &borrowed, &[])
+        .expect("plan again");
+    assert_eq!(plan.counts.create, 0, "{:#?}", plan.sheets);
+    assert_eq!(plan.counts.unchanged, 10, "{:#?}", plan.sheets);
+}
+
+#[test]
+fn one_bad_row_on_the_last_sheet_leaves_none_of_the_earlier_ones() {
+    // ADR 0030 §5 across five sheets. A workbook that created two courses and three sections
+    // and then failed on an occurrence leaves no courses — otherwise a school that corrects
+    // the file and imports again gets everything twice.
+    let mut fixture = Fixture::new();
+    let north = ready_for_a_workbook(&mut fixture);
+
+    let mut owned = lesson_workbook();
+    // A section this workbook does not create and the school does not hold.
+    owned[4] = (
+        ImportKind::Activities,
+        table(
+            &[
+                "courseCode",
+                "sectionCode",
+                "durationPeriods",
+                "occurrences",
+            ],
+            &[&["9MAT", "9MAT-Z", "1", "4"]],
+        ),
+        mapping(&[
+            "courseCode",
+            "sectionCode",
+            "durationPeriods",
+            "occurrences",
+        ]),
+    );
+    let borrowed = as_sheets(&owned);
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan_workbook(north, &borrowed, &[])
+        .expect("plan");
+    assert_eq!(plan.counts.invalid, 1, "{:#?}", plan.sheets);
+    assert!(!plan.can_apply());
+
+    let refused = fixture
+        .db()
+        .import()
+        .apply_workbook(north, &borrowed, &[], &plan.fingerprint)
+        .expect_err("a blocked workbook is refused");
+    assert!(matches!(refused, DbError::Invalid { .. }), "{refused:?}");
+
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM course"), 0);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM class_section"), 0);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM activity"), 0);
+}
+
+#[test]
+fn a_sheet_the_file_does_not_hold_is_reported_rather_than_refused() {
+    // A school that has not decided who attends what is in an ordinary state. Refusing the
+    // whole workbook for a missing sheet would make it useless until every sheet was filled
+    // in, which is the opposite of what a consolidated workbook is for.
+    let mut fixture = Fixture::new();
+    let north = ready_for_a_workbook(&mut fixture);
+    let owned = lesson_workbook();
+
+    let mut borrowed = as_sheets(&owned);
+    let groups = borrowed
+        .iter()
+        .position(|sheet| sheet.kind == ImportKind::ClassGroups)
+        .expect("the class groups sheet");
+    borrowed[groups].table = None;
+    borrowed[groups].mapping = None;
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan_workbook(north, &borrowed, &[])
+        .expect("plan");
+    assert!(plan.can_apply());
+    assert!(!plan.sheets[groups].present);
+    assert!(plan.sheets[groups].plan.is_none());
+    // Nine rather than ten: the one class-group row is not there to create.
+    assert_eq!(plan.counts.create, 9, "{:#?}", plan.sheets);
+
+    let summary = fixture
+        .db()
+        .import()
+        .apply_workbook(north, &borrowed, &[], &plan.fingerprint)
+        .expect("apply");
+    assert_eq!(summary.absent, vec![ImportKind::ClassGroups]);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM class_group"), 0);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM class_section"), 3);
+}
+
+#[test]
+fn a_workbook_whose_plan_has_moved_is_refused_and_writes_nothing() {
+    // The staleness guarantee, across five sheets. The recomputation matters more here, not
+    // less: five sheets is five times as much for somebody in another window to have changed.
+    let mut fixture = Fixture::new();
+    let north = ready_for_a_workbook(&mut fixture);
+    let owned = lesson_workbook();
+    let borrowed = as_sheets(&owned);
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan_workbook(north, &borrowed, &[])
+        .expect("plan");
+
+    // Somebody creates one of the courses in another window.
+    let maths = fixture
+        .db()
+        .curriculum()
+        .subjects(north)
+        .expect("subjects")
+        .into_iter()
+        .find(|subject| subject.code.as_deref() == Some("MAT"))
+        .expect("the maths subject")
+        .id;
+    fixture.course(north, maths, "Year 9 Mathematics", "9MAT");
+
+    let refused = fixture
+        .db()
+        .import()
+        .apply_workbook(north, &borrowed, &[], &plan.fingerprint)
+        .expect_err("a moved plan is refused");
+    assert!(
+        matches!(refused, DbError::ReviewRequired { .. }),
+        "{refused:?}"
+    );
+    // The course somebody else made, and nothing of the workbook's.
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM course"), 1);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM class_section"), 0);
+}
+
+#[test]
+fn a_sheet_with_a_missing_required_column_names_the_sheet() {
+    // "This import still needs a column for: courseCode" is actionable for one file and not
+    // for five.
+    let mut fixture = Fixture::new();
+    let north = ready_for_a_workbook(&mut fixture);
+    let owned = sheets(&[
+        (
+            ImportKind::Courses,
+            &["code", "name", "subjectCode"],
+            &[&["9MAT", "Year 9 Mathematics", "MAT"]],
+        ),
+        (
+            // No `courseCode`, which a class section cannot be without.
+            ImportKind::ClassSections,
+            &["name", "code"],
+            &[&["A", "9MAT-A"]],
+        ),
+    ]);
+
+    let error = fixture
+        .db()
+        .import()
+        .plan_workbook(north, &as_sheets(&owned), &[])
+        .expect_err("an incomplete mapping is refused");
+    let message = format!("{error}");
+    assert!(message.contains("Class sections"), "{message}");
+    assert!(message.contains("courseCode"), "{message}");
+}
+
+#[test]
+fn a_workbook_refuses_a_school_this_project_does_not_hold() {
+    let mut fixture = Fixture::new();
+    let owned = lesson_workbook();
+    let error = fixture
+        .db()
+        .import()
+        .plan_workbook(Uuid::now_v7(), &as_sheets(&owned), &[])
+        .expect_err("an unknown school is refused");
+    assert!(
+        matches!(error, DbError::NotFound { entity: "school" }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn the_lesson_workbook_covers_the_five_kinds_the_brief_names() {
+    // Courses, sections, teachers, attending groups, lesson occurrences — and deliberately
+    // not a sixth. A workbook of thirty sheets is a worse version of thirty imports.
+    assert_eq!(
+        ImportKind::LESSON_WORKBOOK,
+        &[
+            ImportKind::Courses,
+            ImportKind::ClassSections,
+            ImportKind::ClassTeachers,
+            ImportKind::ClassGroups,
+            ImportKind::Activities,
+        ]
+    );
+    // And every sheet's name is the kind's own label, so a sheet lifted out into its own file
+    // is still a file the single-kind importer recognises.
+    for kind in ImportKind::LESSON_WORKBOOK {
+        assert_eq!(kind.sheet_name(), kind.label());
+    }
+}
+
+#[test]
+fn a_generated_lesson_workbook_reads_back_as_the_sheets_it_claims() {
+    // The writer and the parser, against each other: every sheet the workbook declares is a
+    // worksheet the parser can find by name, with headings the mapper recognises. A workbook
+    // Evara wrote and cannot read is the single most embarrassing way this could fail, and
+    // it is the same failure `a_template_maps_itself` exists for one kind at a time.
+    let bytes =
+        evara_import::workbook_bytes(ImportKind::LESSON_WORKBOOK, &[]).expect("write a workbook");
+
+    for kind in ImportKind::LESSON_WORKBOOK {
+        let parsed = evara_import::read(
+            "evara-lesson-workbook.xlsx",
+            &bytes,
+            Some(kind.sheet_name()),
+            evara_import::Limits::default(),
+        )
+        .unwrap_or_else(|error| panic!("read the {} sheet: {error}", kind.sheet_name()));
+
+        let suggested = evara_import::suggest_mapping(*kind, &parsed.headers);
+        for (field, required) in crate::import::fields_for_test(*kind) {
+            if required {
+                assert!(
+                    suggested.column_of(field).is_some(),
+                    "the {} sheet's {field} column was not recognised",
+                    kind.sheet_name()
+                );
+            }
+        }
+    }
 }

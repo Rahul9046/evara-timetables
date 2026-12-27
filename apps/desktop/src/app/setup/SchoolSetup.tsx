@@ -43,10 +43,11 @@
  */
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 
-import type { School } from "@evara/domain";
+import type { ImportKind, School } from "@evara/domain";
 import { listSchools } from "../../ipc/setup";
 import { Banner, Loading } from "../ui/Shell";
 import { AcademicYearsAndTerms } from "./AcademicYearsAndTerms";
+import { BulkDataBar } from "./BulkData";
 import { CalendarMapping } from "./CalendarMapping";
 import { CampusesAndBuildings } from "./CampusesAndBuildings";
 import { CyclesAndCycleDays } from "./CyclesAndCycleDays";
@@ -55,6 +56,7 @@ import { GridPreviewSection } from "./GridPreviewSection";
 import { ImportData } from "./ImportData";
 import { Lessons } from "./Lessons";
 import { LessonStructures } from "./LessonStructures";
+import { LessonWorkbook } from "./LessonWorkbook";
 import { PeriodStructuresAndPeriods } from "./PeriodStructuresAndPeriods";
 import { ResourcesAndSharing } from "./ResourcesAndSharing";
 import { RoomsAndRoomTypes } from "./RoomsAndRoomTypes";
@@ -85,6 +87,26 @@ export interface SetupContext {
   readonly selectSchool: (id: string) => void;
   /** Opens another setup section. */
   readonly openSection: (id: string) => void;
+  /**
+   * Opens the import section with one kind already chosen.
+   *
+   * A separate affordance from `openSection("import")` because the kind is the first of the
+   * five steps and a user who pressed **Import** on the Rooms screen has already answered
+   * it. Re-asking would be the interface forgetting what the user just said.
+   *
+   * It does **not** skip the step — the chooser is still there and still changeable. The
+   * kind is a starting point, not a lock, because the one thing worse than asking again is
+   * silently importing the wrong kind.
+   */
+  readonly openImport: (kind: ImportKind) => void;
+  /**
+   * The kind the import section should open on, when it was reached through
+   * {@link SetupContext.openImport}.
+   *
+   * Cleared by any other navigation, so coming back to **Import data** later opens on
+   * whatever the user last chose there rather than on a screen they have since left.
+   */
+  readonly pendingImportKind: ImportKind | null;
   /** Re-reads the project's schools, after one is created, renamed or removed. */
   readonly reloadSchools: () => void;
 }
@@ -114,11 +136,25 @@ interface Section {
    * against a future need: a branch nothing takes is a branch nothing tests.
    */
   readonly render: (school: School, context: SetupContext) => ReactNode;
+  /**
+   * The record types this section's screen is about, for its bulk import and export.
+   *
+   * Absent where there is nothing to import — the project-level **Schools** screen, the
+   * calendar mapping, the grid preview and the import section itself. Several because a
+   * section is usually about a pair or a chain: rooms and room types, a cycle and its days,
+   * a course and everything hanging off it.
+   *
+   * The **order** is the order a school would run the imports in, which within one section
+   * is the order its own panels are in. `the_bulk_actions_cover_every_importable_kind`
+   * asserts that the union of these lists is every kind Evara can import, so a kind added
+   * to the engine cannot be left with no way to reach it.
+   */
+  readonly bulk?: readonly ImportKind[];
 }
 
 /**
- * The eighteen sections: seventeen in the order a school is actually configured, and the
- * spreadsheet import after them.
+ * The twenty sections: eighteen in the order a school is actually configured, and the two
+ * bulk-data entries appended after them.
  *
  * Exported so a test can assert the list rather than the rendering: the set of sections and
  * their order is a product decision, and a silently dropped or reordered one would
@@ -186,6 +222,7 @@ export const SECTIONS: readonly Section[] = [
     render: (school, context) => (
       <CampusesAndBuildings school={school} context={context} />
     ),
+    bulk: ["campuses", "buildings"],
   },
   {
     id: "rooms",
@@ -193,6 +230,7 @@ export const SECTIONS: readonly Section[] = [
     blurb: "Teaching spaces and their kinds",
     needsSchool: true,
     render: (school, context) => <RoomsAndRoomTypes school={school} context={context} />,
+    bulk: ["roomTypes", "rooms"],
   },
   {
     id: "resources",
@@ -202,6 +240,7 @@ export const SECTIONS: readonly Section[] = [
     render: (school, context) => (
       <ResourcesAndSharing school={school} context={context} />
     ),
+    bulk: ["resources"],
   },
   // The shape of a school year: how long it runs, and what stages it has.
   {
@@ -210,6 +249,7 @@ export const SECTIONS: readonly Section[] = [
     blurb: "The year, and its divisions",
     needsSchool: true,
     render: (school) => <AcademicYearsAndTerms school={school} />,
+    bulk: ["academicYears", "terms"],
   },
   {
     id: "yearLevels",
@@ -217,6 +257,7 @@ export const SECTIONS: readonly Section[] = [
     blurb: "The stages this school teaches",
     needsSchool: true,
     render: (school) => <YearLevels school={school} />,
+    bulk: ["yearLevels"],
   },
   // What is taught, to whom, and how often.
   {
@@ -225,6 +266,7 @@ export const SECTIONS: readonly Section[] = [
     blurb: "How the teaching of this school is organised",
     needsSchool: true,
     render: (school, context) => <Departments school={school} context={context} />,
+    bulk: ["departments"],
   },
   {
     id: "subjects",
@@ -232,6 +274,7 @@ export const SECTIONS: readonly Section[] = [
     blurb: "What this school teaches",
     needsSchool: true,
     render: (school, context) => <Subjects school={school} context={context} />,
+    bulk: ["subjects"],
   },
   {
     id: "lessons",
@@ -239,6 +282,7 @@ export const SECTIONS: readonly Section[] = [
     blurb: "What is taught, to whom, and how often",
     needsSchool: true,
     render: (school, context) => <Lessons school={school} context={context} />,
+    bulk: ["courses", "classSections", "classTeachers", "classGroups", "classEnrolments", "activities", "sectionRooms", "sectionResources"],
   },
   // M15, straight after Lessons: both of its structures are statements **about** lessons, so
   // there is nothing to say here until there are some, and the order makes that obvious
@@ -249,6 +293,7 @@ export const SECTIONS: readonly Section[] = [
     blurb: "What runs together, and what runs apart",
     needsSchool: true,
     render: (school, context) => <LessonStructures school={school} context={context} />,
+    bulk: ["lines", "lineMembers", "lessonRelationships"],
   },
   // Who. After the year levels they are placed in, and before the rotation they are
   // timetabled into.
@@ -258,6 +303,7 @@ export const SECTIONS: readonly Section[] = [
     blurb: "The staff a timetable is built around",
     needsSchool: true,
     render: (school, context) => <Teachers school={school} context={context} />,
+    bulk: ["teachers", "teacherQualifications"],
   },
   {
     id: "students",
@@ -265,6 +311,7 @@ export const SECTIONS: readonly Section[] = [
     blurb: "Optional — a timetable can be built without them",
     needsSchool: true,
     render: (school, context) => <Students school={school} context={context} />,
+    bulk: ["students"],
   },
   {
     id: "groups",
@@ -272,6 +319,7 @@ export const SECTIONS: readonly Section[] = [
     blurb: "Whoever a lesson is taught to",
     needsSchool: true,
     render: (school, context) => <StudentGroups school={school} context={context} />,
+    bulk: ["studentGroups", "groupMembers"],
   },
   // When. The time model last, because it is the part a school verifies against the grid
   // rather than the part it already knows.
@@ -281,6 +329,7 @@ export const SECTIONS: readonly Section[] = [
     blurb: "The repeating pattern — not necessarily a week",
     needsSchool: true,
     render: (school) => <CyclesAndCycleDays school={school} />,
+    bulk: ["cycles", "cycleDays"],
   },
   {
     id: "periods",
@@ -288,6 +337,7 @@ export const SECTIONS: readonly Section[] = [
     blurb: "The shape of one day",
     needsSchool: true,
     render: (school) => <PeriodStructuresAndPeriods school={school} />,
+    bulk: ["bellSchedules", "periods"],
   },
   {
     id: "calendar",
@@ -312,7 +362,19 @@ export const SECTIONS: readonly Section[] = [
     label: "Import data",
     blurb: "Bring a spreadsheet of records into this school",
     needsSchool: true,
-    render: (school) => <ImportData school={school} />,
+    render: (school, context) => (
+      <ImportData school={school} initialKind={context.pendingImportKind} />
+    ),
+  },
+  // Beside the one-kind import rather than inside it: the workbook has three steps where the
+  // import has five, because it drops the column mapper, and interleaving the two would have
+  // meant one screen explaining which of its steps applied. A school uses one or the other.
+  {
+    id: "workbook",
+    label: "Lesson workbook",
+    blurb: "Courses, sections, teachers, groups and lessons in one file",
+    needsSchool: true,
+    render: (school) => <LessonWorkbook school={school} />,
   },
 ];
 
@@ -373,6 +435,10 @@ export function SchoolSetup(props: {
   const load = useCallback(() => listSchools(), []);
   const { value: schools, error, reload } = useValue<School[]>(load);
   const [activeId, setActiveId] = useState<string>("schools");
+  // Which record type the import section should open on, when a screen sent the user there.
+  // Held by the shell rather than by the import section, because the section remounts on a
+  // school switch and this has to survive being navigated *to*.
+  const [pendingKind, setPendingKind] = useState<ImportKind | null>(null);
   // Which school every section below is about. One answer at any moment — held by the shell
   // when it offers one, so the Timetables area cannot be about a different school.
   const [ownSchoolId, setOwnSchoolId] = useState<string | null>(null);
@@ -420,7 +486,15 @@ export function SchoolSetup(props: {
   const context: SetupContext = {
     schools: schools ?? [],
     selectSchool: setActiveSchoolId,
-    openSection: setActiveId,
+    openSection: (id) => {
+      setPendingKind(null);
+      setActiveId(id);
+    },
+    openImport: (kind) => {
+      setPendingKind(kind);
+      setActiveId("import");
+    },
+    pendingImportKind: pendingKind,
     reloadSchools: reload,
   };
 
@@ -505,7 +579,23 @@ export function SchoolSetup(props: {
         ) : (
           // Keyed by school, so switching discards every form, dialogue and selection the
           // previous school's screen was holding. See this module's header.
-          <div key={school.id}>{active?.render(school, context) ?? null}</div>
+          <div key={school.id}>
+            {/*
+              The bulk actions, rendered by the shell rather than by each screen. Which
+              record types a section covers is a property of the *navigation* — it is the
+              same answer the sidebar's grouping is — so it lives beside the section list
+              instead of being threaded into fifteen components that would each have to
+              remember to offer it. A section with no importable type gets nothing.
+            */}
+            {(active?.bulk?.length ?? 0) > 0 && (
+              <BulkDataBar
+                kinds={active?.bulk ?? []}
+                schoolId={school.id}
+                onImport={context.openImport}
+              />
+            )}
+            {active?.render(school, context) ?? null}
+          </div>
         )}
       </div>
     </div>

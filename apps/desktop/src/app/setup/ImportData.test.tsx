@@ -54,14 +54,30 @@ const TEACHER_FIELDS = [
 
 const KINDS = [
   {
+    kind: "rooms",
+    label: "Rooms",
+    group: "facilities",
+    groupLabel: "Campuses, rooms and resources",
+    dependsOn: "campuses, and buildings and room types if a room names one",
+    fields: [
+      { key: "campusCode", label: "Campus Code", required: true, hint: "Required." },
+      { key: "code", label: "Room Code", required: true, hint: "Required." },
+      { key: "name", label: "Room Name", required: true, hint: "Required." },
+    ],
+  },
+  {
     kind: "teachers",
     label: "Teachers",
+    group: "people",
+    groupLabel: "Teachers, students and groups",
     dependsOn: null,
     fields: TEACHER_FIELDS,
   },
   {
     kind: "classEnrolments",
     label: "Class enrolments",
+    group: "classes",
+    groupLabel: "Courses, class sections and lessons",
     dependsOn: "class sections, and students enrolled here",
     fields: [
       { key: "courseCode", label: "Course Code", required: true, hint: "Required." },
@@ -204,6 +220,61 @@ describe("before a file is chosen", () => {
     // A school importing in the wrong order should be told, not left to read two hundred
     // identical row errors.
     expect(await screen.findByText(/students enrolled here/)).toBeTruthy();
+  });
+
+  it("groups the record types by the part of the setup they belong to", async () => {
+    // Thirty kinds in one flat list is not a chooser. The groups and their labels are the
+    // backend's — `ImportKind::group` — so a kind moved between areas moves here with it.
+    route(BASE);
+    render(<ImportData school={SCHOOL} />);
+    const chooser = await screen.findByLabelText("Record type");
+
+    const groups = within(chooser).getAllByRole("group");
+    expect(groups.map((group) => group.getAttribute("label"))).toEqual([
+      "Campuses, rooms and resources",
+      "Teachers, students and groups",
+      "Courses, class sections and lessons",
+    ]);
+    // And a kind sits under its own group rather than being listed twice.
+    expect(within(groups[0] as HTMLElement).getByRole("option", { name: "Rooms" })).toBeTruthy();
+    expect(
+      within(groups[1] as HTMLElement).getByRole("option", { name: "Teachers" }),
+    ).toBeTruthy();
+  });
+
+  it("opens on the record type the screen that sent the user here was about", async () => {
+    // A user who pressed Import on the Rooms screen has already answered step 1. Asking
+    // again would be the interface forgetting what they just said.
+    route(BASE);
+    render(<ImportData school={SCHOOL} initialKind="rooms" />);
+
+    const chooser = await screen.findByLabelText<HTMLSelectElement>("Record type");
+    expect(chooser.value).toBe("rooms");
+    // Still changeable: a starting point, not a lock.
+    expect(within(chooser).getByRole("option", { name: "Teachers" })).toBeTruthy();
+  });
+
+  it("exports what the school already holds, for the selected school and kind", async () => {
+    route({
+      ...BASE,
+      export_prepare: { fileName: "evara-rooms-export.xlsx", rowCount: 12 },
+      import_save: "evara-rooms-export.xlsx",
+    });
+    saveDialog.mockResolvedValue("C:/somewhere/evara-rooms-export.xlsx");
+    const user = userEvent.setup();
+    render(<ImportData school={SCHOOL} initialKind="rooms" />);
+    await screen.findByLabelText("Record type");
+
+    await user.click(
+      screen.getByRole("button", { name: "Export what this school holds (Excel)" }),
+    );
+
+    await waitFor(() => expect(callTo("export_prepare").kind).toBe("rooms"));
+    // The school is the selected one, on this call as on every other.
+    expect(callTo("export_prepare").schoolId).toBe(SCHOOL.id);
+    // And the save sends a path and no content, exactly as a template's does.
+    expect(Object.keys(callTo("import_save"))).toEqual(["path"]);
+    expect(await screen.findByText(/12 rows/)).toBeTruthy();
   });
 
   it("does not offer a preview, because there is nothing to preview", async () => {

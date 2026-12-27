@@ -50,6 +50,7 @@ import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
   Choice,
   ColumnMapping,
+  ImportGroup,
   ImportKind,
   ImportKindView,
   ImportPlan,
@@ -66,6 +67,7 @@ import {
   cancelImport,
   currentImport,
   importKinds,
+  prepareExport,
   prepareImportReport,
   prepareImportTemplate,
   previewImport,
@@ -79,6 +81,35 @@ import { Banner, EmptyState, Loading, Panel } from "../ui/Shell";
 interface Note {
   readonly tone: "ok" | "warning" | "error" | "info";
   readonly text: string;
+}
+
+/**
+ * The kinds, in their groups, in the backend's order.
+ *
+ * Grouped here rather than by thirty hard-coded `<optgroup>`s, and the group's *label* is
+ * the one `ImportKind::group` reports rather than one spelled again in TypeScript — the
+ * rule every projected vocabulary in this application follows. Order is preserved on both
+ * axes: a group appears where its first member does, and members keep `ImportKind::ALL`'s
+ * order, which is the order a school would run the imports in.
+ */
+function groupsOf(
+  kinds: readonly ImportKindView[],
+): readonly (readonly [ImportGroup, string, readonly ImportKindView[]])[] {
+  const order: ImportGroup[] = [];
+  const labels = new Map<ImportGroup, string>();
+  const members = new Map<ImportGroup, ImportKindView[]>();
+
+  for (const view of kinds) {
+    if (!members.has(view.group)) {
+      order.push(view.group);
+      labels.set(view.group, view.groupLabel);
+      members.set(view.group, []);
+    }
+    members.get(view.group)?.push(view);
+  }
+  return order.map(
+    (group) => [group, labels.get(group) ?? group, members.get(group) ?? []] as const,
+  );
 }
 
 /** Reads a file's bytes as base64, without the `data:` prefix a `FileReader` adds. */
@@ -99,11 +130,20 @@ function readAsBase64(file: File): Promise<string> {
   });
 }
 
-export function ImportData(props: { school: School }) {
-  const { school } = props;
+export function ImportData(props: {
+  school: School;
+  /**
+   * Which record type to open on, when a setup screen sent the user here.
+   *
+   * A starting point and not a lock: the chooser is still shown and still changeable. See
+   * {@link SetupContext.openImport}.
+   */
+  initialKind?: ImportKind | null;
+}) {
+  const { school, initialKind } = props;
 
   const [kinds, setKinds] = useState<readonly ImportKindView[] | null>(null);
-  const [kind, setKind] = useState<ImportKind>("teachers");
+  const [kind, setKind] = useState<ImportKind>(initialKind ?? "teachers");
   const [source, setSource] = useState<ImportSourceView | null>(null);
   const [mapping, setMapping] = useState<ColumnMapping>({});
   const [plan, setPlan] = useState<ImportPlan | null>(null);
@@ -174,6 +214,39 @@ export function ImportData(props: { school: School }) {
       })();
     },
     [kind],
+  );
+
+  const handleExport = useCallback(
+    (format: TemplateKindFormat) => {
+      void (async () => {
+        setBusy(true);
+        setNote(null);
+        try {
+          const prepared = await prepareExport(school.id, kind, format);
+          const path = await saveDialog({
+            title: "Save the export",
+            defaultPath: prepared.fileName,
+          });
+          if (!path) return;
+          const written = await saveImportFile(path);
+          setNote({
+            tone: "ok",
+            // Nought is an answer. A school with none of this kind gets the headings, which
+            // are what tell somebody what to type, and saying so is better than an empty
+            // file with no explanation.
+            text:
+              prepared.rowCount === 0
+                ? `${written} saved. This school holds none of these yet, so the file has the headings and no rows — fill them in and import it back.`
+                : `${written} saved — ${prepared.rowCount} ${prepared.rowCount === 1 ? "row" : "rows"}. Change what you need to and import it back; the rest comes back unchanged.`,
+          });
+        } catch (error: unknown) {
+          setNote({ tone: "error", text: describeSetupError(error) });
+        } finally {
+          setBusy(false);
+        }
+      })();
+    },
+    [kind, school.id],
   );
 
   const handleFile = useCallback(
@@ -362,10 +435,20 @@ export function ImportData(props: { school: School }) {
             disabled={busy}
             onChange={(event) => handleKindChange(event.target.value as ImportKind)}
           >
-            {(kinds ?? []).map((view) => (
-              <option key={view.kind} value={view.kind}>
-                {view.label}
-              </option>
+            {/*
+              Grouped by the area of the setup each kind belongs to. The groups and their
+              order are the backend's — `ImportKind::group` — rather than a second list
+              here, and the kinds stay in `ImportKind::ALL` order within each, which is the
+              order a school would run them in.
+            */}
+            {groupsOf(kinds ?? []).map(([group, label, members]) => (
+              <optgroup key={group} label={label}>
+                {members.map((view) => (
+                  <option key={view.kind} value={view.kind}>
+                    {view.label}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </div>
@@ -382,12 +465,23 @@ export function ImportData(props: { school: School }) {
           <button type="button" disabled={busy} onClick={() => handleTemplate("csv")}>
             Download a template (CSV)
           </button>
+          <button type="button" disabled={busy} onClick={() => handleExport("workbook")}>
+            Export what this school holds (Excel)
+          </button>
+          <button type="button" disabled={busy} onClick={() => handleExport("csv")}>
+            Export what this school holds (CSV)
+          </button>
         </p>
         <p className="muted">
           The Excel template formats code columns as text, which is what stops a spreadsheet
           turning student <code>00124</code> into <code>124</code> before Evara sees the
           file. If you export from another system instead, format those columns as text
           yourself.
+        </p>
+        <p className="muted">
+          An <strong>export</strong> is written in the same shape as the template, so you
+          can export what this school already holds, change what you need to, and import the
+          file straight back — every row you did not touch comes back as unchanged.
         </p>
       </Panel>
 

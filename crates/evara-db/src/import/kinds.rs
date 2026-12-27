@@ -37,7 +37,17 @@ use crate::error::Result;
 use crate::repo::curriculum::{DepartmentInput, SubjectInput};
 use crate::repo::lessons::{ClassSectionInput, Course, CourseInput};
 use crate::repo::membership::{EnrolmentStatus, StudentEnrolmentInput};
-use crate::repo::people::{StudentInput, TeacherInput};
+use crate::repo::people::{
+    GroupKind, StudentGroupInput, StudentInput, TeacherInput, YearLevelInput,
+};
+use crate::repo::relationships::{LessonRelationshipInput, LineInput, SectionResourceInput};
+use crate::repo::structure::{
+    AcademicYearInput, BuildingInput, CampusInput, ResourceInput, RoomInput, RoomTypeInput,
+    TermInput,
+};
+use crate::repo::time_model::{
+    CycleDayInput, CycleInput, CycleKind, PeriodInput, PeriodKind, PeriodStructureInput,
+};
 
 /// Plans one row of whatever kind is being imported.
 pub(super) fn plan_row(
@@ -47,6 +57,26 @@ pub(super) fn plan_row(
     seen: &mut SeenKeys,
 ) -> Result<Built> {
     match request.kind {
+        ImportKind::Campuses => campuses(conn, request, row, seen),
+        ImportKind::Buildings => buildings(conn, request, row, seen),
+        ImportKind::RoomTypes => room_types(conn, request, row, seen),
+        ImportKind::Rooms => rooms(conn, request, row, seen),
+        ImportKind::Resources => resources(conn, request, row, seen),
+        ImportKind::AcademicYears => academic_years(conn, request, row, seen),
+        ImportKind::Terms => terms(conn, request, row, seen),
+        ImportKind::Cycles => cycles(conn, request, row, seen),
+        ImportKind::CycleDays => cycle_days(conn, request, row, seen),
+        ImportKind::BellSchedules => bell_schedules(conn, request, row, seen),
+        ImportKind::Periods => periods(conn, request, row, seen),
+        ImportKind::YearLevels => year_levels(conn, request, row, seen),
+        ImportKind::TeacherQualifications => teacher_qualifications(conn, request, row, seen),
+        ImportKind::StudentGroups => student_groups(conn, request, row, seen),
+        ImportKind::GroupMembers => group_members(conn, request, row, seen),
+        ImportKind::Lines => lines(conn, request, row, seen),
+        ImportKind::LineMembers => line_members(conn, request, row, seen),
+        ImportKind::LessonRelationships => lesson_relationships(conn, request, row, seen),
+        ImportKind::SectionRooms => section_rooms(conn, request, row, seen),
+        ImportKind::SectionResources => section_resources(conn, request, row, seen),
         ImportKind::Teachers => teachers(conn, request, row, seen),
         ImportKind::Students => students(conn, request, row, seen),
         ImportKind::Departments => departments(conn, request, row, seen),
@@ -1741,7 +1771,20 @@ fn activities(
     let duration = row.number("durationPeriods");
     let occurrences = row.number("occurrences");
     let name = row.text("name");
-    let Some((section, base_label)) = section_reference(conn, request, row, seen, None)? else {
+
+    // The in-file duplicate key is the **shape**, not the section. A section meeting four
+    // times as singles *and* once as a double is two perfectly ordinary rows, and claiming
+    // the section alone reported the second as a duplicate of the first — which is the one
+    // thing a school's real lesson file is most likely to contain. The key is the same
+    // `(duration, label)` tuple `lookup::occurrences_of_shape` counts by, so "two rows
+    // describe the same record" means exactly what the idempotency rule below means by it.
+    let shape = format!(
+        "{}/{}",
+        duration.unwrap_or(0),
+        name.as_deref().unwrap_or_default()
+    );
+    let Some((section, base_label)) = section_reference(conn, request, row, seen, Some(&shape))?
+    else {
         let label = label_of_pair(row, "durationPeriods");
         return Ok(invalid(row, label));
     };
@@ -2119,5 +2162,2355 @@ fn describe_person(code: Option<&str>, given: Option<&str>, family: Option<&str>
     match code {
         Some(code) => format!("{code} — {name}"),
         None => name,
+    }
+}
+
+// ========================================================================= facilities
+
+/// Campuses of one school.
+fn campuses(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let code = row.required_code("code");
+    let name = row.required_text("name");
+    let address = row.text("address");
+    let address_mapped = row.cell_mapped("address");
+
+    let label = code
+        .clone()
+        .or_else(|| name.clone())
+        .unwrap_or_else(|| "(no code)".to_owned());
+    let (Some(code), Some(name)) = (code, name) else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &code) {
+        return Ok(invalid(row, label));
+    }
+
+    match lookup::campus_record(conn, school_id, &code)? {
+        Found::Many(_) => Ok(ambiguous(row, label, "campus")),
+        Found::None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::CreateCampus {
+                input: CampusInput {
+                    school_id,
+                    name,
+                    code,
+                    address,
+                },
+            }),
+        )),
+        Found::One(existing) => {
+            let current = CampusInput {
+                school_id,
+                name: existing.name.clone(),
+                code: existing.code.clone(),
+                address: existing.address.clone(),
+            };
+            let proposed = CampusInput {
+                school_id,
+                name,
+                code,
+                address: if address_mapped {
+                    address
+                } else {
+                    existing.address.clone()
+                },
+            };
+            Ok(unchanged_or_update(
+                row,
+                label,
+                Some(existing.name),
+                proposed == current,
+                Intent::UpdateCampus {
+                    id: existing.id,
+                    rev: existing.rev,
+                    input: proposed,
+                },
+                "a campus with that code already exists here and the file disagrees with it.",
+            ))
+        }
+    }
+}
+
+/// Buildings, each on one campus.
+fn buildings(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let campus_key = row.required_code("campusCode");
+    let name = row.required_text("name");
+
+    let label = match (&campus_key, &name) {
+        (Some(campus), Some(name)) => format!("{campus} / {name}"),
+        _ => name.clone().unwrap_or_else(|| "(no name)".to_owned()),
+    };
+    let (Some(campus_key), Some(name)) = (campus_key, name) else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &format!("{campus_key}/{name}")) {
+        return Ok(invalid(row, label));
+    }
+
+    let Some(campus_id) = resolve_one(conn, row, school_id, Some(&campus_key), Reference::Campus)?
+    else {
+        return Ok(invalid(row, label));
+    };
+
+    // A building has only a campus and a name, so a matched building is always `Unchanged`:
+    // there is no third column for the file to disagree about. Said explicitly rather than
+    // left to fall out of a comparison, because a reader of this function would otherwise
+    // reasonably wonder where the update branch went.
+    match lookup::building_by_name(conn, campus_id, &name)? {
+        Found::Many(_) => Ok(ambiguous(row, label, "building")),
+        Found::One(existing) => Ok(finish(
+            row,
+            RowAction::Unchanged,
+            label,
+            Some(existing.name),
+            None,
+        )),
+        Found::None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::CreateBuilding {
+                input: BuildingInput { campus_id, name },
+            }),
+        )),
+    }
+}
+
+/// Room types of one school.
+fn room_types(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let code = row.required_code("code");
+    let name = row.required_text("name");
+
+    let label = code
+        .clone()
+        .or_else(|| name.clone())
+        .unwrap_or_else(|| "(no code)".to_owned());
+    let (Some(code), Some(name)) = (code, name) else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &code) {
+        return Ok(invalid(row, label));
+    }
+
+    match lookup::room_type_record(conn, school_id, &code)? {
+        Found::Many(_) => Ok(ambiguous(row, label, "room type")),
+        Found::None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::CreateRoomType {
+                input: RoomTypeInput {
+                    school_id,
+                    name,
+                    code,
+                },
+            }),
+        )),
+        Found::One(existing) => {
+            let current = RoomTypeInput {
+                school_id,
+                name: existing.name.clone(),
+                code: existing.code.clone(),
+            };
+            let proposed = RoomTypeInput {
+                school_id,
+                name,
+                code,
+            };
+            Ok(unchanged_or_update(
+                row,
+                label,
+                Some(existing.name),
+                proposed == current,
+                Intent::UpdateRoomType {
+                    id: existing.id,
+                    rev: existing.rev,
+                    input: proposed,
+                },
+                "a room type with that code already exists here and the file disagrees with \
+                 it.",
+            ))
+        }
+    }
+}
+
+/// A mapped column's value, and whether the column was mapped at all.
+///
+/// The two travel together because the rule that needs them needs both: **unmapped** means
+/// the import has no opinion and the stored value survives, **mapped and blank** means
+/// there is no value and the field is cleared. Collapsing them is what would make
+/// *"importing twice is safe"* untrue, and keeping them in one value is what stops a reader
+/// pairing `capacity` with `notes_mapped`.
+struct Cell<T> {
+    /// What the cell held, or `None` for blank or unmapped.
+    value: Option<T>,
+    /// Whether the column was mapped at all.
+    mapped: bool,
+}
+
+impl<T> Cell<T> {
+    /// What to store for an optional field, given what is stored now.
+    fn or_keep(self, stored: Option<T>) -> Option<T> {
+        if self.mapped { self.value } else { stored }
+    }
+
+    /// What to store for a field with no absent state.
+    ///
+    /// `blank` is what a mapped-but-empty cell means, which is not always the same as the
+    /// type's default: an unstated capacity is nought and an unstated bookability is *yes*.
+    fn or_keep_value(self, stored: T, blank: T) -> T {
+        if self.mapped {
+            self.value.unwrap_or(blank)
+        } else {
+            stored
+        }
+    }
+}
+
+/// Everything a room row says, read once.
+struct RoomCells {
+    campus_key: Option<String>,
+    code: Option<String>,
+    name: Option<String>,
+    building: Cell<String>,
+    room_type: Cell<String>,
+    capacity: Cell<i64>,
+    bookable: Cell<bool>,
+    notes: Cell<String>,
+}
+
+/// Reads a room row's cells, recording a finding per unreadable one.
+fn read_room_cells(row: &mut Row<'_>) -> RoomCells {
+    RoomCells {
+        campus_key: row.required_code("campusCode"),
+        code: row.required_code("code"),
+        name: row.required_text("name"),
+        building: Cell {
+            value: row.text("buildingName"),
+            mapped: row.cell_mapped("buildingName"),
+        },
+        room_type: Cell {
+            value: row.code("roomType"),
+            mapped: row.cell_mapped("roomType"),
+        },
+        capacity: Cell {
+            value: row.number("capacity"),
+            mapped: row.cell_mapped("capacity"),
+        },
+        bookable: Cell {
+            value: row.flag("isBookable"),
+            mapped: row.cell_mapped("isBookable"),
+        },
+        notes: Cell {
+            value: row.text("notes"),
+            mapped: row.cell_mapped("notes"),
+        },
+    }
+}
+
+/// Rooms, each on one campus.
+fn rooms(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let cells = read_room_cells(row);
+
+    let label = match (&cells.campus_key, &cells.code) {
+        (Some(campus), Some(code)) => format!("{campus} / {code}"),
+        _ => cells
+            .code
+            .clone()
+            .or_else(|| cells.name.clone())
+            .unwrap_or_else(|| "(no code)".to_owned()),
+    };
+    let (Some(campus_key), Some(code), Some(name)) = (
+        cells.campus_key.clone(),
+        cells.code.clone(),
+        cells.name.clone(),
+    ) else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &format!("{campus_key}/{code}")) {
+        return Ok(invalid(row, label));
+    }
+
+    let Some(campus_id) = resolve_one(conn, row, school_id, Some(&campus_key), Reference::Campus)?
+    else {
+        return Ok(invalid(row, label));
+    };
+    let building_id = resolve_building(
+        conn,
+        row,
+        campus_id,
+        &campus_key,
+        cells.building.value.as_deref(),
+    )?;
+    let room_type_id = resolve_one(
+        conn,
+        row,
+        school_id,
+        cells.room_type.value.as_deref(),
+        Reference::RoomType,
+    )?;
+    if row.has_error() {
+        return Ok(invalid(row, label));
+    }
+
+    match lookup::room_record(conn, campus_id, &code)? {
+        Found::Many(_) => Ok(ambiguous(row, label, "room")),
+        Found::None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::CreateRoom {
+                input: RoomInput {
+                    campus_id,
+                    building_id,
+                    room_type_id,
+                    name,
+                    code,
+                    // Nought rather than a guess: the capacity rule reads nought as
+                    // *unstated* and ignores the room, which is the honest answer for a
+                    // school that did not fill the column in.
+                    capacity: cells.capacity.value.unwrap_or(0),
+                    is_bookable: cells.bookable.value.unwrap_or(true),
+                    notes: cells.notes.value,
+                },
+            }),
+        )),
+        Found::One(existing) => {
+            let proposed = RoomInput {
+                campus_id,
+                building_id: if cells.building.mapped {
+                    building_id
+                } else {
+                    existing.building_id
+                },
+                room_type_id: if cells.room_type.mapped {
+                    room_type_id
+                } else {
+                    existing.room_type_id
+                },
+                name,
+                code,
+                capacity: cells.capacity.or_keep_value(existing.capacity, 0),
+                is_bookable: cells.bookable.or_keep_value(existing.is_bookable, true),
+                notes: cells.notes.or_keep(existing.notes.clone()),
+            };
+            Ok(settle_room(row, label, &existing, proposed))
+        }
+    }
+}
+
+/// Resolves the building a room row names, **within its campus**.
+///
+/// Within the campus and not within the school: two campuses may each have a "Science
+/// Block", and they are two buildings.
+fn resolve_building(
+    conn: &Connection,
+    row: &mut Row<'_>,
+    campus_id: Uuid,
+    campus_key: &str,
+    needle: Option<&str>,
+) -> Result<Option<Uuid>> {
+    let Some(needle) = needle else {
+        return Ok(None);
+    };
+    match lookup::building_reference(conn, campus_id, needle)? {
+        Found::One((id, _)) => Ok(Some(id)),
+        Found::None => {
+            row.note(RowFinding::error(
+                "buildingName",
+                format!(
+                    "campus “{campus_key}” has no building called “{needle}”. Nothing is \
+                     created to fill a gap — import the buildings first, or clear the cell."
+                ),
+            ));
+            Ok(None)
+        }
+        Found::Many(_) => {
+            row.note(RowFinding::error(
+                "buildingName",
+                format!("more than one building of “{campus_key}” answers to “{needle}”."),
+            ));
+            Ok(None)
+        }
+    }
+}
+
+/// Compares a proposed room against the one stored, and proposes accordingly.
+fn settle_room(
+    row: &mut Row<'_>,
+    label: String,
+    existing: &crate::repo::structure::Room,
+    proposed: RoomInput,
+) -> Built {
+    let current = RoomInput {
+        campus_id: existing.campus_id,
+        building_id: existing.building_id,
+        room_type_id: existing.room_type_id,
+        name: existing.name.clone(),
+        code: existing.code.clone(),
+        capacity: existing.capacity,
+        is_bookable: existing.is_bookable,
+        notes: existing.notes.clone(),
+    };
+    unchanged_or_update(
+        row,
+        label,
+        Some(existing.name.clone()),
+        proposed == current,
+        Intent::UpdateRoom {
+            id: existing.id,
+            rev: existing.rev,
+            input: proposed,
+        },
+        "a room with that code already exists on that campus and the file disagrees with it.",
+    )
+}
+
+/// Shared resources of one school.
+fn resources(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let code = row.required_code("code");
+    let name = row.required_text("name");
+    let quantity = row.number("quantity");
+    let quantity_mapped = row.cell_mapped("quantity");
+    let campus_key = row.code("campusCode");
+    let campus_mapped = row.cell_mapped("campusCode");
+
+    let label = code
+        .clone()
+        .or_else(|| name.clone())
+        .unwrap_or_else(|| "(no code)".to_owned());
+    let (Some(code), Some(name)) = (code, name) else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &code) {
+        return Ok(invalid(row, label));
+    }
+
+    let campus_id = resolve_one(
+        conn,
+        row,
+        school_id,
+        campus_key.as_deref(),
+        Reference::Campus,
+    )?;
+    if let Some(quantity) = quantity
+        && quantity < 1
+    {
+        row.note(RowFinding::error(
+            "quantity",
+            "a resource the school has none of is not a resource. Use 1 or more, or leave \
+             the column blank.",
+        ));
+    }
+    if row.has_error() {
+        return Ok(invalid(row, label));
+    }
+
+    match lookup::resource_record(conn, school_id, &code)? {
+        Found::Many(_) => Ok(ambiguous(row, label, "resource")),
+        Found::None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::CreateResource {
+                input: ResourceInput {
+                    school_id,
+                    campus_id,
+                    name,
+                    code,
+                    quantity: quantity.unwrap_or(1),
+                },
+            }),
+        )),
+        Found::One(existing) => {
+            let current = ResourceInput {
+                school_id,
+                campus_id: existing.campus_id,
+                name: existing.name.clone(),
+                code: existing.code.clone(),
+                quantity: existing.quantity,
+            };
+            let proposed = ResourceInput {
+                school_id,
+                campus_id: if campus_mapped {
+                    campus_id
+                } else {
+                    existing.campus_id
+                },
+                name,
+                code,
+                quantity: if quantity_mapped {
+                    quantity.unwrap_or(1)
+                } else {
+                    existing.quantity
+                },
+            };
+            Ok(unchanged_or_update(
+                row,
+                label,
+                Some(existing.name),
+                proposed == current,
+                Intent::UpdateResource {
+                    id: existing.id,
+                    rev: existing.rev,
+                    input: proposed,
+                },
+                "a resource with that code already exists here and the file disagrees with \
+                 it.",
+            ))
+        }
+    }
+}
+
+// =========================================================================== calendar
+
+/// Academic years of one school.
+fn academic_years(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let name = row.required_text("name");
+    let starts_on = required_date(row, "startsOn");
+    let ends_on = required_date(row, "endsOn");
+
+    let label = name.clone().unwrap_or_else(|| "(no name)".to_owned());
+    let (Some(name), Some(starts_on), Some(ends_on)) = (name, starts_on, ends_on) else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &name) {
+        return Ok(invalid(row, label));
+    }
+    if ends_on < starts_on {
+        row.note(RowFinding::error(
+            "endsOn",
+            format!("{ends_on} is before {starts_on}, so the year would end before it began."),
+        ));
+        return Ok(invalid(row, label));
+    }
+
+    match lookup::academic_year_record(conn, school_id, &name)? {
+        Found::Many(_) => Ok(ambiguous(row, label, "academic year")),
+        Found::None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::CreateAcademicYear {
+                input: AcademicYearInput {
+                    school_id,
+                    name,
+                    starts_on,
+                    ends_on,
+                },
+            }),
+        )),
+        Found::One(existing) => {
+            let current = AcademicYearInput {
+                school_id,
+                name: existing.name.clone(),
+                starts_on: existing.starts_on.clone(),
+                ends_on: existing.ends_on.clone(),
+            };
+            let proposed = AcademicYearInput {
+                school_id,
+                name,
+                starts_on,
+                ends_on,
+            };
+            Ok(unchanged_or_update(
+                row,
+                label,
+                Some(existing.name),
+                proposed == current,
+                Intent::UpdateAcademicYear {
+                    id: existing.id,
+                    rev: existing.rev,
+                    input: proposed,
+                },
+                "an academic year of that name already exists here and the file gives it \
+                 different dates.",
+            ))
+        }
+    }
+}
+
+/// Terms of one academic year.
+fn terms(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let year_key = row.required_text("academicYear");
+    let name = row.required_text("name");
+    let ordinal = row.required_number("ordinal");
+    let starts_on = required_date(row, "startsOn");
+    let ends_on = required_date(row, "endsOn");
+
+    let label = match (&year_key, &name) {
+        (Some(year), Some(name)) => format!("{year} / {name}"),
+        _ => name.clone().unwrap_or_else(|| "(no name)".to_owned()),
+    };
+    let (Some(year_key), Some(name), Some(ordinal), Some(starts_on), Some(ends_on)) =
+        (year_key, name, ordinal, starts_on, ends_on)
+    else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &format!("{year_key}/{name}")) {
+        return Ok(invalid(row, label));
+    }
+    if ends_on < starts_on {
+        row.note(RowFinding::error(
+            "endsOn",
+            format!("{ends_on} is before {starts_on}, so the term would end before it began."),
+        ));
+    }
+    if ordinal < 1 {
+        row.note(RowFinding::error(
+            "ordinal",
+            "a term's order starts at 1. It is the school's own sequence, not a date.",
+        ));
+    }
+
+    let Found::One(year) = lookup::academic_year_record(conn, school_id, &year_key)? else {
+        row.note(RowFinding::error(
+            "academicYear",
+            format!(
+                "this school has no academic year called “{year_key}”. Import the academic \
+                 years first, or correct the name."
+            ),
+        ));
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() {
+        return Ok(invalid(row, label));
+    }
+    // Reported against the dates rather than refused on the year, because the remedy is to
+    // correct whichever of the two is wrong and the file is the only place that says which.
+    if starts_on < year.starts_on || ends_on > year.ends_on {
+        row.note(RowFinding::warning(format!(
+            "this term runs {starts_on} to {ends_on}, which reaches outside “{}” ({} to \
+             {}). The term is stored as the file says; check which of the two is wrong.",
+            year.name, year.starts_on, year.ends_on
+        )));
+    }
+
+    match lookup::term_record(conn, year.id, &name)? {
+        Found::Many(_) => Ok(ambiguous(row, label, "term")),
+        Found::None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::CreateTerm {
+                input: TermInput {
+                    academic_year_id: year.id,
+                    name,
+                    ordinal,
+                    starts_on,
+                    ends_on,
+                },
+            }),
+        )),
+        Found::One(existing) => {
+            let current = TermInput {
+                academic_year_id: year.id,
+                name: existing.name.clone(),
+                ordinal: existing.ordinal,
+                starts_on: existing.starts_on.clone(),
+                ends_on: existing.ends_on.clone(),
+            };
+            let proposed = TermInput {
+                academic_year_id: year.id,
+                name,
+                ordinal,
+                starts_on,
+                ends_on,
+            };
+            Ok(unchanged_or_update(
+                row,
+                label,
+                Some(existing.name),
+                proposed == current,
+                Intent::UpdateTerm {
+                    id: existing.id,
+                    rev: existing.rev,
+                    input: proposed,
+                },
+                "a term of that name already exists in that year and the file disagrees with \
+                 it.",
+            ))
+        }
+    }
+}
+
+/// Timetable cycles of one school.
+fn cycles(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let name = row.required_text("name");
+    let kind_text = row.text("kind");
+    let day_count = row.number("dayCount");
+    let week_count = row.number("weekCount");
+    let is_default = row.flag("isDefault");
+    let default_mapped = row.cell_mapped("isDefault");
+    let weeks_mapped = row.cell_mapped("weekCount");
+
+    let label = name.clone().unwrap_or_else(|| "(no name)".to_owned());
+    let Some(name) = name else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &name) {
+        return Ok(invalid(row, label));
+    }
+
+    let kind = kind_cell(
+        row,
+        "kind",
+        kind_text.as_deref(),
+        CycleKind::ALL,
+        CycleKind::as_str,
+        "Weekly for an ordinary week, or Custom with a length of its own",
+    )
+    .unwrap_or(CycleKind::Weekly);
+    if row.has_error() {
+        return Ok(invalid(row, label));
+    }
+    // A weekly cycle's length is a property of a week and the file is not believed about
+    // it — `CycleKind::day_count_for` is the authority, and this says so rather than
+    // letting a `7` in the column look like it was honoured.
+    if kind.fixed_day_count().is_some()
+        && let Some(asked) = day_count
+        && asked != kind.day_count_for(asked)
+    {
+        row.note(RowFinding::warning(format!(
+            "a weekly cycle always has {} days, so the {asked} in this row is ignored. Use a \
+             Custom cycle for any other length.",
+            kind.day_count_for(asked)
+        )));
+    }
+    if kind.fixed_day_count().is_none() && day_count.is_none_or(|count| count < 1) {
+        row.note(RowFinding::error(
+            "dayCount",
+            "a custom cycle needs to say how many days it has, and at least 1.",
+        ));
+    }
+    if let Some(weeks) = week_count
+        && weeks < 1
+    {
+        row.note(RowFinding::error(
+            "weekCount",
+            "a cycle spans at least one week.",
+        ));
+    }
+    if row.has_error() {
+        return Ok(invalid(row, label));
+    }
+
+    match lookup::cycle_record(conn, school_id, &name)? {
+        Found::Many(_) => Ok(ambiguous(row, label, "cycle")),
+        Found::None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::CreateCycle {
+                input: CycleInput {
+                    school_id,
+                    name,
+                    kind,
+                    day_count: day_count.unwrap_or(0),
+                    week_count: week_count.unwrap_or(1),
+                    is_default: is_default.unwrap_or(false),
+                },
+            }),
+        )),
+        Found::One(existing) => {
+            let proposed = CycleInput {
+                school_id,
+                name,
+                kind,
+                day_count: kind.day_count_for(day_count.unwrap_or(existing.day_count)),
+                week_count: if weeks_mapped {
+                    week_count.unwrap_or(1)
+                } else {
+                    existing.week_count
+                },
+                is_default: if default_mapped {
+                    is_default.unwrap_or(false)
+                } else {
+                    existing.is_default
+                },
+            };
+            Ok(settle_cycle(row, label, &existing, proposed))
+        }
+    }
+}
+
+/// Compares a proposed cycle against the one stored.
+fn settle_cycle(
+    row: &mut Row<'_>,
+    label: String,
+    existing: &crate::repo::time_model::Cycle,
+    proposed: CycleInput,
+) -> Built {
+    // A cycle's kind cannot change after it is created, so a file saying otherwise is
+    // reported here rather than left to the repository to refuse at apply time — the
+    // preview is where a school should find out.
+    if existing.kind != proposed.kind {
+        row.note(RowFinding::row_error(format!(
+            "“{}” is already a {} cycle and a cycle's type cannot be changed. Create a new \
+             cycle instead.",
+            existing.name,
+            existing.kind.as_str().to_lowercase()
+        )));
+        return invalid(row, label);
+    }
+    let current = CycleInput {
+        school_id: existing.school_id,
+        name: existing.name.clone(),
+        kind: existing.kind,
+        day_count: existing.day_count,
+        week_count: existing.week_count,
+        is_default: existing.is_default,
+    };
+    unchanged_or_update(
+        row,
+        label,
+        Some(existing.name.clone()),
+        proposed == current,
+        Intent::UpdateCycle {
+            id: existing.id,
+            rev: existing.rev,
+            input: proposed,
+        },
+        "a cycle of that name already exists here and the file disagrees with it.",
+    )
+}
+
+/// The days of one cycle.
+fn cycle_days(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let cycle_key = row.required_text("cycleName");
+    let ordinal = row.required_number("ordinal");
+    let day_label = row.required_text("label");
+    let hint = row.number("weekdayHint");
+    let hint_mapped = row.cell_mapped("weekdayHint");
+
+    let label = match (&cycle_key, &ordinal) {
+        (Some(cycle), Some(ordinal)) => format!("{cycle} / day {ordinal}"),
+        _ => cycle_key.clone().unwrap_or_else(|| "(no cycle)".to_owned()),
+    };
+    let (Some(cycle_key), Some(ordinal), Some(day_label)) = (cycle_key, ordinal, day_label) else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &format!("{cycle_key}/{ordinal}")) {
+        return Ok(invalid(row, label));
+    }
+    if let Some(hint) = hint
+        && !(1..=7).contains(&hint)
+    {
+        row.note(RowFinding::error(
+            "weekdayHint",
+            "a weekday hint is 1 for Monday through 7 for Sunday, or blank. Nothing that \
+             schedules reads it.",
+        ));
+    }
+
+    let Found::One(cycle) = lookup::cycle_record(conn, school_id, &cycle_key)? else {
+        row.note(RowFinding::error(
+            "cycleName",
+            format!(
+                "this school has no cycle called “{cycle_key}”. Import the cycles first, or \
+                 correct the name."
+            ),
+        ));
+        return Ok(invalid(row, label));
+    };
+    if ordinal < 1 || ordinal > cycle.day_count {
+        row.note(RowFinding::error(
+            "ordinal",
+            format!(
+                "“{}” has {} days, so there is no position {ordinal} in it. A day's position \
+                 is its only scheduling identity and Evara will not invent one.",
+                cycle.name, cycle.day_count
+            ),
+        ));
+    }
+    if row.has_error() {
+        return Ok(invalid(row, label));
+    }
+
+    match lookup::cycle_day_at(conn, cycle.id, ordinal)? {
+        None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::CreateCycleDay {
+                input: CycleDayInput {
+                    cycle_id: cycle.id,
+                    ordinal,
+                    label: day_label,
+                    weekday_hint: hint,
+                },
+            }),
+        )),
+        Some(existing) => {
+            let current = CycleDayInput {
+                cycle_id: cycle.id,
+                ordinal: existing.ordinal,
+                label: existing.label.clone(),
+                weekday_hint: existing.weekday_hint,
+            };
+            let proposed = CycleDayInput {
+                cycle_id: cycle.id,
+                ordinal,
+                label: day_label,
+                weekday_hint: if hint_mapped {
+                    hint
+                } else {
+                    existing.weekday_hint
+                },
+            };
+            Ok(unchanged_or_update(
+                row,
+                label,
+                Some(existing.label),
+                proposed == current,
+                Intent::UpdateCycleDay {
+                    id: existing.id,
+                    rev: existing.rev,
+                    input: proposed,
+                },
+                "that position of the cycle already exists with a different label. Creating \
+                 a cycle lays its days out, so this is usually a rename rather than a new \
+                 day.",
+            ))
+        }
+    }
+}
+
+/// Bell schedules of one school.
+fn bell_schedules(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let name = row.required_text("name");
+    let campus_key = row.code("campusCode");
+    let campus_mapped = row.cell_mapped("campusCode");
+    let is_default = row.flag("isDefault");
+    let default_mapped = row.cell_mapped("isDefault");
+
+    let label = name.clone().unwrap_or_else(|| "(no name)".to_owned());
+    let Some(name) = name else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &name) {
+        return Ok(invalid(row, label));
+    }
+
+    let campus_id = resolve_one(
+        conn,
+        row,
+        school_id,
+        campus_key.as_deref(),
+        Reference::Campus,
+    )?;
+    if row.has_error() {
+        return Ok(invalid(row, label));
+    }
+
+    match lookup::period_structure_record(conn, school_id, &name)? {
+        Found::Many(_) => Ok(ambiguous(row, label, "bell schedule")),
+        Found::None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::CreateBellSchedule {
+                input: PeriodStructureInput {
+                    school_id,
+                    campus_id,
+                    name,
+                    is_default: is_default.unwrap_or(false),
+                },
+            }),
+        )),
+        Found::One(existing) => {
+            let current = PeriodStructureInput {
+                school_id,
+                campus_id: existing.campus_id,
+                name: existing.name.clone(),
+                is_default: existing.is_default,
+            };
+            let proposed = PeriodStructureInput {
+                school_id,
+                campus_id: if campus_mapped {
+                    campus_id
+                } else {
+                    existing.campus_id
+                },
+                name,
+                is_default: if default_mapped {
+                    is_default.unwrap_or(false)
+                } else {
+                    existing.is_default
+                },
+            };
+            Ok(unchanged_or_update(
+                row,
+                label,
+                Some(existing.name),
+                proposed == current,
+                Intent::UpdateBellSchedule {
+                    id: existing.id,
+                    rev: existing.rev,
+                    input: proposed,
+                },
+                "a bell schedule of that name already exists here and the file disagrees \
+                 with it.",
+            ))
+        }
+    }
+}
+
+/// The periods of one bell schedule.
+fn periods(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let schedule_key = row.required_text("bellSchedule");
+    let ordinal = row.required_number("ordinal");
+    let period_label = row.required_text("label");
+    let starts_at = row.required_clock_time("startsAt");
+    let ends_at = row.required_clock_time("endsAt");
+    let kind_text = row.text("kind");
+    let counts = row.flag("countsAsLoad");
+    let counts_mapped = row.cell_mapped("countsAsLoad");
+
+    let label = match (&schedule_key, &period_label) {
+        (Some(schedule), Some(name)) => format!("{schedule} / {name}"),
+        _ => period_label
+            .clone()
+            .unwrap_or_else(|| "(no label)".to_owned()),
+    };
+    let (Some(schedule_key), Some(ordinal), Some(period_label), Some(starts_at), Some(ends_at)) =
+        (schedule_key, ordinal, period_label, starts_at, ends_at)
+    else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &format!("{schedule_key}/{ordinal}")) {
+        return Ok(invalid(row, label));
+    }
+    check_period_shape(row, ordinal, &starts_at, &ends_at);
+
+    let kind = kind_cell(
+        row,
+        "kind",
+        kind_text.as_deref(),
+        PeriodKind::ALL,
+        PeriodKind::as_str,
+        "Teaching, Break, Registration or Other",
+    )
+    .unwrap_or(PeriodKind::Teaching);
+
+    let Found::One(schedule) = lookup::period_structure_record(conn, school_id, &schedule_key)?
+    else {
+        row.note(RowFinding::error(
+            "bellSchedule",
+            format!(
+                "this school has no bell schedule called “{schedule_key}”. Import the bell \
+                 schedules first, or correct the name."
+            ),
+        ));
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() {
+        return Ok(invalid(row, label));
+    }
+
+    // Teaching periods carry load and the rest do not, which is what a school means when it
+    // leaves the column out. Stated rather than defaulted to `true`, because a break that
+    // counted towards a teacher's ceiling would quietly shrink every teacher's timetable.
+    let implied_load = kind == PeriodKind::Teaching;
+
+    match lookup::period_at(conn, schedule.id, ordinal)? {
+        None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::CreatePeriod {
+                input: PeriodInput {
+                    period_structure_id: schedule.id,
+                    ordinal,
+                    label: period_label,
+                    starts_at,
+                    ends_at,
+                    kind,
+                    counts_as_load: counts.unwrap_or(implied_load),
+                },
+            }),
+        )),
+        Some(existing) => {
+            let proposed = PeriodInput {
+                period_structure_id: schedule.id,
+                ordinal,
+                label: period_label,
+                starts_at,
+                ends_at,
+                kind,
+                counts_as_load: if counts_mapped {
+                    counts.unwrap_or(implied_load)
+                } else {
+                    existing.counts_as_load
+                },
+            };
+            Ok(settle_period(row, label, &existing, proposed))
+        }
+    }
+}
+
+/// The two things a period row can get wrong on its own, with no database to consult.
+fn check_period_shape(row: &mut Row<'_>, ordinal: i64, starts_at: &str, ends_at: &str) {
+    if ends_at <= starts_at {
+        row.note(RowFinding::error(
+            "endsAt",
+            format!(
+                "{ends_at} is not after {starts_at}. A clash is overlapping minutes, so a \
+                 period needs a real span."
+            ),
+        ));
+    }
+    if ordinal < 1 {
+        row.note(RowFinding::error(
+            "ordinal",
+            "a period's position in the day starts at 1.",
+        ));
+    }
+}
+
+/// Compares a proposed period against the one stored at that position.
+fn settle_period(
+    row: &mut Row<'_>,
+    label: String,
+    existing: &crate::repo::time_model::Period,
+    proposed: PeriodInput,
+) -> Built {
+    let current = PeriodInput {
+        period_structure_id: existing.period_structure_id,
+        ordinal: existing.ordinal,
+        label: existing.label.clone(),
+        starts_at: existing.starts_at.clone(),
+        ends_at: existing.ends_at.clone(),
+        kind: existing.kind,
+        counts_as_load: existing.counts_as_load,
+    };
+    unchanged_or_update(
+        row,
+        label,
+        Some(existing.label.clone()),
+        proposed == current,
+        Intent::UpdatePeriod {
+            id: existing.id,
+            rev: existing.rev,
+            input: proposed,
+        },
+        "that position of the bell schedule already exists and the file gives it different \
+         times. Changing a period's times moves every lesson already in it.",
+    )
+}
+
+// ========================================================= year levels and group people
+
+/// Year levels of one school.
+fn year_levels(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let name = row.required_text("name");
+    let ordinal = row.required_number("ordinal");
+
+    let label = name.clone().unwrap_or_else(|| "(no name)".to_owned());
+    let (Some(name), Some(ordinal)) = (name, ordinal) else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &name) {
+        return Ok(invalid(row, label));
+    }
+
+    match lookup::year_level_record(conn, school_id, &name)? {
+        Found::Many(_) => Ok(ambiguous(row, label, "year level")),
+        Found::None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::CreateYearLevel {
+                input: YearLevelInput {
+                    school_id,
+                    name,
+                    ordinal,
+                },
+            }),
+        )),
+        Found::One(existing) => {
+            let current = YearLevelInput {
+                school_id,
+                name: existing.name.clone(),
+                ordinal: existing.ordinal,
+            };
+            let proposed = YearLevelInput {
+                school_id,
+                name,
+                ordinal,
+            };
+            Ok(unchanged_or_update(
+                row,
+                label,
+                Some(existing.name),
+                proposed == current,
+                Intent::UpdateYearLevel {
+                    id: existing.id,
+                    rev: existing.rev,
+                    input: proposed,
+                },
+                "a year level of that name already exists here and the file puts it in a \
+                 different place in the order.",
+            ))
+        }
+    }
+}
+
+/// Which subjects a teacher is recorded as qualified to teach.
+fn teacher_qualifications(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let teacher_key = row.required_code("teacherCode");
+    let subject_key = row.required_code("subjectCode");
+
+    let label = match (&teacher_key, &subject_key) {
+        (Some(teacher), Some(subject)) => format!("{teacher} / {subject}"),
+        _ => teacher_key
+            .clone()
+            .or_else(|| subject_key.clone())
+            .unwrap_or_else(|| "(no teacher)".to_owned()),
+    };
+    let (Some(teacher_key), Some(subject_key)) = (teacher_key, subject_key) else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &format!("{teacher_key}/{subject_key}")) {
+        return Ok(invalid(row, label));
+    }
+
+    let teacher = match lookup::teachers_by_code(conn, school_id, &teacher_key)? {
+        Found::One(teacher) => Some(teacher),
+        Found::None => {
+            row.note(RowFinding::error(
+                "teacherCode",
+                format!(
+                    "no teacher at this school has the code “{teacher_key}”. Import the \
+                     teachers first, or correct the code."
+                ),
+            ));
+            None
+        }
+        Found::Many(_) => {
+            row.note(RowFinding::error(
+                "teacherCode",
+                "more than one teacher at this school uses that code.",
+            ));
+            None
+        }
+    };
+    let subject = resolve_subject(conn, row, school_id, &subject_key)?;
+    let (Some(teacher), Some(subject)) = (teacher, subject) else {
+        return Ok(invalid(row, label));
+    };
+
+    // A qualification is a property of the person and outlives employment here — ADR 0025
+    // §4 — so it is **not** gated on an active membership the way an assignment is. What it
+    // is gated on is this school being able to see the teacher at all, which the code
+    // lookup already answered.
+    link_or_unchanged(
+        conn,
+        row,
+        label,
+        "teacher_qualification",
+        "teacher_id",
+        teacher.id,
+        "subject_id",
+        subject,
+        "qualification",
+    )
+}
+
+/// Everything a student group row says, read once. [`Cell`]'s reasoning applies.
+struct GroupCells {
+    code: Option<String>,
+    name: Option<String>,
+    size: Cell<i64>,
+    kind: Cell<String>,
+    year: Cell<String>,
+    campus: Cell<String>,
+    parent: Cell<String>,
+    disjoint: Cell<bool>,
+}
+
+/// Reads a student group row's cells, recording a finding per unreadable one.
+fn read_group_cells(row: &mut Row<'_>) -> GroupCells {
+    GroupCells {
+        code: row.required_code("code"),
+        name: row.required_text("name"),
+        size: Cell {
+            value: row.number("size"),
+            mapped: row.cell_mapped("size"),
+        },
+        kind: Cell {
+            value: row.text("kind"),
+            mapped: row.cell_mapped("kind"),
+        },
+        year: Cell {
+            value: row.text("yearLevel"),
+            mapped: row.cell_mapped("yearLevel"),
+        },
+        campus: Cell {
+            value: row.code("campusCode"),
+            mapped: row.cell_mapped("campusCode"),
+        },
+        parent: Cell {
+            value: row.code("parentGroupCode"),
+            mapped: row.cell_mapped("parentGroupCode"),
+        },
+        disjoint: Cell {
+            value: row.flag("childrenAreDisjoint"),
+            mapped: row.cell_mapped("childrenAreDisjoint"),
+        },
+    }
+}
+
+/// Student groups of one school.
+fn student_groups(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let cells = read_group_cells(row);
+
+    let label = cells
+        .code
+        .clone()
+        .or_else(|| cells.name.clone())
+        .unwrap_or_else(|| "(no code)".to_owned());
+    let (Some(code), Some(name)) = (cells.code.clone(), cells.name.clone()) else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &code) {
+        return Ok(invalid(row, label));
+    }
+
+    let GroupReferences {
+        kind,
+        year_level_id,
+        campus_id,
+        parent_group_id,
+    } = resolve_group_references(conn, row, school_id, &cells)?;
+    if row.has_error() {
+        return Ok(invalid(row, label));
+    }
+
+    match lookup::group_by_key(conn, school_id, &code)? {
+        Found::Many(_) => Ok(ambiguous(row, label, "student group")),
+        Found::None => {
+            if cells.size.value.is_none() {
+                // A warning, not a refusal: ADR 0006 lets a school enter students instead.
+                // But a group with neither a size nor a roster is an audience of nobody, and
+                // a timetable built around it would be built around nothing.
+                row.note(RowFinding::warning(
+                    "no size is given for this group. Evara builds a timetable around a \
+                     group's declared size, so without one the room-capacity rule has \
+                     nothing to compare and reports will show no audience."
+                        .to_owned(),
+                ));
+            }
+            Ok(finish(
+                row,
+                RowAction::Create,
+                label,
+                None,
+                Some(Intent::CreateStudentGroup {
+                    input: StudentGroupInput {
+                        school_id,
+                        name,
+                        code: Some(code),
+                        kind: kind.unwrap_or(GroupKind::Class),
+                        year_level_id,
+                        parent_group_id,
+                        size: cells.size.value,
+                        campus_id,
+                        children_are_disjoint: cells.disjoint.value,
+                    },
+                }),
+            ))
+        }
+        Found::One(existing) => {
+            let proposed = StudentGroupInput {
+                school_id,
+                name,
+                code: Some(code),
+                kind: if cells.kind.mapped {
+                    kind.unwrap_or(existing.kind)
+                } else {
+                    existing.kind
+                },
+                year_level_id: Cell {
+                    value: year_level_id,
+                    mapped: cells.year.mapped,
+                }
+                .or_keep(existing.year_level_id),
+                parent_group_id: Cell {
+                    value: parent_group_id,
+                    mapped: cells.parent.mapped,
+                }
+                .or_keep(existing.parent_group_id),
+                size: cells.size.or_keep(existing.size),
+                campus_id: Cell {
+                    value: campus_id,
+                    mapped: cells.campus.mapped,
+                }
+                .or_keep(existing.campus_id),
+                children_are_disjoint: cells.disjoint.or_keep(existing.children_are_disjoint),
+            };
+            Ok(settle_student_group(row, label, &existing, proposed))
+        }
+    }
+}
+
+/// What a student group row's reference columns resolved to.
+struct GroupReferences {
+    kind: Option<GroupKind>,
+    year_level_id: Option<Uuid>,
+    campus_id: Option<Uuid>,
+    parent_group_id: Option<Uuid>,
+}
+
+/// Resolves every reference a student group row carries, recording a finding per miss.
+///
+/// All four, rather than stopping at the first: a school fixing a file wants every bad cell
+/// named in one pass, which is the rule the whole `Row` accessor set is built around.
+fn resolve_group_references(
+    conn: &Connection,
+    row: &mut Row<'_>,
+    school_id: Uuid,
+    cells: &GroupCells,
+) -> Result<GroupReferences> {
+    let kind = kind_cell(
+        row,
+        "kind",
+        cells.kind.value.as_deref(),
+        GroupKind::ALL,
+        GroupKind::as_str,
+        "Class, Cohort, Homeroom, ElectiveSet or TeachingSet",
+    );
+    if cells.size.value.is_some_and(|size| size < 0) {
+        row.note(RowFinding::error(
+            "size",
+            "a group cannot have fewer than nobody in it. Leave the column blank if the \
+             size is not known.",
+        ));
+    }
+    Ok(GroupReferences {
+        kind,
+        year_level_id: resolve_one(
+            conn,
+            row,
+            school_id,
+            cells.year.value.as_deref(),
+            Reference::YearLevel,
+        )?,
+        campus_id: resolve_one(
+            conn,
+            row,
+            school_id,
+            cells.campus.value.as_deref(),
+            Reference::Campus,
+        )?,
+        parent_group_id: resolve_parent_group(conn, row, school_id, cells.parent.value.as_deref())?,
+    })
+}
+
+/// Resolves the parent a student group row names, if it names one.
+fn resolve_parent_group(
+    conn: &Connection,
+    row: &mut Row<'_>,
+    school_id: Uuid,
+    needle: Option<&str>,
+) -> Result<Option<Uuid>> {
+    let Some(needle) = needle else {
+        return Ok(None);
+    };
+    match lookup::group_by_key(conn, school_id, needle)? {
+        Found::One(parent) => Ok(Some(parent.id)),
+        Found::None => {
+            row.note(RowFinding::error(
+                "parentGroupCode",
+                format!(
+                    "this school has no student group called “{needle}”. A parent group has \
+                     to exist already, so put it above this row in the file — nothing is \
+                     created to fill a gap."
+                ),
+            ));
+            Ok(None)
+        }
+        Found::Many(_) => {
+            row.note(RowFinding::error(
+                "parentGroupCode",
+                format!("more than one of this school's groups answers to “{needle}”."),
+            ));
+            Ok(None)
+        }
+    }
+}
+
+/// Compares a proposed student group against the one stored.
+fn settle_student_group(
+    row: &mut Row<'_>,
+    label: String,
+    existing: &crate::repo::people::StudentGroup,
+    proposed: StudentGroupInput,
+) -> Built {
+    if proposed.parent_group_id == Some(existing.id) {
+        row.note(RowFinding::row_error(
+            "a group cannot be its own parent.".to_owned(),
+        ));
+        return invalid(row, label);
+    }
+    let current = StudentGroupInput {
+        school_id: existing.school_id,
+        name: existing.name.clone(),
+        code: existing.code.clone(),
+        kind: existing.kind,
+        year_level_id: existing.year_level_id,
+        parent_group_id: existing.parent_group_id,
+        size: existing.size,
+        campus_id: existing.campus_id,
+        children_are_disjoint: existing.children_are_disjoint,
+    };
+    unchanged_or_update(
+        row,
+        label,
+        Some(existing.name.clone()),
+        proposed == current,
+        Intent::UpdateStudentGroup {
+            id: existing.id,
+            rev: existing.rev,
+            input: proposed,
+        },
+        "a student group with that code already exists here and the file disagrees with it. \
+         Changing a group's size changes the audience of every lesson it attends.",
+    )
+}
+
+/// Which named individuals are in a student group.
+fn group_members(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let group_key = row.required_code("groupCode");
+    let student_key = row.required_code("studentCode");
+
+    let label = match (&group_key, &student_key) {
+        (Some(group), Some(student)) => format!("{group} / {student}"),
+        _ => group_key
+            .clone()
+            .or_else(|| student_key.clone())
+            .unwrap_or_else(|| "(no group)".to_owned()),
+    };
+    let (Some(group_key), Some(student_key)) = (group_key, student_key) else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &format!("{group_key}/{student_key}")) {
+        return Ok(invalid(row, label));
+    }
+
+    let group = match lookup::group_by_key(conn, school_id, &group_key)? {
+        Found::One(group) => Some(group),
+        Found::None => {
+            row.note(RowFinding::error(
+                "groupCode",
+                format!(
+                    "this school has no student group called “{group_key}”. Import the \
+                     student groups first, or correct the code."
+                ),
+            ));
+            None
+        }
+        Found::Many(_) => {
+            row.note(RowFinding::error(
+                "groupCode",
+                "more than one of this school's groups answers to that code or name.",
+            ));
+            None
+        }
+    };
+    let student = match lookup::students_by_code(conn, school_id, &student_key)? {
+        Found::One(student) => Some(student),
+        Found::None => {
+            row.note(RowFinding::error(
+                "studentCode",
+                format!(
+                    "no student enrolled at this school has the code “{student_key}”. Import \
+                     the students first, or correct the code."
+                ),
+            ));
+            None
+        }
+        Found::Many(_) => {
+            row.note(RowFinding::error(
+                "studentCode",
+                "more than one student at this school uses that code.",
+            ));
+            None
+        }
+    };
+    let (Some(group), Some(student)) = (group, student) else {
+        return Ok(invalid(row, label));
+    };
+
+    // Said on every membership import, because it is the rule a school is most likely to
+    // assume the other way round: a roster does not change what a timetable is built
+    // around. See `CLAUDE.md` — "the individual roster is never added to it".
+    if group.size.is_some() {
+        row.note(RowFinding::warning(format!(
+            "“{}” has a declared size of {}, and that is what a timetable is built around. \
+             Adding members does not change it.",
+            group.name,
+            group.size.unwrap_or_default()
+        )));
+    }
+
+    link_or_unchanged(
+        conn,
+        row,
+        label,
+        "student_group_member",
+        "student_group_id",
+        group.id,
+        "student_id",
+        student.id,
+        "group member",
+    )
+}
+
+// ========================================================================= structures
+
+/// Lines of one school.
+fn lines(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let code = row.required_code("code");
+    let name = row.required_text("name");
+
+    let label = code
+        .clone()
+        .or_else(|| name.clone())
+        .unwrap_or_else(|| "(no code)".to_owned());
+    let (Some(code), Some(name)) = (code, name) else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() || !claim(row, seen, &code) {
+        return Ok(invalid(row, label));
+    }
+
+    match lookup::line_record(conn, school_id, &code)? {
+        Found::Many(_) => Ok(ambiguous(row, label, "line")),
+        Found::None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::CreateLine {
+                input: LineInput {
+                    school_id,
+                    name,
+                    code: Some(code),
+                },
+            }),
+        )),
+        Found::One(existing) => {
+            let current = LineInput {
+                school_id,
+                name: existing.name.clone(),
+                code: existing.code.clone(),
+            };
+            let proposed = LineInput {
+                school_id,
+                name,
+                code: Some(code),
+            };
+            Ok(unchanged_or_update(
+                row,
+                label,
+                Some(existing.name),
+                proposed == current,
+                Intent::UpdateLine {
+                    id: existing.id,
+                    rev: existing.rev,
+                    input: proposed,
+                },
+                "a line with that code already exists here and the file disagrees with it.",
+            ))
+        }
+    }
+}
+
+/// Which class sections are in which line.
+fn line_members(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let line_key = row.required_code("lineCode");
+    let Some((section, pair_label)) =
+        section_reference(conn, request, row, seen, line_key.as_deref())?
+    else {
+        let label = label_of_pair(row, "lineCode");
+        return Ok(invalid(row, label));
+    };
+    let Some(line_key) = line_key else {
+        return Ok(invalid(row, pair_label));
+    };
+    let label = format!("{line_key} / {pair_label}");
+
+    let line = match lookup::line_record(conn, school_id, &line_key)? {
+        Found::One(line) => line,
+        Found::None => {
+            row.note(RowFinding::error(
+                "lineCode",
+                format!(
+                    "this school has no line called “{line_key}”. Import the lines first, or \
+                     correct the code."
+                ),
+            ));
+            return Ok(invalid(row, label));
+        }
+        Found::Many(_) => {
+            row.note(RowFinding::error(
+                "lineCode",
+                "more than one of this school's lines answers to that code or name.",
+            ));
+            return Ok(invalid(row, label));
+        }
+    };
+
+    // ADR 0077's pairing is positional and derived, so a school needs to be told what a
+    // membership actually commits the line to — and that an uneven number of occurrences
+    // leaves a ragged end that is reported and left unconstrained rather than forced.
+    row.note(RowFinding::warning(format!(
+        "“{}” will run this lesson at the same time as every other lesson in the line, \
+         occurrence by occurrence. Where two members meet a different number of times the \
+         extra meetings are left unconstrained.",
+        line.name
+    )));
+
+    link_or_unchanged(
+        conn,
+        row,
+        label,
+        "line_member",
+        "line_id",
+        line.id,
+        "class_section_id",
+        section,
+        "line member",
+    )
+}
+
+/// Lesson relationships between two class sections.
+fn lesson_relationships(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    use evara_core::scheduling::RelationshipKind;
+
+    let school_id = request.school_id;
+    let RelationshipCells {
+        kind_text,
+        first_course,
+        first_section,
+        second_course,
+        second_section,
+        reason,
+    } = read_relationship_cells(row);
+    let reason_mapped = reason.mapped;
+    let reason = reason.value;
+
+    let label = format!(
+        "{} {} ↔ {}",
+        kind_text.clone().unwrap_or_else(|| "?".to_owned()),
+        pair_label(first_course.as_deref(), first_section.as_deref()),
+        pair_label(second_course.as_deref(), second_section.as_deref()),
+    );
+    let (
+        Some(kind_text),
+        Some(first_course),
+        Some(first_section),
+        Some(second_course),
+        Some(second_section),
+    ) = (
+        kind_text,
+        first_course,
+        first_section,
+        second_course,
+        second_section,
+    )
+    else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() {
+        return Ok(invalid(row, label));
+    }
+
+    let permitted = RelationshipKind::all()
+        .iter()
+        .map(|held| held.key())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let Some(kind) = kind_cell(
+        row,
+        "kind",
+        Some(kind_text.as_str()),
+        RelationshipKind::all(),
+        RelationshipKind::key,
+        &permitted,
+    ) else {
+        return Ok(invalid(row, label));
+    };
+
+    // The pair is claimed unordered for an unordered kind, so two rows stating the same
+    // rule back to front are an in-file duplicate rather than two rows that collide at
+    // apply time. An ordered kind keeps the order, because the order *is* the rule.
+    let mut ends = [
+        format!("{first_course}/{first_section}"),
+        format!("{second_course}/{second_section}"),
+    ];
+    if !kind.is_ordered() {
+        ends.sort();
+    }
+    if !claim(row, seen, &ends.join("~")) {
+        return Ok(invalid(row, label));
+    }
+
+    let Some((first, second)) = resolve_related_pair(
+        conn,
+        row,
+        school_id,
+        (&first_course, &first_section),
+        (&second_course, &second_section),
+    )?
+    else {
+        return Ok(invalid(row, label));
+    };
+
+    let input = LessonRelationshipInput {
+        school_id,
+        kind: kind.key().to_owned(),
+        first_class_section_id: first,
+        second_class_section_id: second,
+        reason: reason.clone(),
+    };
+
+    match lookup::relationship_between(conn, school_id, first, second)? {
+        None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::CreateRelationship { input }),
+        )),
+        Some(existing) => Ok(settle_relationship(
+            row,
+            label,
+            &existing,
+            kind,
+            first,
+            if reason_mapped {
+                reason
+            } else {
+                existing.reason.clone()
+            },
+        )),
+    }
+}
+
+/// Resolves both halves of a relationship row, and refuses a row relating a lesson to
+/// itself.
+///
+/// Both halves are resolved even when the first fails, so a file with two wrong codes names
+/// both in one pass.
+fn resolve_related_pair(
+    conn: &Connection,
+    row: &mut Row<'_>,
+    school_id: Uuid,
+    first: (&str, &str),
+    second: (&str, &str),
+) -> Result<Option<(Uuid, Uuid)>> {
+    let one = resolve_section(conn, row, school_id, first.0, first.1, "first")?;
+    let other = resolve_section(conn, row, school_id, second.0, second.1, "second")?;
+    let (Some(one), Some(other)) = (one, other) else {
+        return Ok(None);
+    };
+    if one == other {
+        row.note(RowFinding::row_error(
+            "a lesson cannot be related to itself: the two halves of this row name the same \
+             class section."
+                .to_owned(),
+        ));
+        return Ok(None);
+    }
+    Ok(Some((one, other)))
+}
+
+/// Everything a lesson relationship row says, read once. [`Cell`]'s reasoning applies.
+struct RelationshipCells {
+    kind_text: Option<String>,
+    first_course: Option<String>,
+    first_section: Option<String>,
+    second_course: Option<String>,
+    second_section: Option<String>,
+    reason: Cell<String>,
+}
+
+/// Reads a relationship row's cells, recording a finding per unreadable one.
+fn read_relationship_cells(row: &mut Row<'_>) -> RelationshipCells {
+    RelationshipCells {
+        kind_text: row.required_text("kind"),
+        first_course: row.required_code("firstCourseCode"),
+        first_section: row.required_code("firstSectionCode"),
+        second_course: row.required_code("secondCourseCode"),
+        second_section: row.required_code("secondSectionCode"),
+        reason: Cell {
+            value: row.text("reason"),
+            mapped: row.cell_mapped("reason"),
+        },
+    }
+}
+
+/// Compares a proposed relationship against the one the pair already carries.
+fn settle_relationship(
+    row: &mut Row<'_>,
+    label: String,
+    existing: &lookup::StoredRelationship,
+    kind: evara_core::scheduling::RelationshipKind,
+    first: Uuid,
+    reason: Option<String>,
+) -> Built {
+    // Which way the stored pair faces matters only for an ordered kind, where it *is* the
+    // statement. A file asking for the opposite direction is not an edit of the stored rule,
+    // and rewriting the pair would either collide with the unique index or silently reverse
+    // somebody's rule — so it is refused, and the refusal names the remedy.
+    if kind.is_ordered() && existing.first != first {
+        row.note(RowFinding::row_error(format!(
+            "these two lessons are already related, in the other order. “{}” is an ordered \
+             rule, so reversing it is a different statement — remove the existing \
+             relationship on the Lines and relationships screen first.",
+            kind.key()
+        )));
+        return invalid(row, label);
+    }
+
+    let same = existing.kind == kind.key() && existing.reason == reason;
+    let ask = format!(
+        "these two lessons are already related, as “{}”. Only one relationship can be held \
+         for a pair, so applying this replaces it.",
+        existing.kind
+    );
+    unchanged_or_update(
+        row,
+        label,
+        Some(existing.kind.clone()),
+        same,
+        Intent::UpdateRelationship {
+            id: existing.id,
+            rev: existing.rev,
+            kind: kind.key().to_owned(),
+            reason,
+        },
+        &ask,
+    )
+}
+
+/// Which rooms a class section is permitted to use.
+fn section_rooms(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let room_key = row.required_code("roomCode");
+    let Some((section, pair_label)) =
+        section_reference(conn, request, row, seen, room_key.as_deref())?
+    else {
+        let label = label_of_pair(row, "roomCode");
+        return Ok(invalid(row, label));
+    };
+    let Some(room_key) = room_key else {
+        return Ok(invalid(row, pair_label));
+    };
+    let label = format!("{pair_label} / {room_key}");
+
+    let room = match lookup::room_in_school(conn, school_id, &room_key)? {
+        Found::One((id, _)) => id,
+        Found::None => {
+            row.note(RowFinding::error(
+                "roomCode",
+                format!(
+                    "no room this school can use answers to “{room_key}”. Import the rooms \
+                     first, or correct the code."
+                ),
+            ));
+            return Ok(invalid(row, label));
+        }
+        Found::Many(_) => {
+            row.note(RowFinding::error(
+                "roomCode",
+                format!("more than one room this school can use answers to “{room_key}”."),
+            ));
+            return Ok(invalid(row, label));
+        }
+    };
+
+    // The one thing about this import a school will not expect, so it is said on the row
+    // rather than only in the template's notes: a list of one room is a narrowing to that
+    // room, not a preference for it.
+    if lookup::permitted_room_count(conn, section)? == 0 {
+        row.note(RowFinding::warning(
+            "this lesson may currently use any suitable room. Naming a room here narrows it \
+             to the rooms named — including just this one, if the file lists no others."
+                .to_owned(),
+        ));
+    }
+
+    link_or_unchanged(
+        conn,
+        row,
+        label,
+        "class_section_room",
+        "class_section_id",
+        section,
+        "room_id",
+        room,
+        "permitted room",
+    )
+}
+
+/// Which resources a class section requires, and how many.
+fn section_resources(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let resource_key = row.required_code("resourceCode");
+    let quantity = row.number("requiredQuantity");
+    let Some((section, pair_label)) =
+        section_reference(conn, request, row, seen, resource_key.as_deref())?
+    else {
+        let label = label_of_pair(row, "resourceCode");
+        return Ok(invalid(row, label));
+    };
+    let Some(resource_key) = resource_key else {
+        return Ok(invalid(row, pair_label));
+    };
+    let label = format!("{pair_label} / {resource_key}");
+
+    if let Some(quantity) = quantity
+        && quantity < 1
+    {
+        row.note(RowFinding::error(
+            "requiredQuantity",
+            "a lesson needs at least one of a resource. To say it needs none, leave the row \
+             out of the file — an import never removes a requirement.",
+        ));
+    }
+    let resource = match lookup::resource_record(conn, school_id, &resource_key)? {
+        Found::One(resource) => Some(resource),
+        Found::None => {
+            row.note(RowFinding::error(
+                "resourceCode",
+                format!(
+                    "this school has no resource called “{resource_key}”. Import the \
+                     resources first, or correct the code."
+                ),
+            ));
+            None
+        }
+        Found::Many(_) => {
+            row.note(RowFinding::error(
+                "resourceCode",
+                format!("more than one of this school's resources answers to “{resource_key}”."),
+            ));
+            None
+        }
+    };
+    let Some(resource) = resource else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() {
+        return Ok(invalid(row, label));
+    }
+
+    let wanted = quantity.unwrap_or(1);
+    if wanted > resource.quantity {
+        // Not a refusal: a school may be recording what a lesson needs before buying
+        // enough of it, and `resource-clash` is the rule that charges for the shortfall.
+        row.note(RowFinding::warning(format!(
+            "this asks for {wanted} of “{}” and the school has {}. No lesson of this \
+             section will ever be placeable until there are enough.",
+            resource.name, resource.quantity
+        )));
+    }
+
+    match lookup::section_resource_row(conn, section, resource.id)? {
+        None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::RequireResource {
+                input: SectionResourceInput {
+                    class_section_id: section,
+                    resource_id: resource.id,
+                    quantity: wanted,
+                },
+            }),
+        )),
+        Some((id, stored, rev)) => Ok(unchanged_or_update(
+            row,
+            label,
+            Some(format!("{stored} × {}", resource.name)),
+            stored == wanted,
+            Intent::UpdateRequiredQuantity {
+                id,
+                rev,
+                quantity: wanted,
+            },
+            "this lesson already requires that resource, in a different quantity.",
+        )),
+    }
+}
+
+// =============================================================== helpers for V19 kinds
+
+/// A calendar date the column cannot be without.
+///
+/// [`Row::date`] already refuses an ambiguous one; this adds *"and it is not optional"*, so
+/// a blank start date is an error naming the column rather than a row that silently fails
+/// the destructuring below it with no explanation.
+fn required_date(row: &mut Row<'_>, field: &'static str) -> Option<String> {
+    let value = row.date(field);
+    if value.is_none() && !row.has_error() {
+        row.note(RowFinding::error(
+            field,
+            format!(
+                "this column is required and the row leaves it blank. Dates are \
+                 {}.",
+                evara_core::import::DATE_FORMAT_HINT
+            ),
+        ));
+    }
+    value
+}
+
+/// Reads one of a closed set of kinds as a school would type it.
+///
+/// Folded to letters and digits before comparing, so `SAME_DAY`, `Same Day` and `sameday`
+/// are one answer typed three ways. Deliberately not fuzzy beyond that: `SAME` does not
+/// match `SAME_DAY`, for [`evara_core::import::ColumnMapping::suggest`]'s reason — a wrong
+/// guess nobody notices is worse than a refusal that names the five permitted values.
+fn parse_kind<T: Copy>(all: &[T], key: fn(T) -> &'static str, text: &str) -> Option<T> {
+    let wanted = fold(text);
+    all.iter().copied().find(|kind| fold(key(*kind)) == wanted)
+}
+
+/// Reads a kind column, recording a named error when the cell holds something else.
+///
+/// `None` with **no** finding means the column was unmapped or blank, and the caller
+/// supplies its default. `None` *with* a finding means the school typed something this
+/// build does not know, which is an error rather than a silent fall back to the default —
+/// a mistyped period type quietly becoming `Teaching` would make a lunch hour schedulable.
+/// The two are told apart by `row.has_error()`, which every caller already checks.
+fn kind_cell<T: Copy>(
+    row: &mut Row<'_>,
+    field: &'static str,
+    text: Option<&str>,
+    all: &[T],
+    key: fn(T) -> &'static str,
+    permitted: &str,
+) -> Option<T> {
+    let text = text?;
+    let parsed = parse_kind(all, key, text);
+    if parsed.is_none() {
+        row.note(RowFinding::error(
+            field,
+            format!("“{text}” is not one Evara knows. Use {permitted}."),
+        ));
+    }
+    parsed
+}
+
+/// Letters and digits, lowercased. Nothing else.
+fn fold(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// A `course / section` label for a row that has not resolved yet.
+fn pair_label(course: Option<&str>, section: Option<&str>) -> String {
+    format!("{} / {}", course.unwrap_or("?"), section.unwrap_or("?"))
+}
+
+/// Resolves a `course` + `section` pair against named columns.
+///
+/// [`section_reference`] does the same job for the kinds whose columns are called
+/// `courseCode` and `sectionCode`; this one takes a prefix, because a relationship row names
+/// **two** sections and a finding has to point at the half that is wrong. Unlike
+/// `section_reference` it claims nothing: the caller owns the duplicate key, which for a
+/// relationship is the unordered pair rather than either end.
+fn resolve_section(
+    conn: &Connection,
+    row: &mut Row<'_>,
+    school_id: Uuid,
+    course_key: &str,
+    section_key: &str,
+    half: &'static str,
+) -> Result<Option<Uuid>> {
+    let (course_field, section_field) = match half {
+        "first" => ("firstCourseCode", "firstSectionCode"),
+        _ => ("secondCourseCode", "secondSectionCode"),
+    };
+
+    let course = match lookup::course_by_key(conn, school_id, course_key)? {
+        Found::One(course) => course.id,
+        Found::None => {
+            row.note(RowFinding::error(
+                course_field,
+                format!(
+                    "this school has no course called “{course_key}”. Import the courses \
+                     first, or correct the code."
+                ),
+            ));
+            return Ok(None);
+        }
+        Found::Many(_) => {
+            row.note(RowFinding::error(
+                course_field,
+                format!("more than one of this school's courses answers to “{course_key}”."),
+            ));
+            return Ok(None);
+        }
+    };
+
+    match lookup::section_by_key(conn, course, section_key)? {
+        Found::One(section) => Ok(Some(section.id)),
+        Found::None => {
+            row.note(RowFinding::error(
+                section_field,
+                format!(
+                    "“{course_key}” has no class section called “{section_key}”. Import the \
+                     class sections first, or correct the code."
+                ),
+            ));
+            Ok(None)
+        }
+        Found::Many(_) => {
+            row.note(RowFinding::error(
+                section_field,
+                "more than one section of that course answers to that code or name.",
+            ));
+            Ok(None)
+        }
     }
 }

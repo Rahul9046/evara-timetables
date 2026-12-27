@@ -186,6 +186,8 @@ function context(openSection: (id: string) => void): SetupContext {
     schools: [SCHOOL],
     selectSchool: vi.fn(),
     openSection,
+    openImport: vi.fn(),
+    pendingImportKind: null,
     reloadSchools: vi.fn(),
   };
 }

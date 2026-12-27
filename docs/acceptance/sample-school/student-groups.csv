@@ -1,0 +1,10 @@
+Group Code,Group Name,Size,Group Kind,Year Level,Campus Code,Parent Group,Children Do Not Overlap
+9A,9A,26,Class,Year 9,MAIN,,
+9B,9B,26,Class,Year 9,MAIN,,
+9C,9C,26,Class,Year 9,MAIN,,
+10A,10A,26,Class,Year 10,MAIN,,
+10B,10B,26,Class,Year 10,MAIN,,
+10C,10C,26,Class,Year 10,MAIN,,
+10-ART,Year 10 Art option,18,ElectiveSet,Year 10,MAIN,,
+10-MUS,Year 10 Music option,16,ElectiveSet,Year 10,MAIN,,
+10-DT,Year 10 Design and Technology option,20,ElectiveSet,Year 10,MAIN,,

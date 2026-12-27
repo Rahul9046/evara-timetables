@@ -153,7 +153,7 @@ function steps(): string[] {
 }
 
 describe("the section list", () => {
-  it("is the nineteen steps of setup, in configuration order", () => {
+  it("is the twenty steps of setup, in configuration order", () => {
     expect(SECTIONS.map((s) => s.id)).toEqual([
       // Which institution. Everything after this is about one of them.
       "schools",
@@ -186,6 +186,10 @@ describe("the section list", () => {
       // Stage D, appended rather than inserted: an import fills the sections above rather
       // than sitting between any two of them. Appended, so nothing before it moved.
       "import",
+      // The bulk-configuration work appended the second one for the same reason, and beside
+      // the one-kind import rather than inside it: the workbook has three steps where the
+      // import has five. Appended again, so again nothing before it moved.
+      "workbook",
     ]);
   });
 
@@ -292,7 +296,7 @@ describe("the sidebar", () => {
   it("offers every section, Resources and Year levels included", async () => {
     await open();
 
-    expect(steps()).toHaveLength(19);
+    expect(steps()).toHaveLength(20);
     expect(within(nav()).getByRole("button", { name: /Resources/i })).toBeTruthy();
     expect(within(nav()).getByRole("button", { name: /^Schools/ })).toBeTruthy();
     expect(within(nav()).getByRole("button", { name: /^Year levels/ })).toBeTruthy();
@@ -300,7 +304,7 @@ describe("the sidebar", () => {
     expect(within(nav()).getByRole("button", { name: /^Subjects/ })).toBeTruthy();
   });
 
-  it("numbers the steps 1-19 with no gap", async () => {
+  it("numbers the steps 1-20 with no gap", async () => {
     await open();
 
     // The numbers come from array position, so this is what proves the reorder and the
@@ -310,7 +314,7 @@ describe("the sidebar", () => {
       .map((b) => b.querySelector(".navIndex")?.textContent);
     expect(indices).toEqual([
       "1", "2", "3", "4", "5", "6", "7", "8", "9",
-      "10", "11", "12", "13", "14", "15", "16", "17", "18", "19",
+      "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20",
     ]);
   });
 
@@ -435,19 +439,20 @@ describe("before any school exists", () => {
     render(<SchoolSetup />);
     await screen.findByText(/^stub:schools:/);
 
-    // Seventeen school-owned sections, all locked for the one reason there now is. Stage C
+    // Eighteen school-owned sections, all locked for the one reason there now is. Stage C
     // removed the second: Lessons used to be disabled for a reason adding a school would
     // not change, and conflating the two would have promised something untrue. Stage D's
     // Import Data and M15's Lines and relationships are locked for the same one reason — a
     // line is a statement about one school's lessons, which is the whole of why every call
-    // takes a school explicitly.
+    // takes a school explicitly. The Lesson workbook is the eighteenth, and locked for that
+    // same one reason: a workbook is five sheets of one school's lessons.
     const locked = within(nav())
       .getAllByRole("button")
       .filter((b) => b.hasAttribute("disabled"));
-    expect(locked).toHaveLength(17);
+    expect(locked).toHaveLength(18);
     expect(
       locked.filter((b) => b.textContent?.includes("Needs a school")),
-    ).toHaveLength(17);
+    ).toHaveLength(18);
     expect(locked.filter((b) => b.textContent?.includes("Coming later"))).toHaveLength(0);
   });
 

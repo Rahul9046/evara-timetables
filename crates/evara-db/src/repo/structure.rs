@@ -811,7 +811,8 @@ fn require_may_unshare(
 
 // ---------------------------------------------------------------------------- campus
 
-const CAMPUS_COLUMNS: &str = "id, school_id, name, code, address, created_at, updated_at, rev";
+pub(crate) const CAMPUS_COLUMNS: &str =
+    "id, school_id, name, code, address, created_at, updated_at, rev";
 
 impl Structure<'_> {
     /// Creates a campus.
@@ -822,24 +823,7 @@ impl Structure<'_> {
     /// [`DbError::StillReferenced`] shape errors if the school does not exist.
     pub fn create_campus(&mut self, input: &CampusInput) -> Result<Campus> {
         let stamp = Stamp::new();
-        self.db.write(|tx| {
-            tx.execute(
-                "INSERT INTO campus (id, school_id, name, code, address, created_at, updated_at, rev)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    text(stamp.id),
-                    text(input.school_id),
-                    &input.name,
-                    &input.code,
-                    &input.address,
-                    &stamp.created_at,
-                    &stamp.updated_at,
-                    stamp.rev,
-                ),
-            )
-            .map_err(|error| translate(error, "campus"))?;
-            Ok(())
-        })?;
+        self.db.write(|tx| insert_campus(tx, &stamp, input))?;
         self.campus(stamp.id)?
             .ok_or(DbError::NotFound { entity: "campus" })
     }
@@ -889,18 +873,8 @@ impl Structure<'_> {
         expected: Expected,
         input: &CampusInput,
     ) -> Result<Campus> {
-        self.db.write(|tx| {
-            require_same_school(tx, "campus", "campus", id, input.school_id)?;
-            update(
-                tx,
-                "campus",
-                "campus",
-                id,
-                expected,
-                "name = ?, code = ?, address = ?",
-                &[&input.name, &input.code, &input.address],
-            )
-        })?;
+        self.db
+            .write(|tx| update_campus_row(tx, id, expected, input))?;
         self.campus(id)?
             .ok_or(DbError::NotFound { entity: "campus" })
     }
@@ -959,7 +933,7 @@ const BUILDING_SHARERS: &str = "SELECT COUNT(*) FROM building_campus \
      JOIN campus ON campus.id = building_campus.campus_id \
      WHERE building_campus.building_id = ?1 AND campus.school_id <> ?2";
 
-const BUILDING_COLUMNS: &str = "id, campus_id, name, created_at, updated_at, rev";
+pub(crate) const BUILDING_COLUMNS: &str = "id, campus_id, name, created_at, updated_at, rev";
 
 /// The same columns, qualified, for the joins through `building_campus`.
 const BUILDING_COLUMNS_QUALIFIED: &str =
@@ -1007,36 +981,8 @@ impl Structure<'_> {
         let stamp = Stamp::new();
         let extra = others(shared_with, input.campus_id);
 
-        self.db.write(|tx| {
-            require_campus(tx, input.campus_id)?;
-            for campus_id in &extra {
-                require_campus(tx, *campus_id)?;
-                require_name_free(tx, *campus_id, &input.name, None)?;
-            }
-
-            tx.execute(
-                "INSERT INTO building (id, campus_id, name, created_at, updated_at, rev)
-                 VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    text(stamp.id),
-                    text(input.campus_id),
-                    &input.name,
-                    &stamp.created_at,
-                    &stamp.updated_at,
-                    stamp.rev,
-                ),
-            )
-            .map_err(|error| translate(error, "building"))?;
-
-            // The home campus is an association like any other. Writing it here rather
-            // than leaving `building.campus_id` to imply it is what lets every later
-            // query read one table and get the whole answer.
-            associate(tx, stamp.id, input.campus_id)?;
-            for campus_id in &extra {
-                associate(tx, stamp.id, *campus_id)?;
-            }
-            Ok(())
-        })?;
+        self.db
+            .write(|tx| insert_building(tx, &stamp, input, &extra))?;
 
         self.building(stamp.id)?
             .ok_or(DbError::NotFound { entity: "building" })
@@ -1159,20 +1105,8 @@ impl Structure<'_> {
         expected: Expected,
         input: &BuildingInput,
     ) -> Result<Building> {
-        self.db.write(|tx| {
-            for campus_id in associated_campuses(tx, id)? {
-                require_name_free(tx, campus_id, &input.name, Some(id))?;
-            }
-            update(
-                tx,
-                "building",
-                "building",
-                id,
-                expected,
-                "name = ?",
-                &[&input.name],
-            )
-        })?;
+        self.db
+            .write(|tx| update_building_row(tx, id, expected, input))?;
         self.building(id)?
             .ok_or(DbError::NotFound { entity: "building" })
     }
@@ -1480,7 +1414,7 @@ fn require_name_free(
 
 // ------------------------------------------------------------------------- room_type
 
-const ROOM_TYPE_COLUMNS: &str = "id, school_id, name, code, created_at, updated_at, rev";
+pub(crate) const ROOM_TYPE_COLUMNS: &str = "id, school_id, name, code, created_at, updated_at, rev";
 
 impl Structure<'_> {
     /// Creates a room type.
@@ -1490,23 +1424,7 @@ impl Structure<'_> {
     /// [`DbError::DuplicateValue`] if the code is taken within the school.
     pub fn create_room_type(&mut self, input: &RoomTypeInput) -> Result<RoomType> {
         let stamp = Stamp::new();
-        self.db.write(|tx| {
-            tx.execute(
-                "INSERT INTO room_type (id, school_id, name, code, created_at, updated_at, rev)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    text(stamp.id),
-                    text(input.school_id),
-                    &input.name,
-                    &input.code,
-                    &stamp.created_at,
-                    &stamp.updated_at,
-                    stamp.rev,
-                ),
-            )
-            .map_err(|error| translate(error, "room type"))?;
-            Ok(())
-        })?;
+        self.db.write(|tx| insert_room_type(tx, &stamp, input))?;
         self.room_type(stamp.id)?.ok_or(DbError::NotFound {
             entity: "room type",
         })
@@ -1554,18 +1472,8 @@ impl Structure<'_> {
         expected: Expected,
         input: &RoomTypeInput,
     ) -> Result<RoomType> {
-        self.db.write(|tx| {
-            require_same_school(tx, "room type", "room_type", id, input.school_id)?;
-            update(
-                tx,
-                "room type",
-                "room_type",
-                id,
-                expected,
-                "name = ?, code = ?",
-                &[&input.name, &input.code],
-            )
-        })?;
+        self.db
+            .write(|tx| update_room_type_row(tx, id, expected, input))?;
         self.room_type(id)?.ok_or(DbError::NotFound {
             entity: "room type",
         })
@@ -1668,7 +1576,7 @@ const ROOM_SHARERS: &str = "SELECT COUNT(*) FROM room_campus \
      JOIN campus ON campus.id = room_campus.campus_id \
      WHERE room_campus.room_id = ?1 AND campus.school_id <> ?2";
 
-const ROOM_COLUMNS: &str = "id, campus_id, building_id, room_type_id, name, code, capacity, \
+pub(crate) const ROOM_COLUMNS: &str = "id, campus_id, building_id, room_type_id, name, code, capacity, \
                             is_bookable, notes, created_at, updated_at, rev";
 
 /// The same columns, qualified, for the joins through `room_campus`.
@@ -1718,48 +1626,7 @@ impl Structure<'_> {
         let stamp = Stamp::new();
         let extra = others(shared_with, input.campus_id);
 
-        self.db.write(|tx| {
-            require_campus(tx, input.campus_id)?;
-            for campus_id in &extra {
-                require_campus(tx, *campus_id)?;
-                require_room_code_free(tx, *campus_id, &input.code, None)?;
-                // Checked before the room exists, so the message can name the building
-                // the caller asked for rather than reading it back off the row.
-                if let Some(building_id) = input.building_id {
-                    require_building_available(tx, building_id, *campus_id, &input.name)?;
-                }
-            }
-
-            tx.execute(
-                "INSERT INTO room (id, campus_id, building_id, room_type_id, name, code,
-                                   capacity, is_bookable, notes, created_at, updated_at, rev)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    text(stamp.id),
-                    text(input.campus_id),
-                    opt_text(input.building_id),
-                    opt_text(input.room_type_id),
-                    &input.name,
-                    &input.code,
-                    input.capacity,
-                    input.is_bookable,
-                    &input.notes,
-                    &stamp.created_at,
-                    &stamp.updated_at,
-                    stamp.rev,
-                ],
-            )
-            .map_err(room_error)?;
-
-            // The home campus is an association like any other. Writing it here rather
-            // than leaving `room.campus_id` to imply it is what lets every later query
-            // read one table and get the whole answer.
-            associate_room(tx, stamp.id, input.campus_id)?;
-            for campus_id in &extra {
-                associate_room(tx, stamp.id, *campus_id)?;
-            }
-            Ok(())
-        })?;
+        self.db.write(|tx| insert_room(tx, &stamp, input, &extra))?;
         self.room(stamp.id)?
             .ok_or(DbError::NotFound { entity: "room" })
     }
@@ -1877,35 +1744,8 @@ impl Structure<'_> {
     /// [`DbError::NotFound`], [`DbError::DuplicateValue`], or [`DbError::Invalid`] if the
     /// building is not available to a campus the room serves.
     pub fn update_room(&mut self, id: Uuid, expected: Expected, input: &RoomInput) -> Result<Room> {
-        self.db.write(|tx| {
-            for campus_id in room_campuses_in(tx, id)? {
-                require_room_code_free(tx, campus_id, &input.code, Some(id))?;
-                if let Some(building_id) = input.building_id {
-                    require_building_available(tx, building_id, campus_id, &input.name)?;
-                }
-            }
-
-            let building = opt_text(input.building_id);
-            let room_type = opt_text(input.room_type_id);
-            update(
-                tx,
-                "room",
-                "room",
-                id,
-                expected,
-                "building_id = ?, room_type_id = ?, name = ?, code = ?, capacity = ?, \
-                 is_bookable = ?, notes = ?",
-                &[
-                    &building as &dyn ToSql,
-                    &room_type,
-                    &input.name,
-                    &input.code,
-                    &input.capacity,
-                    &input.is_bookable,
-                    &input.notes,
-                ],
-            )
-        })?;
+        self.db
+            .write(|tx| update_room_row(tx, id, expected, input))?;
         self.room(id)?.ok_or(DbError::NotFound { entity: "room" })
     }
 
@@ -2167,7 +2007,7 @@ fn room_error(error: rusqlite::Error) -> DbError {
 
 // -------------------------------------------------------------------------- resource
 
-const RESOURCE_COLUMNS: &str =
+pub(crate) const RESOURCE_COLUMNS: &str =
     "id, school_id, campus_id, name, code, quantity, created_at, updated_at, rev";
 
 /// The same columns, qualified, for the joins through `resource_campus`.
@@ -2199,30 +2039,7 @@ impl Structure<'_> {
     /// [`DbError::DuplicateValue`] if the code is taken within the school.
     pub fn create_resource(&mut self, input: &ResourceInput) -> Result<Resource> {
         let stamp = Stamp::new();
-        self.db.write(|tx| {
-            tx.execute(
-                "INSERT INTO resource (id, school_id, campus_id, name, code, quantity,
-                                       created_at, updated_at, rev)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    text(stamp.id),
-                    text(input.school_id),
-                    opt_text(input.campus_id),
-                    &input.name,
-                    &input.code,
-                    input.quantity,
-                    &stamp.created_at,
-                    &stamp.updated_at,
-                    stamp.rev,
-                ],
-            )
-            .map_err(|error| translate(error, "resource"))?;
-
-            if let Some(campus_id) = input.campus_id {
-                associate_resource(tx, stamp.id, campus_id)?;
-            }
-            Ok(())
-        })?;
+        self.db.write(|tx| insert_resource(tx, &stamp, input))?;
         self.resource(stamp.id)?
             .ok_or(DbError::NotFound { entity: "resource" })
     }
@@ -2414,45 +2231,8 @@ impl Structure<'_> {
         expected: Expected,
         input: &ResourceInput,
     ) -> Result<Resource> {
-        self.db.write(|tx| {
-            require_same_school(tx, "resource", "resource", id, input.school_id)?;
-            let previous_home = resource_home_campus(tx, id)?;
-            let campus = opt_text(input.campus_id);
-            update(
-                tx,
-                "resource",
-                "resource",
-                id,
-                expected,
-                "campus_id = ?, name = ?, code = ?, quantity = ?",
-                &[
-                    &campus as &dyn ToSql,
-                    &input.name,
-                    &input.code,
-                    &input.quantity,
-                ],
-            )?;
-
-            if previous_home != input.campus_id {
-                if let Some(old) = previous_home
-                    && let Some(association) = resource_association(tx, id, old)?
-                {
-                    delete(
-                        tx,
-                        "resource",
-                        "resource_campus",
-                        association,
-                        Expected::Any,
-                    )?;
-                }
-                if let Some(new) = input.campus_id
-                    && resource_association(tx, id, new)?.is_none()
-                {
-                    associate_resource(tx, id, new)?;
-                }
-            }
-            Ok(())
-        })?;
+        self.db
+            .write(|tx| update_resource_row(tx, id, expected, input))?;
         self.resource(id)?
             .ok_or(DbError::NotFound { entity: "resource" })
     }
@@ -2593,7 +2373,7 @@ fn association_ids(tx: &Transaction<'_>, sql: &str, id: Uuid) -> Result<Vec<Uuid
 
 // --------------------------------------------------------------------- academic_year
 
-const ACADEMIC_YEAR_COLUMNS: &str =
+pub(crate) const ACADEMIC_YEAR_COLUMNS: &str =
     "id, school_id, name, starts_on, ends_on, created_at, updated_at, rev";
 
 impl Structure<'_> {
@@ -2605,25 +2385,8 @@ impl Structure<'_> {
     /// dates are unparseable or end before they start.
     pub fn create_academic_year(&mut self, input: &AcademicYearInput) -> Result<AcademicYear> {
         let stamp = Stamp::new();
-        self.db.write(|tx| {
-            tx.execute(
-                "INSERT INTO academic_year (id, school_id, name, starts_on, ends_on,
-                                            created_at, updated_at, rev)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    text(stamp.id),
-                    text(input.school_id),
-                    &input.name,
-                    &input.starts_on,
-                    &input.ends_on,
-                    &stamp.created_at,
-                    &stamp.updated_at,
-                    stamp.rev,
-                ),
-            )
-            .map_err(|error| translate(error, "academic year"))?;
-            Ok(())
-        })?;
+        self.db
+            .write(|tx| insert_academic_year(tx, &stamp, input))?;
         self.academic_year(stamp.id)?.ok_or(DbError::NotFound {
             entity: "academic year",
         })
@@ -2672,18 +2435,8 @@ impl Structure<'_> {
         expected: Expected,
         input: &AcademicYearInput,
     ) -> Result<AcademicYear> {
-        self.db.write(|tx| {
-            require_same_school(tx, "academic year", "academic_year", id, input.school_id)?;
-            update(
-                tx,
-                "academic year",
-                "academic_year",
-                id,
-                expected,
-                "name = ?, starts_on = ?, ends_on = ?",
-                &[&input.name, &input.starts_on, &input.ends_on],
-            )
-        })?;
+        self.db
+            .write(|tx| update_academic_year_row(tx, id, expected, input))?;
         self.academic_year(id)?.ok_or(DbError::NotFound {
             entity: "academic year",
         })
@@ -2714,7 +2467,7 @@ impl Structure<'_> {
 const TERM_OWNER: &str = "SELECT academic_year.school_id FROM term \
      JOIN academic_year ON academic_year.id = term.academic_year_id WHERE term.id = ?";
 
-const TERM_COLUMNS: &str =
+pub(crate) const TERM_COLUMNS: &str =
     "id, academic_year_id, name, ordinal, starts_on, ends_on, created_at, updated_at, rev";
 
 impl Structure<'_> {
@@ -2725,26 +2478,7 @@ impl Structure<'_> {
     /// [`DbError::DuplicateValue`] if the name or ordinal is taken within the year.
     pub fn create_term(&mut self, input: &TermInput) -> Result<Term> {
         let stamp = Stamp::new();
-        self.db.write(|tx| {
-            tx.execute(
-                "INSERT INTO term (id, academic_year_id, name, ordinal, starts_on, ends_on,
-                                   created_at, updated_at, rev)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    text(stamp.id),
-                    text(input.academic_year_id),
-                    &input.name,
-                    input.ordinal,
-                    &input.starts_on,
-                    &input.ends_on,
-                    &stamp.created_at,
-                    &stamp.updated_at,
-                    stamp.rev,
-                ],
-            )
-            .map_err(|error| translate(error, "term"))?;
-            Ok(())
-        })?;
+        self.db.write(|tx| insert_term(tx, &stamp, input))?;
         self.term(stamp.id)?
             .ok_or(DbError::NotFound { entity: "term" })
     }
@@ -2785,22 +2519,8 @@ impl Structure<'_> {
     ///
     /// [`DbError::NotFound`], [`DbError::DuplicateValue`] or [`DbError::Invalid`].
     pub fn update_term(&mut self, id: Uuid, expected: Expected, input: &TermInput) -> Result<Term> {
-        self.db.write(|tx| {
-            update(
-                tx,
-                "term",
-                "term",
-                id,
-                expected,
-                "name = ?, ordinal = ?, starts_on = ?, ends_on = ?",
-                &[
-                    &input.name as &dyn ToSql,
-                    &input.ordinal,
-                    &input.starts_on,
-                    &input.ends_on,
-                ],
-            )
-        })?;
+        self.db
+            .write(|tx| update_term_row(tx, id, expected, input))?;
         self.term(id)?.ok_or(DbError::NotFound { entity: "term" })
     }
 
@@ -2815,4 +2535,411 @@ impl Structure<'_> {
             delete(tx, "term", "term", id, expected)
         })
     }
+}
+
+// ============================================================ transaction-scoped writes
+//
+// Extracted from the `create_*` and `update_*` methods above so an import can write
+// several kinds of record inside **one** transaction — `Database::write` is `pub(crate)`
+// and hands out a `rusqlite::Transaction`, so composing a dozen public repository calls
+// would be a dozen transactions and eleven places to fail half-way. See `crate::import`
+// and ADR 0030 §5.
+//
+// Every one of these is the statement the screen path uses, not a second copy of it: the
+// public method calls the same helper. That is what stops a column added to `room` from
+// being set by one path and missed by the other.
+
+/// Writes one campus row.
+pub(crate) fn insert_campus(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    input: &CampusInput,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO campus (id, school_id, name, code, address, created_at, updated_at, rev)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            text(stamp.id),
+            text(input.school_id),
+            &input.name,
+            &input.code,
+            &input.address,
+            &stamp.created_at,
+            &stamp.updated_at,
+            stamp.rev,
+        ),
+    )
+    .map_err(|error| translate(error, "campus"))?;
+    Ok(())
+}
+
+/// Changes one campus row.
+pub(crate) fn update_campus_row(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    expected: Expected,
+    input: &CampusInput,
+) -> Result<()> {
+    require_same_school(tx, "campus", "campus", id, input.school_id)?;
+    update(
+        tx,
+        "campus",
+        "campus",
+        id,
+        expected,
+        "name = ?, code = ?, address = ?",
+        &[&input.name, &input.code, &input.address],
+    )?;
+    Ok(())
+}
+
+/// Writes one building row and its home-campus association.
+///
+/// `shared_with` is every *additional* campus. The home campus is associated here rather
+/// than left implied by `building.campus_id`, for the reason [`Structure::create_building`]
+/// gives: every later query reads one table and gets the whole answer.
+pub(crate) fn insert_building(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    input: &BuildingInput,
+    shared_with: &[Uuid],
+) -> Result<()> {
+    require_campus(tx, input.campus_id)?;
+    for campus_id in shared_with {
+        require_campus(tx, *campus_id)?;
+        require_name_free(tx, *campus_id, &input.name, None)?;
+    }
+
+    tx.execute(
+        "INSERT INTO building (id, campus_id, name, created_at, updated_at, rev)
+         VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            text(stamp.id),
+            text(input.campus_id),
+            &input.name,
+            &stamp.created_at,
+            &stamp.updated_at,
+            stamp.rev,
+        ),
+    )
+    .map_err(|error| translate(error, "building"))?;
+
+    associate(tx, stamp.id, input.campus_id)?;
+    for campus_id in shared_with {
+        associate(tx, stamp.id, *campus_id)?;
+    }
+    Ok(())
+}
+
+/// Changes one building row.
+pub(crate) fn update_building_row(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    expected: Expected,
+    input: &BuildingInput,
+) -> Result<()> {
+    for campus_id in associated_campuses(tx, id)? {
+        require_name_free(tx, campus_id, &input.name, Some(id))?;
+    }
+    update(
+        tx,
+        "building",
+        "building",
+        id,
+        expected,
+        "name = ?",
+        &[&input.name],
+    )?;
+    Ok(())
+}
+
+/// Writes one room type row.
+pub(crate) fn insert_room_type(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    input: &RoomTypeInput,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO room_type (id, school_id, name, code, created_at, updated_at, rev)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            text(stamp.id),
+            text(input.school_id),
+            &input.name,
+            &input.code,
+            &stamp.created_at,
+            &stamp.updated_at,
+            stamp.rev,
+        ),
+    )
+    .map_err(|error| translate(error, "room type"))?;
+    Ok(())
+}
+
+/// Changes one room type row.
+pub(crate) fn update_room_type_row(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    expected: Expected,
+    input: &RoomTypeInput,
+) -> Result<()> {
+    require_same_school(tx, "room type", "room_type", id, input.school_id)?;
+    update(
+        tx,
+        "room type",
+        "room_type",
+        id,
+        expected,
+        "name = ?, code = ?",
+        &[&input.name, &input.code],
+    )?;
+    Ok(())
+}
+
+/// Writes one room row and its home-campus association.
+pub(crate) fn insert_room(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    input: &RoomInput,
+    shared_with: &[Uuid],
+) -> Result<()> {
+    require_campus(tx, input.campus_id)?;
+    for campus_id in shared_with {
+        require_campus(tx, *campus_id)?;
+        require_room_code_free(tx, *campus_id, &input.code, None)?;
+        if let Some(building_id) = input.building_id {
+            require_building_available(tx, building_id, *campus_id, &input.name)?;
+        }
+    }
+
+    tx.execute(
+        "INSERT INTO room (id, campus_id, building_id, room_type_id, name, code,
+                           capacity, is_bookable, notes, created_at, updated_at, rev)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rusqlite::params![
+            text(stamp.id),
+            text(input.campus_id),
+            opt_text(input.building_id),
+            opt_text(input.room_type_id),
+            &input.name,
+            &input.code,
+            input.capacity,
+            input.is_bookable,
+            &input.notes,
+            &stamp.created_at,
+            &stamp.updated_at,
+            stamp.rev,
+        ],
+    )
+    .map_err(room_error)?;
+
+    associate_room(tx, stamp.id, input.campus_id)?;
+    for campus_id in shared_with {
+        associate_room(tx, stamp.id, *campus_id)?;
+    }
+    Ok(())
+}
+
+/// Changes one room row.
+pub(crate) fn update_room_row(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    expected: Expected,
+    input: &RoomInput,
+) -> Result<()> {
+    for campus_id in room_campuses_in(tx, id)? {
+        require_room_code_free(tx, campus_id, &input.code, Some(id))?;
+        if let Some(building_id) = input.building_id {
+            require_building_available(tx, building_id, campus_id, &input.name)?;
+        }
+    }
+
+    let building = opt_text(input.building_id);
+    let room_type = opt_text(input.room_type_id);
+    update(
+        tx,
+        "room",
+        "room",
+        id,
+        expected,
+        "building_id = ?, room_type_id = ?, name = ?, code = ?, capacity = ?, \
+         is_bookable = ?, notes = ?",
+        &[
+            &building as &dyn ToSql,
+            &room_type,
+            &input.name,
+            &input.code,
+            &input.capacity,
+            &input.is_bookable,
+            &input.notes,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Writes one resource row, and its home-campus association where it has one.
+pub(crate) fn insert_resource(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    input: &ResourceInput,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO resource (id, school_id, campus_id, name, code, quantity,
+                               created_at, updated_at, rev)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rusqlite::params![
+            text(stamp.id),
+            text(input.school_id),
+            opt_text(input.campus_id),
+            &input.name,
+            &input.code,
+            input.quantity,
+            &stamp.created_at,
+            &stamp.updated_at,
+            stamp.rev,
+        ],
+    )
+    .map_err(|error| translate(error, "resource"))?;
+
+    if let Some(campus_id) = input.campus_id {
+        associate_resource(tx, stamp.id, campus_id)?;
+    }
+    Ok(())
+}
+
+/// Changes one resource row, moving its home-campus association with it.
+pub(crate) fn update_resource_row(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    expected: Expected,
+    input: &ResourceInput,
+) -> Result<()> {
+    require_same_school(tx, "resource", "resource", id, input.school_id)?;
+    let previous_home = resource_home_campus(tx, id)?;
+    let campus = opt_text(input.campus_id);
+    update(
+        tx,
+        "resource",
+        "resource",
+        id,
+        expected,
+        "campus_id = ?, name = ?, code = ?, quantity = ?",
+        &[
+            &campus as &dyn ToSql,
+            &input.name,
+            &input.code,
+            &input.quantity,
+        ],
+    )?;
+
+    if previous_home != input.campus_id {
+        if let Some(old) = previous_home
+            && let Some(association) = resource_association(tx, id, old)?
+        {
+            delete(
+                tx,
+                "resource",
+                "resource_campus",
+                association,
+                Expected::Any,
+            )?;
+        }
+        if let Some(new) = input.campus_id
+            && resource_association(tx, id, new)?.is_none()
+        {
+            associate_resource(tx, id, new)?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes one academic year row.
+pub(crate) fn insert_academic_year(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    input: &AcademicYearInput,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO academic_year (id, school_id, name, starts_on, ends_on,
+                                    created_at, updated_at, rev)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            text(stamp.id),
+            text(input.school_id),
+            &input.name,
+            &input.starts_on,
+            &input.ends_on,
+            &stamp.created_at,
+            &stamp.updated_at,
+            stamp.rev,
+        ),
+    )
+    .map_err(|error| translate(error, "academic year"))?;
+    Ok(())
+}
+
+/// Changes one academic year row.
+pub(crate) fn update_academic_year_row(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    expected: Expected,
+    input: &AcademicYearInput,
+) -> Result<()> {
+    require_same_school(tx, "academic year", "academic_year", id, input.school_id)?;
+    update(
+        tx,
+        "academic year",
+        "academic_year",
+        id,
+        expected,
+        "name = ?, starts_on = ?, ends_on = ?",
+        &[&input.name, &input.starts_on, &input.ends_on],
+    )?;
+    Ok(())
+}
+
+/// Writes one term row.
+pub(crate) fn insert_term(tx: &Transaction<'_>, stamp: &Stamp, input: &TermInput) -> Result<()> {
+    tx.execute(
+        "INSERT INTO term (id, academic_year_id, name, ordinal, starts_on, ends_on,
+                           created_at, updated_at, rev)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rusqlite::params![
+            text(stamp.id),
+            text(input.academic_year_id),
+            &input.name,
+            input.ordinal,
+            &input.starts_on,
+            &input.ends_on,
+            &stamp.created_at,
+            &stamp.updated_at,
+            stamp.rev,
+        ],
+    )
+    .map_err(|error| translate(error, "term"))?;
+    Ok(())
+}
+
+/// Changes one term row.
+pub(crate) fn update_term_row(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    expected: Expected,
+    input: &TermInput,
+) -> Result<()> {
+    update(
+        tx,
+        "term",
+        "term",
+        id,
+        expected,
+        "name = ?, ordinal = ?, starts_on = ?, ends_on = ?",
+        &[
+            &input.name as &dyn ToSql,
+            &input.ordinal,
+            &input.starts_on,
+            &input.ends_on,
+        ],
+    )?;
+    Ok(())
 }

@@ -202,7 +202,7 @@ macro_rules! stored_as {
                 match self { $($variant => $text,)* }
             }
 
-            fn parse(raw: &str) -> Option<Self> {
+            pub(crate) fn parse(raw: &str) -> Option<Self> {
                 match raw { $($text => Some($variant),)* _ => None }
             }
         }
@@ -399,7 +399,7 @@ entity! {
 
 // =============================================================================== cycle
 
-const CYCLE_COLUMNS: &str = "id, school_id, name, kind, day_count, week_count, is_default, \
+pub(crate) const CYCLE_COLUMNS: &str = "id, school_id, name, kind, day_count, week_count, is_default, \
                              created_at, updated_at, rev";
 
 impl TimeModel<'_> {
@@ -432,34 +432,7 @@ impl TimeModel<'_> {
     /// - [`DbError::Invalid`] if `day_count` or `week_count` is below 1.
     pub fn create_cycle(&mut self, input: &CycleInput) -> Result<Cycle> {
         let stamp = Stamp::new();
-        let day_count = input.kind.day_count_for(input.day_count);
-        self.db.write(|tx| {
-            if input.is_default {
-                clear_default_cycle(tx, input.school_id)?;
-            }
-            tx.execute(
-                "INSERT INTO cycle
-                     (id, school_id, name, kind, day_count, week_count, is_default,
-                      created_at, updated_at, rev)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    text(stamp.id),
-                    text(input.school_id),
-                    &input.name,
-                    input.kind,
-                    day_count,
-                    input.week_count,
-                    input.is_default,
-                    &stamp.created_at,
-                    &stamp.updated_at,
-                    stamp.rev,
-                ),
-            )
-            .map_err(|error| translate(error, "cycle"))?;
-            // From position 1, because the cycle is new and has none.
-            lay_out_cycle_days(tx, stamp.id, input.kind, day_count, 1)?;
-            Ok(())
-        })?;
+        self.db.write(|tx| insert_cycle(tx, &stamp, input))?;
         self.cycle(stamp.id)?
             .ok_or(DbError::NotFound { entity: "cycle" })
     }
@@ -529,65 +502,8 @@ impl TimeModel<'_> {
         expected: Expected,
         input: &CycleInput,
     ) -> Result<Cycle> {
-        let stored = self
-            .cycle(id)?
-            .ok_or(DbError::NotFound { entity: "cycle" })?;
-        // Checked before the kind comparison below, so a caller editing another school's
-        // cycle is told *that* rather than being told its type cannot change.
-        if stored.school_id != input.school_id {
-            return Err(DbError::WrongSchool { entity: "cycle" });
-        }
-        if input.kind != stored.kind {
-            return Err(DbError::Invalid {
-                message: format!(
-                    "a cycle's type cannot be changed after it is created: this one is {}, \
-                     not {}. Create a new cycle instead.",
-                    describe_kind(stored.kind),
-                    describe_kind(input.kind)
-                ),
-            });
-        }
-
-        let day_count = stored.kind.day_count_for(input.day_count);
-        self.db.write(|tx| {
-            let highest = highest_cycle_day_ordinal(tx, id)?;
-            if highest > day_count {
-                return Err(DbError::Invalid {
-                    message: format!(
-                        "this cycle already has a day {highest}, so its length cannot be \
-                         reduced to {day_count}"
-                    ),
-                });
-            }
-            if input.is_default {
-                clear_default_cycle(tx, input.school_id)?;
-            }
-            update(
-                tx,
-                "cycle",
-                "cycle",
-                id,
-                expected,
-                "name = ?, day_count = ?, week_count = ?, is_default = ?",
-                &[
-                    &input.name,
-                    &day_count,
-                    &input.week_count,
-                    &input.is_default,
-                ],
-            )?;
-            // For a custom cycle: only the positions this edit added. A gap below the old
-            // length is left exactly where it was. For a weekly cycle, whose length never
-            // moves: the whole week, so a weekday whose row was removed comes back — the
-            // kind owns its positions, so a missing one is damage rather than a choice.
-            let first = if stored.kind.fixed_day_count().is_some() {
-                1
-            } else {
-                stored.day_count + 1
-            };
-            lay_out_cycle_days(tx, id, stored.kind, day_count, first)?;
-            Ok(())
-        })?;
+        self.db
+            .write(|tx| update_cycle_row(tx, id, expected, input))?;
         self.cycle(id)?.ok_or(DbError::NotFound { entity: "cycle" })
     }
 
@@ -926,7 +842,7 @@ fn default_ids(tx: &Transaction<'_>, sql: &str, params: &[&dyn ToSql]) -> Result
 const CYCLE_DAY_OWNER: &str = "SELECT cycle.school_id FROM cycle_day \
      JOIN cycle ON cycle.id = cycle_day.cycle_id WHERE cycle_day.id = ?";
 
-const CYCLE_DAY_COLUMNS: &str =
+pub(crate) const CYCLE_DAY_COLUMNS: &str =
     "id, cycle_id, ordinal, label, weekday_hint, created_at, updated_at, rev";
 
 impl TimeModel<'_> {
@@ -939,26 +855,7 @@ impl TimeModel<'_> {
     /// - [`DbError::StillReferenced`] if the cycle does not exist.
     pub fn create_cycle_day(&mut self, input: &CycleDayInput) -> Result<CycleDay> {
         let stamp = Stamp::new();
-        self.db.write(|tx| {
-            check_ordinal_within_cycle(tx, input.cycle_id, input.ordinal)?;
-            tx.execute(
-                "INSERT INTO cycle_day
-                     (id, cycle_id, ordinal, label, weekday_hint, created_at, updated_at, rev)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    text(stamp.id),
-                    text(input.cycle_id),
-                    input.ordinal,
-                    &input.label,
-                    input.weekday_hint,
-                    &stamp.created_at,
-                    &stamp.updated_at,
-                    stamp.rev,
-                ),
-            )
-            .map_err(|error| translate(error, "cycle day"))?;
-            Ok(())
-        })?;
+        self.db.write(|tx| insert_cycle_day(tx, &stamp, input))?;
         self.cycle_day(stamp.id)?.ok_or(DbError::NotFound {
             entity: "cycle day",
         })
@@ -1009,19 +906,8 @@ impl TimeModel<'_> {
         expected: Expected,
         input: &CycleDayInput,
     ) -> Result<CycleDay> {
-        self.db.write(|tx| {
-            check_ordinal_within_cycle(tx, input.cycle_id, input.ordinal)?;
-            update(
-                tx,
-                "cycle day",
-                "cycle_day",
-                id,
-                expected,
-                "ordinal = ?, label = ?, weekday_hint = ?",
-                &[&input.ordinal, &input.label, &input.weekday_hint],
-            )?;
-            Ok(())
-        })?;
+        self.db
+            .write(|tx| update_cycle_day_row(tx, id, expected, input))?;
         self.cycle_day(id)?.ok_or(DbError::NotFound {
             entity: "cycle day",
         })
@@ -1097,7 +983,7 @@ fn check_ordinal_within_cycle(tx: &Transaction<'_>, cycle_id: Uuid, ordinal: i64
 
 // ==================================================================== period structure
 
-const PERIOD_STRUCTURE_COLUMNS: &str =
+pub(crate) const PERIOD_STRUCTURE_COLUMNS: &str =
     "id, school_id, campus_id, name, is_default, created_at, updated_at, rev";
 
 impl TimeModel<'_> {
@@ -1111,28 +997,8 @@ impl TimeModel<'_> {
         input: &PeriodStructureInput,
     ) -> Result<PeriodStructure> {
         let stamp = Stamp::new();
-        self.db.write(|tx| {
-            if input.is_default {
-                clear_default_period_structure(tx, input.school_id, input.campus_id)?;
-            }
-            tx.execute(
-                "INSERT INTO period_structure
-                     (id, school_id, campus_id, name, is_default, created_at, updated_at, rev)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    text(stamp.id),
-                    text(input.school_id),
-                    opt_text(input.campus_id),
-                    &input.name,
-                    input.is_default,
-                    &stamp.created_at,
-                    &stamp.updated_at,
-                    stamp.rev,
-                ),
-            )
-            .map_err(|error| translate(error, "period structure"))?;
-            Ok(())
-        })?;
+        self.db
+            .write(|tx| insert_period_structure(tx, &stamp, input))?;
         self.period_structure(stamp.id)?.ok_or(DbError::NotFound {
             entity: "period structure",
         })
@@ -1184,22 +1050,8 @@ impl TimeModel<'_> {
         expected: Expected,
         input: &PeriodStructureInput,
     ) -> Result<PeriodStructure> {
-        self.db.write(|tx| {
-            require_same_school(tx, "bell schedule", "period_structure", id, input.school_id)?;
-            if input.is_default {
-                clear_default_period_structure(tx, input.school_id, input.campus_id)?;
-            }
-            update(
-                tx,
-                "period structure",
-                "period_structure",
-                id,
-                expected,
-                "campus_id = ?, name = ?, is_default = ?",
-                &[&opt_text(input.campus_id), &input.name, &input.is_default],
-            )?;
-            Ok(())
-        })?;
+        self.db
+            .write(|tx| update_period_structure_row(tx, id, expected, input))?;
         self.period_structure(id)?.ok_or(DbError::NotFound {
             entity: "period structure",
         })
@@ -1258,7 +1110,7 @@ const PERIOD_OWNER: &str = "SELECT period_structure.school_id FROM period \
      JOIN period_structure ON period_structure.id = period.period_structure_id \
      WHERE period.id = ?";
 
-const PERIOD_COLUMNS: &str = "id, period_structure_id, ordinal, label, starts_at, ends_at, \
+pub(crate) const PERIOD_COLUMNS: &str = "id, period_structure_id, ordinal, label, starts_at, ends_at, \
                               kind, counts_as_load, created_at, updated_at, rev";
 
 impl TimeModel<'_> {
@@ -1271,29 +1123,7 @@ impl TimeModel<'_> {
     /// - [`DbError::StillReferenced`] if the period structure does not exist.
     pub fn create_period(&mut self, input: &PeriodInput) -> Result<Period> {
         let stamp = Stamp::new();
-        self.db.write(|tx| {
-            tx.execute(
-                "INSERT INTO period
-                     (id, period_structure_id, ordinal, label, starts_at, ends_at, kind,
-                      counts_as_load, created_at, updated_at, rev)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    text(stamp.id),
-                    text(input.period_structure_id),
-                    input.ordinal,
-                    &input.label,
-                    &input.starts_at,
-                    &input.ends_at,
-                    input.kind,
-                    input.counts_as_load,
-                    &stamp.created_at,
-                    &stamp.updated_at,
-                    stamp.rev,
-                ),
-            )
-            .map_err(|error| translate(error, "period"))?;
-            Ok(())
-        })?;
+        self.db.write(|tx| insert_period(tx, &stamp, input))?;
         self.period(stamp.id)?
             .ok_or(DbError::NotFound { entity: "period" })
     }
@@ -1345,26 +1175,8 @@ impl TimeModel<'_> {
         expected: Expected,
         input: &PeriodInput,
     ) -> Result<Period> {
-        self.db.write(|tx| {
-            update(
-                tx,
-                "period",
-                "period",
-                id,
-                expected,
-                "ordinal = ?, label = ?, starts_at = ?, ends_at = ?, kind = ?, \
-                 counts_as_load = ?",
-                &[
-                    &input.ordinal,
-                    &input.label,
-                    &input.starts_at,
-                    &input.ends_at,
-                    &input.kind,
-                    &input.counts_as_load,
-                ],
-            )?;
-            Ok(())
-        })?;
+        self.db
+            .write(|tx| update_period_row(tx, id, expected, input))?;
         self.period(id)?
             .ok_or(DbError::NotFound { entity: "period" })
     }
@@ -2527,4 +2339,272 @@ fn refresh_preserved(
     }
 
     Ok(refreshed)
+}
+
+// ============================================================ transaction-scoped writes
+//
+// Extracted from the `create_*` and `update_*` methods above so an import can write several
+// kinds of record inside **one** transaction. See `crate::import` and ADR 0030 §5; the
+// public methods call these, so there is one statement per table rather than two copies.
+
+/// Reads one cycle inside a transaction.
+///
+/// Its own helper because [`update_cycle_row`] has to compare against the stored row and a
+/// read through `self.cycle` would be outside the writing transaction — which is exactly the
+/// check-then-act `repo`'s header refuses.
+fn cycle_in(tx: &Transaction<'_>, id: Uuid) -> Result<Cycle> {
+    let mut stmt = tx.prepare(&format!("SELECT {CYCLE_COLUMNS} FROM cycle WHERE id = ?"))?;
+    let mut rows = stmt.query_map([text(id)], Cycle::from_row)?;
+    rows.next()
+        .transpose()?
+        .ok_or(DbError::NotFound { entity: "cycle" })
+}
+
+/// Writes one cycle row and lays out the days its kind owns.
+pub(crate) fn insert_cycle(tx: &Transaction<'_>, stamp: &Stamp, input: &CycleInput) -> Result<()> {
+    let day_count = input.kind.day_count_for(input.day_count);
+    if input.is_default {
+        clear_default_cycle(tx, input.school_id)?;
+    }
+    tx.execute(
+        "INSERT INTO cycle
+             (id, school_id, name, kind, day_count, week_count, is_default,
+              created_at, updated_at, rev)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            text(stamp.id),
+            text(input.school_id),
+            &input.name,
+            input.kind,
+            day_count,
+            input.week_count,
+            input.is_default,
+            &stamp.created_at,
+            &stamp.updated_at,
+            stamp.rev,
+        ),
+    )
+    .map_err(|error| translate(error, "cycle"))?;
+    // From position 1, because the cycle is new and has none.
+    lay_out_cycle_days(tx, stamp.id, input.kind, day_count, 1)?;
+    Ok(())
+}
+
+/// Changes one cycle row, refusing a change of kind and a shortening that would orphan a day.
+///
+/// Both refusals are decided **inside** the transaction, from the row rather than from a copy
+/// the caller read earlier.
+pub(crate) fn update_cycle_row(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    expected: Expected,
+    input: &CycleInput,
+) -> Result<()> {
+    let stored = cycle_in(tx, id)?;
+    // Checked before the kind comparison below, so a caller editing another school's cycle
+    // is told *that* rather than being told its type cannot change.
+    if stored.school_id != input.school_id {
+        return Err(DbError::WrongSchool { entity: "cycle" });
+    }
+    if input.kind != stored.kind {
+        return Err(DbError::Invalid {
+            message: format!(
+                "a cycle's type cannot be changed after it is created: this one is {}, not \
+                 {}. Create a new cycle instead.",
+                describe_kind(stored.kind),
+                describe_kind(input.kind)
+            ),
+        });
+    }
+
+    let day_count = stored.kind.day_count_for(input.day_count);
+    let highest = highest_cycle_day_ordinal(tx, id)?;
+    if highest > day_count {
+        return Err(DbError::Invalid {
+            message: format!(
+                "this cycle already has a day {highest}, so its length cannot be reduced to \
+                 {day_count}"
+            ),
+        });
+    }
+    if input.is_default {
+        clear_default_cycle(tx, input.school_id)?;
+    }
+    update(
+        tx,
+        "cycle",
+        "cycle",
+        id,
+        expected,
+        "name = ?, day_count = ?, week_count = ?, is_default = ?",
+        &[
+            &input.name,
+            &day_count,
+            &input.week_count,
+            &input.is_default,
+        ],
+    )?;
+    // For a custom cycle: only the positions this edit added. A gap below the old length is
+    // left exactly where it was. For a weekly cycle, whose length never moves: the whole
+    // week, so a weekday whose row was removed comes back — the kind owns its positions, so
+    // a missing one is damage rather than a choice.
+    let first = if stored.kind.fixed_day_count().is_some() {
+        1
+    } else {
+        stored.day_count + 1
+    };
+    lay_out_cycle_days(tx, id, stored.kind, day_count, first)?;
+    Ok(())
+}
+
+/// Writes one cycle day row.
+pub(crate) fn insert_cycle_day(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    input: &CycleDayInput,
+) -> Result<()> {
+    check_ordinal_within_cycle(tx, input.cycle_id, input.ordinal)?;
+    tx.execute(
+        "INSERT INTO cycle_day
+             (id, cycle_id, ordinal, label, weekday_hint, created_at, updated_at, rev)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            text(stamp.id),
+            text(input.cycle_id),
+            input.ordinal,
+            &input.label,
+            input.weekday_hint,
+            &stamp.created_at,
+            &stamp.updated_at,
+            stamp.rev,
+        ),
+    )
+    .map_err(|error| translate(error, "cycle day"))?;
+    Ok(())
+}
+
+/// Changes one cycle day row.
+pub(crate) fn update_cycle_day_row(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    expected: Expected,
+    input: &CycleDayInput,
+) -> Result<()> {
+    check_ordinal_within_cycle(tx, input.cycle_id, input.ordinal)?;
+    update(
+        tx,
+        "cycle day",
+        "cycle_day",
+        id,
+        expected,
+        "ordinal = ?, label = ?, weekday_hint = ?",
+        &[&input.ordinal, &input.label, &input.weekday_hint],
+    )?;
+    Ok(())
+}
+
+/// Writes one bell schedule row.
+pub(crate) fn insert_period_structure(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    input: &PeriodStructureInput,
+) -> Result<()> {
+    if input.is_default {
+        clear_default_period_structure(tx, input.school_id, input.campus_id)?;
+    }
+    tx.execute(
+        "INSERT INTO period_structure
+             (id, school_id, campus_id, name, is_default, created_at, updated_at, rev)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            text(stamp.id),
+            text(input.school_id),
+            opt_text(input.campus_id),
+            &input.name,
+            input.is_default,
+            &stamp.created_at,
+            &stamp.updated_at,
+            stamp.rev,
+        ),
+    )
+    .map_err(|error| translate(error, "period structure"))?;
+    Ok(())
+}
+
+/// Changes one bell schedule row.
+pub(crate) fn update_period_structure_row(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    expected: Expected,
+    input: &PeriodStructureInput,
+) -> Result<()> {
+    require_same_school(tx, "bell schedule", "period_structure", id, input.school_id)?;
+    if input.is_default {
+        clear_default_period_structure(tx, input.school_id, input.campus_id)?;
+    }
+    update(
+        tx,
+        "period structure",
+        "period_structure",
+        id,
+        expected,
+        "campus_id = ?, name = ?, is_default = ?",
+        &[&opt_text(input.campus_id), &input.name, &input.is_default],
+    )?;
+    Ok(())
+}
+
+/// Writes one period row.
+pub(crate) fn insert_period(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    input: &PeriodInput,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO period
+             (id, period_structure_id, ordinal, label, starts_at, ends_at, kind,
+              counts_as_load, created_at, updated_at, rev)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            text(stamp.id),
+            text(input.period_structure_id),
+            input.ordinal,
+            &input.label,
+            &input.starts_at,
+            &input.ends_at,
+            input.kind,
+            input.counts_as_load,
+            &stamp.created_at,
+            &stamp.updated_at,
+            stamp.rev,
+        ),
+    )
+    .map_err(|error| translate(error, "period"))?;
+    Ok(())
+}
+
+/// Changes one period row.
+pub(crate) fn update_period_row(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    expected: Expected,
+    input: &PeriodInput,
+) -> Result<()> {
+    update(
+        tx,
+        "period",
+        "period",
+        id,
+        expected,
+        "ordinal = ?, label = ?, starts_at = ?, ends_at = ?, kind = ?, counts_as_load = ?",
+        &[
+            &input.ordinal,
+            &input.label,
+            &input.starts_at,
+            &input.ends_at,
+            &input.kind,
+            &input.counts_as_load,
+        ],
+    )?;
+    Ok(())
 }

@@ -2118,6 +2118,54 @@ dialog.confirm h3 {
 }
 
 /*
+ * The bulk import and export row, on every setup screen that has an importable record type.
+ *
+ * Shut by default and visually quieter than a panel: these are the actions a school reaches
+ * for twice — once when setting up and once when something changes — and the records below
+ * are what it uses every day. A panel-weight block here would push the actual screen down
+ * the page for everybody, which is why this is a `<details>` and not a `<section>`.
+ */
+.bulkData {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-muted, transparent);
+  margin-bottom: 16px;
+}
+
+.bulkData > summary {
+  cursor: pointer;
+  padding: 10px 14px;
+  font-weight: 600;
+  font-size: 12.5px;
+  /* The marker stays: it is the only thing saying the row opens. */
+  list-style-position: inside;
+}
+
+.bulkDataBody {
+  padding: 0 14px 12px;
+}
+
+.bulkDataActions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 4px 0 8px;
+}
+
+/* What a lesson workbook turned out to hold, sheet by sheet. A list rather than a table:
+   there are five of them and two facts each, and a table of five rows is furniture. */
+.workbookSheets {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+  font-size: 12.5px;
+}
+
+.workbookSheets li {
+  padding: 3px 0;
+}
+
+/*
  * Field on the left, column on the right, purpose last. Three columns rather than a
  * two-column form because the hint is the part that stops a school mapping the wrong
  * column, and putting it in a tooltip would hide it from exactly the person who needs it.
