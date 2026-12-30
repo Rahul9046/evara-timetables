@@ -293,9 +293,17 @@ export function Generate(props: {
         }));
         if (status.phase !== "running") void collect(runId);
       } catch {
-        // A status call that fails is not worth an error banner: the run may have been
-        // discarded, or the project closed. The next tick either succeeds or the screen is
-        // gone.
+        // The run is gone: discarded, or begun against a campus file that is no longer open.
+        // Both are ordinary and neither is worth an error banner — but the screen **must not
+        // keep waiting**, because nothing is coming. Leaving it spinning here would be the
+        // same defect this poll exists to fix, reached by a different route. The call is
+        // local IPC over a session the backend either has or does not, so there is no
+        // transient failure to retry past.
+        if (!live || activeRun.current !== runId) return;
+        activeRun.current = null;
+        setRunId(null);
+        setStage("idle");
+        setCancelling(false);
       }
     };
     const timer = setInterval(() => void tick(), POLL_INTERVAL_MS);

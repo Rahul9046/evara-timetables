@@ -588,3 +588,23 @@ describe("with no cycle chosen", () => {
     expect(onOpenSection).toHaveBeenCalledWith("cycles");
   });
 });
+
+// ------------------------------------------------------------------ a run that went away
+
+describe("a run the backend no longer has", () => {
+  it("returns the screen to idle rather than waiting for a completion that is not coming", async () => {
+    // Discarded, or begun against a campus file that has since been closed. Both make
+    // `timetable_generate_status` refuse, and neither is worth an error banner — but a screen
+    // that kept waiting would be the same freeze reached by a different route.
+    const user = userEvent.setup();
+    generationStatus.mockRejectedValue({ kind: "notFound" });
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull(),
+    );
+    expect(screen.queryByText(/of 6 lessons placed/)).toBeNull();
+    expect(await screen.findByRole("button", { name: "Generate" })).toBeTruthy();
+  });
+});
