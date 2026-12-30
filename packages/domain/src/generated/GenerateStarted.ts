@@ -11,4 +11,12 @@ runId: string,
 /**
  * How many occurrences it will try to place.
  */
-total: number, };
+total: number, 
+/**
+ * The deadline this run was given, in milliseconds, or `null` for none.
+ *
+ * Returned rather than assumed by the caller: the default is resolved in Rust
+ * ([`GenerateSettings::DEFAULT_TIME_LIMIT_MS`]) and a screen that restated it would be a
+ * second place for it to drift.
+ */
+timeLimitMs: number | null, };

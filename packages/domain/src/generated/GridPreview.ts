@@ -29,9 +29,22 @@ periodStructureId: string,
  */
 termId: string | null, 
 /**
- * The cycle's days, in `ordinal` order. The axis, and the only day identity there is.
+ * The days this grid is materialised over, in `ordinal` order. The axis, and the only
+ * day identity there is.
+ *
+ * For a **weekly** cycle this is the cycle's positions narrowed to the ones the school
+ * teaches on — see [`desired_cycle_days`]. The positions it leaves out are in
+ * [`GridPreview::non_working_days`] rather than silently absent, because a screen that
+ * showed five columns with no explanation would read as a missing day rather than as a
+ * closed one.
  */
 days: Array<CycleDay>, 
+/**
+ * Positions of a weekly cycle that this school does not teach on, in `ordinal` order.
+ *
+ * Always empty for a custom cycle, whose positions carry no weekday meaning at all.
+ */
+nonWorkingDays: Array<CycleDay>, 
 /**
  * The bell schedule's periods, in `ordinal` order.
  */

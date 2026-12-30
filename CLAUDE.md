@@ -839,6 +839,37 @@ configuration, and no per-slot weight is added.
   [adr/0080](docs/adr/0080-campus-availability-is-a-hard-refusal.md),
   [CONSTRAINTS.md](docs/CONSTRAINTS.md) §3.8–§3.9.
 
+- **A run is followed by polling, and a weekly grid is the school's week.** The MVP corrections
+  fixed two things an acceptance run found, and **neither was the engine**. A school of 126
+  occurrences that *"stayed at 0 of 126 for five minutes"* generates in **6 ms**: the worker
+  thread starts before `timetable_generate_start` returns the `runId` a screen needs in order to
+  filter that run's events, so a fast run is over — completion event included — before any
+  listener exists, and a screen waiting for one waits for ever. `timetable_generate_status` is
+  therefore **authoritative** and a client polls it; the two events are kept because they make
+  the figures smooth and **nothing may depend on receiving one**. Every generation command is
+  `#[tauri::command(async)]`, because a sync one runs *on the event loop thread* — releasing the
+  workspace lock unblocks other commands, never the window, and the two are not the same
+  property. A **time limit** is the caller's deadline delivered through `Cancel` (`StopSignal`),
+  never an engine limit: every limit inside the solver is still a count, the clock is read once
+  per 1 024 questions rather than per candidate, `null` is five minutes and `0` is no limit, and
+  a run that reaches it returns what it had placed. `StopRequest` keeps *you stopped it* and *it
+  ran out of time* apart and is **session state, not a tenth `Termination`** — widening a
+  `CHECK`ed column on a `STRICT` table is ADR 0020's rebuild, and the engine has nothing to do
+  with the difference. Cancellation is asked **inside one occurrence's candidate walk**, not only
+  between occurrences, because a walk is `runs × rooms` full probes exactly when somebody reaches
+  for Stop.
+  A **weekly** grid is materialised over the days `school.working_days` names — the regression's
+  *"56 slots across seven days"* becomes 40 across five — and a slot already materialised on a
+  closed day is compiled as **non-teaching**: kept, never deleted, its identifier untouched, the
+  stored column unwritten, and the count disclosed as `grid-covers-non-working-days`. That is one
+  field with four readers (`runs_on`, `no-teaching-in-period`, `longest_teaching_run`, the
+  re-scorer), which is why a single period cannot be dropped on a Saturday by hand either. A
+  **custom** cycle is **never** narrowed — a rotation position is not a weekday, and a six-day
+  rotation across a five-day week is an ordinary school. **No migration, no schema change, and
+  all fifty baselines met unchanged.**
+  [adr/0082](docs/adr/0082-a-run-is-followed-by-polling-not-by-catching-an-event.md),
+  [adr/0083](docs/adr/0083-a-weekly-grid-is-materialised-over-the-schools-working-days.md).
+
 ## 5. Process
 
 - **Work the current phase only.** Phases exist so each one ships something

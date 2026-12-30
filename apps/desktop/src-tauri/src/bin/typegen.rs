@@ -732,7 +732,7 @@ fn timetables() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
         CandidateCell, CandidateGrid, CandidateRoom, EditHistoryView, EditLesson, EditStateView,
         EditUnplaced, MoveVerdictView, ProposedMove, ScoreView,
     };
-    use evara_desktop_lib::commands::session::SessionPhase;
+    use evara_desktop_lib::commands::session::{SessionPhase, StopRequest};
     use evara_desktop_lib::commands::solve::{
         FindingLine, FinishedEvent, GenerateResult, GenerateSettings, GenerateStarted,
         GenerateStatus, OptimisationEvent, ProgressEvent, SavedView, ValidationView,
@@ -789,6 +789,9 @@ fn timetables() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
         GenerateResult,
         SavedView,
         SessionPhase,
+        // Why a run was asked to stop. Session-only: a stored run records `Termination` and
+        // deliberately not this -- see `StopRequest`.
+        StopRequest,
         ProgressEvent,
         OptimisationEvent,
         FinishedEvent,

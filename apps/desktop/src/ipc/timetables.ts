@@ -66,7 +66,15 @@ export async function startGeneration(
   return invoke("timetable_generate_start", { selection, settings: settings ?? null });
 }
 
-/** How a run is doing. Current even between coalesced progress events. */
+/**
+ * How a run is doing. **The call a screen must rely on, not the events.**
+ *
+ * The worker thread starts before `timetable_generate_start` returns the `runId` a listener
+ * needs in order to filter this run's events, so a run that finishes in a few milliseconds —
+ * which is most of them — is over before any subscription exists. A screen driven by events
+ * alone then waits for ever on a run that has already finished. This is the reconciliation:
+ * `phase` is authoritative, and every figure to display is here.
+ */
 export async function generationStatus(runId: string): Promise<GenerateStatus> {
   return invoke("timetable_generate_status", { runId });
 }
@@ -185,23 +193,29 @@ export async function revalidateTimetable(id: string, expectedRev: number) {
  * run, a discarded one, one begun before the campus file was switched — driving the screen
  * in front of them. The backend sends every event to every window; deciding which are *this
  * screen's* is the screen's job and is done here, once.
+ *
+ * `null` subscribes to **every** run and leaves the filtering to the caller. That is for the
+ * one caller that has to subscribe *before* it knows the identifier — a run begins on its
+ * worker thread before `timetable_generate_start` has returned, so a listener attached
+ * afterwards can miss the whole of a fast run — and such a caller must filter against the run
+ * it is following. It is never a licence to act on another session's events.
  */
 export async function onSolverProgress(
-  runId: string,
+  runId: string | null,
   handler: (event: ProgressEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<ProgressEvent>("solver://progress", ({ payload }) => {
-    if (payload.runId === runId) handler(payload);
+    if (runId === null || payload.runId === runId) handler(payload);
   });
 }
 
 /** Subscribes to one run's completion. Filters on `runId`, as progress does. */
 export async function onSolverFinished(
-  runId: string,
+  runId: string | null,
   handler: (event: FinishedEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<FinishedEvent>("solver://finished", ({ payload }) => {
-    if (payload.runId === runId) handler(payload);
+    if (runId === null || payload.runId === runId) handler(payload);
   });
 }
 

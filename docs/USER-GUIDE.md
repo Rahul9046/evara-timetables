@@ -44,7 +44,7 @@ what the next one needs.
 
 | Section | What it is | Needed? |
 | --- | --- | --- |
-| **School details** | Name, time zone, locale | Yes |
+| **School details** | Name, time zone, locale, and the **days of the week you teach on** | Yes |
 | **Campuses and buildings** | Physical sites and the buildings on them. One campus is normal | Yes |
 | **Rooms and room types** | Where lessons happen, each with a capacity and a type — Science Laboratory, Gymnasium, Workshop | Yes |
 | **Resources** | Shared equipment the school owns, and how many of it — laptop trolleys, a minibus, a class set of readers | Optional |
@@ -57,10 +57,10 @@ what the next one needs.
 | **Teachers** | Staff, with optional teaching limits and a department | Yes |
 | **Students** | Individual children. **Optional** — see below | Optional |
 | **Student groups** | The classes that attend lessons — `9A`, `9B`, option groups. Each has a **size** | Yes |
-| **Cycles and cycle days** | How long the timetable repeats for — a 5-day week, a 10-day fortnight, a 6-day rotation | Yes |
+| **Cycles and cycle days** | How long the timetable repeats for — a 5-day week, a 10-day fortnight, a 6-day rotation. A **weekly** cycle is the week, all seven days; which of them you teach on comes from School details. A **custom** rotation is counted in positions and has nothing to do with weekdays | Yes |
 | **Bell schedules and periods** | The periods inside a day, and which are for teaching | Yes |
 | **Calendar mapping** | Which real dates are which cycle day | Optional |
-| **Timetable grid preview** | The empty grid your lessons will be placed into — worth a look before generating | — |
+| **Timetable grid preview** | The empty grid your lessons will be placed into — worth a look before generating. A **weekly** cycle's grid covers the days your school teaches on, and the screen names the ones it leaves out | — |
 | **Import data** | Bringing the curriculum in from spreadsheets — §3 | Optional |
 
 Two things save a lot of time if you know them now.
@@ -173,10 +173,19 @@ guaranteed:
 What is **not** claimed is that the result is the best possible one. Stopping means a budget was
 spent, not that nothing better exists, and Evara says which.
 
+While a run is going the screen shows how long it has been running, how many lessons are placed
+and how many are still to place, and how many placements it has attempted. There is no percentage,
+because nothing honest can be put in one: how much work is left is not knowable until it is done.
+
+**Stop** ends a run wherever it has got to and gives you what it had placed. A run also stops on
+its own at the **time limit** beside the Generate button — five minutes unless you change it, and
+`0` for no limit at all. The result says which of the two happened, and a run that ran out of
+time is described as exactly that rather than as a failure.
+
 Generation is **reproducible**: the same campus file, the same settings and the same **seed**
 produce the same timetable on any computer. A faster machine does not search further — it waits
-less. Pressing **Stop** is the one thing that makes a run unrepeatable, and the screen says so
-beside the seed.
+less. Stopping a run — by hand or at the time limit — is the one thing that makes it
+unrepeatable, and the screen says so beside the seed.
 
 If lessons could not be placed, Evara lists them and distinguishes *this arrangement had no room
 for it* from *nothing could ever fit it*. Nothing is discarded to make the table look complete.

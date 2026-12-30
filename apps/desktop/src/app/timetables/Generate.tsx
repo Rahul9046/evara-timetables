@@ -29,6 +29,22 @@
  * The grid below the result is rendered from the same Rust projection a stored timetable's
  * view uses. There is no second renderer, so "what I previewed is what I saved" is a property
  * of the code rather than a hope.
+ *
+ * ## A run is followed by polling, never by events alone
+ *
+ * The worker thread starts before `timetable_generate_start` returns the `runId` this screen
+ * needs in order to filter that run's events — and subscribing is itself an IPC round trip.
+ * A school that generates in a few milliseconds is therefore **finished before the
+ * subscription exists**, and a screen driven by events alone then waits for ever on a run
+ * that is already over: a progress bar frozen at *"0 of 126 lessons placed"*, and a Stop
+ * button that can never leave *"Stopping…"* because the event that would clear it was missed.
+ * That is the defect the MVP corrections were opened for, and it is a race rather than a slow
+ * solver — the school in question generates in six milliseconds.
+ *
+ * So `generationStatus` is polled while a run is live and its `phase` is authoritative. The
+ * two events are kept because they make the figures smooth between polls, and the listeners
+ * are now registered **before** `startGeneration` is called rather than after, so the window
+ * in which one can be missed is as small as it can be made. Nothing depends on receiving one.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -37,6 +53,7 @@ import type {
   OptimisationEvent,
   ProjectionScope,
   ScopeKind,
+  StopRequest,
   TimetableSummary,
   ValidationView,
 } from "@evara/domain";
@@ -48,6 +65,7 @@ import {
   discardGeneration,
   generationResult,
   generationScope,
+  generationStatus,
   isInputsChanged,
   onSolverFinished,
   onSolverProgress,
@@ -63,6 +81,24 @@ import { TimetableGrid } from "./TimetableGrid";
 
 /** How far the screen has got. Mirrors the backend's session phase, plus "not started". */
 type Stage = "idle" | "running" | "finished" | "saved";
+
+/**
+ * How often a live run's status is reconciled against the backend, in milliseconds.
+ *
+ * Fast enough that an elapsed-time figure ticks visibly and a finished run is picked up
+ * before a user reaches for Stop; slow enough that it is a few IPC calls a second rather
+ * than a busy loop. The events carry the figures in between.
+ */
+const POLL_INTERVAL_MS = 250;
+
+/**
+ * The shipped generation deadline, in milliseconds — `GenerateSettings::DEFAULT_TIME_LIMIT_MS`.
+ *
+ * Restated here only as the **initial value of the input**, which the backend then confirms:
+ * `startGeneration` returns the limit it actually applied and this screen displays that. The
+ * resolution lives in Rust, so a drift between the two is visible rather than silent.
+ */
+const DEFAULT_TIME_LIMIT_MS = 300_000;
 
 export function Generate(props: {
   selection: Selection | null;
@@ -85,10 +121,25 @@ export function Generate(props: {
   const [progress, setProgress] = useState<{
     placed: number;
     total: number;
+    steps: number;
     elapsedMs: number;
     optimisation: OptimisationEvent | null;
-  }>({ placed: 0, total: 0, elapsedMs: 0, optimisation: null });
+    stopReason: StopRequest | null;
+  }>({
+    placed: 0,
+    total: 0,
+    steps: 0,
+    elapsedMs: 0,
+    optimisation: null,
+    stopReason: null,
+  });
   const [cancelling, setCancelling] = useState(false);
+  const [timeLimitMinutes, setTimeLimitMinutes] = useState(
+    DEFAULT_TIME_LIMIT_MS / 60_000,
+  );
+  // The limit the backend actually applied, as it reported it. Displayed in preference to the
+  // box, so the screen says what is in force rather than what was asked for.
+  const [startedLimitMs, setStartedLimitMs] = useState<number | null>(null);
   const [result, setResult] = useState<GenerateResult | null>(null);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
@@ -127,54 +178,133 @@ export function Generate(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  // Progress and completion, filtered to this run inside the IPC wrapper.
-  const unlisten = useRef<Array<() => void>>([]);
+  // The run this screen is currently following, readable from a handler that was registered
+  // before the identifier existed. A ref rather than state because an event listener captures
+  // its closure once and must see the *current* run, not the one that was live when it was
+  // registered.
+  const activeRun = useRef<string | null>(null);
+  const alive = useRef(true);
   useEffect(() => {
-    if (runId === null) return;
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  /**
+   * Fetches a finished run's result exactly once.
+   *
+   * Both the completion event and the poll can discover that a run has finished, and the two
+   * genuinely race — so the guard is on the identifier rather than on which discovered it.
+   */
+  const collected = useRef<string | null>(null);
+  const collect = useCallback(async (id: string) => {
+    if (collected.current === id) return;
+    collected.current = id;
+    try {
+      const found = await generationResult(id);
+      if (!alive.current || activeRun.current !== id) return;
+      setResult(found);
+      setStage("finished");
+      setCancelling(false);
+      setName(suggestName(found));
+      setProgress((was) => ({
+        ...was,
+        placed: found.outcome.placed,
+        total: found.outcome.required,
+        elapsedMs: found.elapsedMs,
+        stopReason: found.stopReason,
+      }));
+    } catch (e: unknown) {
+      // Not collected after all, so a later poll may try again rather than this run being
+      // stuck for good.
+      collected.current = null;
+      if (alive.current) setError(describeTimetableError(e));
+    }
+  }, []);
+
+  // Progress and completion. Registered **once, on mount** and filtered against `activeRun`,
+  // rather than re-registered per run: subscribing is an IPC round trip, and a listener
+  // attached after `startGeneration` resolves cannot catch a run that is already over. See
+  // this module's header.
+  useEffect(() => {
     let live = true;
+    const off: Array<() => void> = [];
     const subscribe = async () => {
-      const off = [
-        await onSolverProgress(runId, (event) => {
-          if (!live) return;
-          setProgress({
+      // `null`: every run, filtered here against `activeRun`. The identifier does not exist
+      // when this effect runs, which is the whole point.
+      off.push(
+        await onSolverProgress(null, (event) => {
+          if (!live || event.runId !== activeRun.current) return;
+          setProgress((was) => ({
+            ...was,
             placed: event.placed,
             total: event.total,
+            steps: event.steps,
             elapsedMs: event.elapsedMs,
             // `?? null` rather than passed straight through: the Rust payload always carries
             // the key, but normalising here means one place decides what "no optimisation
             // phase" looks like, and the render below has one case to test rather than two.
             optimisation: event.optimisation ?? null,
-          });
+          }));
         }),
-        await onSolverFinished(runId, (event) => {
-          if (!live) return;
+      );
+      off.push(
+        await onSolverFinished(null, (event) => {
+          if (!live || event.runId !== activeRun.current) return;
           setProgress((was) => ({ ...was, elapsedMs: event.elapsedMs }));
           if (!event.hasResult) {
             setStage("idle");
             setRunId(null);
+            activeRun.current = null;
+            setCancelling(false);
             return;
           }
-          generationResult(runId)
-            .then((found) => {
-              if (!live) return;
-              setResult(found);
-              setStage("finished");
-              setName(suggestName(found));
-            })
-            .catch((e: unknown) => {
-              if (live) setError(describeTimetableError(e));
-            });
+          void collect(event.runId);
         }),
-      ];
-      unlisten.current = off;
+      );
     };
     void subscribe();
     return () => {
       live = false;
-      for (const off of unlisten.current) off();
-      unlisten.current = [];
+      for (const stop of off) stop();
     };
-  }, [runId]);
+  }, [collect]);
+
+  // The reconciliation. Polls while a run is live, so a completion this client never heard
+  // about is still noticed — which is the whole of the fix for a screen stuck at "0 of n".
+  useEffect(() => {
+    if (runId === null || stage !== "running") return;
+    let live = true;
+    const tick = async () => {
+      if (!live) return;
+      try {
+        const status = await generationStatus(runId);
+        if (!live || activeRun.current !== runId) return;
+        setProgress((was) => ({
+          placed: status.placed,
+          total: status.total,
+          steps: status.steps,
+          // A poll between two coalesced events is the only thing that keeps the elapsed
+          // figure moving while the optimisation phase runs.
+          elapsedMs: status.elapsedMs,
+          optimisation: status.optimisation ?? was.optimisation,
+          stopReason: status.stopReason,
+        }));
+        if (status.phase !== "running") void collect(runId);
+      } catch {
+        // A status call that fails is not worth an error banner: the run may have been
+        // discarded, or the project closed. The next tick either succeeds or the screen is
+        // gone.
+      }
+    };
+    const timer = setInterval(() => void tick(), POLL_INTERVAL_MS);
+    void tick();
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [runId, stage, collect]);
 
   const onGenerate = useCallback(async () => {
     if (selection === null) return;
@@ -182,39 +312,75 @@ export function Generate(props: {
     setInputsMoved(false);
     setResult(null);
     setSaved(null);
+    collected.current = null;
     setProgress({
       placed: 0,
       total: validation?.occurrences ?? 0,
+      steps: 0,
       elapsedMs: 0,
       optimisation: null,
+      stopReason: null,
     });
     setCancelling(false);
     try {
-      const started = await startGeneration(selection);
+      const started = await startGeneration(selection, {
+        seed: null,
+        maxCandidates: null,
+        maxSteps: null,
+        maxPasses: null,
+        maxMoves: null,
+        maxUnimprovedMoves: null,
+        historyLength: null,
+        // Minutes in the box, milliseconds on the wire. `0` is "no limit", which is what an
+        // empty or zero box means — and is spelled that way rather than as a huge number.
+        timeLimitMs: Math.max(0, Math.round(timeLimitMinutes * 60_000)),
+      });
+      // Set before the stage, so the listeners registered on mount start accepting this
+      // run's events at the earliest moment this screen can know its identifier.
+      activeRun.current = started.runId;
+      setStartedLimitMs(started.timeLimitMs);
       setRunId(started.runId);
       setStage("running");
-      setProgress({ placed: 0, total: started.total, elapsedMs: 0, optimisation: null });
+      setProgress({
+        placed: 0,
+        total: started.total,
+        steps: 0,
+        elapsedMs: 0,
+        optimisation: null,
+        stopReason: null,
+      });
     } catch (e: unknown) {
       setError(describeTimetableError(e));
     }
-  }, [selection, validation?.occurrences]);
+  }, [selection, validation?.occurrences, timeLimitMinutes]);
 
   const onCancel = useCallback(async () => {
     if (runId === null) return;
     setCancelling(true);
     try {
-      await cancelGeneration(runId);
+      const stopped = await cancelGeneration(runId);
+      // `false` means there was nothing left to stop, because the run had already finished.
+      // There is no completion event still coming — it has been emitted already — so waiting
+      // for one is exactly how a Stop button gets stuck on "Stopping…". Reconcile now.
+      if (!stopped) {
+        setCancelling(false);
+        void collect(runId);
+      }
     } catch (e: unknown) {
+      setCancelling(false);
       setError(describeTimetableError(e));
     }
-  }, [runId]);
+  }, [runId, collect]);
 
   const onDiscard = useCallback(async () => {
     if (runId !== null) await discardGeneration(runId).catch(() => undefined);
+    activeRun.current = null;
+    collected.current = null;
     setRunId(null);
     setResult(null);
     setSaved(null);
     setStage("idle");
+    setCancelling(false);
     setInputsMoved(false);
   }, [runId]);
 
@@ -362,6 +528,28 @@ export function Generate(props: {
                 {cancelling ? "Stopping…" : "Stop"}
               </button>
             ) : null}
+            <label className="ttTimeLimit" htmlFor="ttTimeLimit">
+              Stop after
+              <input
+                id="ttTimeLimit"
+                type="number"
+                min={0}
+                max={120}
+                step={1}
+                value={timeLimitMinutes}
+                disabled={stage === "running"}
+                onChange={(event) => {
+                  const asked = Number(event.target.value);
+                  setTimeLimitMinutes(Number.isFinite(asked) ? Math.max(0, asked) : 0);
+                }}
+              />
+              minutes
+            </label>
+            <p className="ttSaveNote">
+              {timeLimitMinutes === 0
+                ? "Zero means no limit: generation runs until it finishes or you stop it."
+                : "A run that reaches the limit returns what it had placed, and says so."}
+            </p>
             {validation.maySolve ? null : (
               <p className="ttDisabledWhy">
                 Generation is unavailable until the items above are corrected.
@@ -398,8 +586,32 @@ export function Generate(props: {
               screen reader is not flooded by 2 000 announcements. */}
           <p className="ttProgressText" aria-live="polite">
             {progress.placed} of {progress.total} lessons placed
+            {progress.total > progress.placed
+              ? `, ${progress.total - progress.placed} still to place`
+              : ""}
             {cancelling ? " — stopping after the current step" : ""}.
           </p>
+          {/* Elapsed time and attempts: the two figures that distinguish "working" from
+              "stuck", and the reason a frozen placement count is no longer the only thing on
+              screen. Both are measured in Rust — the engine reads no clock, so the elapsed
+              figure is the caller's, and the step count is the engine's own. Nothing here is
+              a percentage of an unknown total. */}
+          <p className="ttProgressText" aria-live="off">
+            {formatElapsed(progress.elapsedMs)} elapsed
+            {progress.steps > 0
+              ? ` · ${progress.steps.toLocaleString()} placement attempt${
+                  progress.steps === 1 ? "" : "s"
+                }`
+              : ""}
+            {startedLimitMs === null || startedLimitMs === 0
+              ? " · no time limit"
+              : ` · stops at ${formatElapsed(startedLimitMs)}`}
+          </p>
+          {progress.stopReason === "timeLimitReached" ? (
+            <p className="ttProgressText" aria-live="polite">
+              The time limit was reached — Evara is returning what it had placed.
+            </p>
+          ) : null}
           {/* The best score found, never the current one: the search accepts a worsening move
               by design, so a figure driven by where the walk happens to be would go backwards
               several times a second while the result was in fact improving. */}
@@ -439,6 +651,15 @@ export function Generate(props: {
         <>
           <section className="ttPanel" aria-labelledby="ttResult">
             <h3 id="ttResult">Result</h3>
+            {/* Five outcomes, kept apart. `status` separates complete, partial, infeasible
+                and failed; `stopReason` is what separates *you stopped it* from *it ran out
+                of time*, which the engine cannot — both are `Cancelled` to it, deliberately. */}
+            <p className="ttResultHeadline">
+              <strong>{headline(result)}</strong>{" "}
+              {result.outcome.placed} of {result.outcome.required} lessons placed,{" "}
+              {result.outcome.required - result.outcome.placed} unplaced, in{" "}
+              {formatElapsed(result.elapsedMs)}.
+            </p>
             <UsabilityLine
               counts={{
                 hard: result.outcome.hardViolations,
@@ -457,7 +678,11 @@ export function Generate(props: {
               {result.outcome.wasCancelled ? (
                 <span className="ttResultMeta--cancelled">
                   {" "}
-                  — a cancelled run is the one result Evara cannot reproduce from its seed.
+                  —{" "}
+                  {result.stopReason === "timeLimitReached"
+                    ? "it reached the time limit"
+                    : "you stopped it"}
+                  , and a stopped run is the one result Evara cannot reproduce from its seed.
                 </span>
               ) : (
                 <span> · seed {result.outcome.seed}</span>
@@ -556,4 +781,44 @@ export function Generate(props: {
 function suggestName(result: GenerateResult): string {
   const kind = result.outcome.placed >= result.outcome.required ? "Complete" : "Partial";
   return `${kind} — seed ${result.outcome.seed}`;
+}
+
+/**
+ * The five run outcomes, in a word each.
+ *
+ * Derived from the backend's own `status` and `stopReason`, never from the figures: a run that
+ * placed everything and was then stopped during optimisation is *stopped*, and reading
+ * "complete" off `placed === required` would say otherwise.
+ */
+function headline(result: GenerateResult): string {
+  if (result.stopReason === "timeLimitReached") return "Timed out.";
+  if (result.stopReason === "userCancelled") return "Stopped.";
+  switch (result.outcome.status) {
+    case "COMPLETE":
+      return "Complete.";
+    case "PARTIAL":
+      return "Partial.";
+    case "CANCELLED":
+      return "Stopped.";
+    case "INFEASIBLE":
+      return "No timetable.";
+    default:
+      return "Failed.";
+  }
+}
+
+/**
+ * Milliseconds as a duration a person reads, never as a percentage of anything.
+ *
+ * Sub-minute runs are the common case and are given a decimal second, because a figure that
+ * said "0s" for a six-millisecond solve would read as nothing having happened — which is the
+ * very impression the frozen progress bar gave.
+ */
+function formatElapsed(ms: number): string {
+  if (ms < 1000) return `${ms} ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1)} s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+  return `${minutes} min ${rest} s`;
 }

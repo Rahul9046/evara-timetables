@@ -283,9 +283,25 @@ impl WeeklyPosition {
 
     /// Whether a school keeping this working week teaches on this position.
     ///
-    /// Advisory, exactly as [`WorkingDays`] itself is. It changes what the interface shows
-    /// and nothing else: no row is created, removed or rewritten when a school's week
-    /// changes, and a timetable already built over this position stays built.
+    /// # What this decides, since the MVP corrections
+    ///
+    /// Two things, both about a **weekly** cycle and neither about the cycle definition:
+    ///
+    /// - which positions a *grid* is materialised over, so a Monday-to-Friday school gets a
+    ///   five-day grid rather than a seven-day one it then has to exclude by hand;
+    /// - whether an already-materialised slot admits a lesson, so a grid built before the
+    ///   school's week was consulted places nothing on a day the school is shut.
+    ///
+    /// # What it still does not do
+    ///
+    /// **It creates, removes and rewrites nothing.** A weekly cycle keeps all seven positions,
+    /// a slot on a closed day keeps its row and its identifier, and a timetable already built
+    /// over this position stays built and stays readable. Changing a school's week changes
+    /// what a *future* rebuild materialises and what a *future* solve may use.
+    ///
+    /// And it says nothing whatever about a **custom** cycle, whose positions carry no weekday
+    /// meaning — see this module's header, and
+    /// [ADR 0083](../../../docs/adr/0083-a-weekly-grid-is-materialised-over-the-schools-working-days.md).
     #[must_use]
     pub fn applies_to(self, week: WorkingDays) -> bool {
         week.contains(self.weekday)

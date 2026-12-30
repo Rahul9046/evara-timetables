@@ -106,6 +106,9 @@ function preview(overrides: Record<string, unknown> = {}) {
     periodStructureId: "bells-1",
     termId: null,
     days: [day("day-1", 1, "Day A"), day("day-2", 2, "Day B")],
+    // A custom cycle's positions carry no weekday meaning, so none of them can be closed.
+    // The weekly case has its own test below.
+    nonWorkingDays: [],
     periods: [period("period-1", 1, "P1")],
     cells: [
       {
@@ -583,5 +586,35 @@ describe("previewing a removal", () => {
 
     const notice = bannerAround(await screen.findByText(/You are previewing a/i));
     expect(notice.textContent).toMatch(/Nothing has been changed/i);
+  });
+});
+
+// ---------------------------------------------------------------- the working week
+
+describe("days the school does not teach on", () => {
+  it("says why a weekly grid has five columns and not seven", async () => {
+    // The MVP regression: a weekly cycle holds all seven positions, and a Monday-to-Friday
+    // school's grid is materialised over five of them. Five columns with no explanation would
+    // read as a missing day rather than as a closed one.
+    route({
+      ...BASE,
+      setup_grid_preview: () =>
+        preview({
+          nonWorkingDays: [day("day-6", 6, "Saturday"), day("day-7", 7, "Sunday")],
+        }),
+    });
+    await showGrid();
+
+    const notice = bannerAround(await screen.findByText(/This grid covers/i));
+    expect(notice.textContent).toMatch(/2 of the cycle's 4 days/);
+    expect(notice.textContent).toMatch(/does not teach on Saturday or Sunday/);
+    expect(notice.textContent).toMatch(/no lesson can be placed there/);
+  });
+
+  it("says nothing at all when every position is taught on", async () => {
+    route(BASE);
+    await showGrid();
+    await screen.findByText("Day A");
+    expect(screen.queryByText(/This grid covers/i)).toBeNull();
   });
 });

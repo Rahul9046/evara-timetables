@@ -123,6 +123,9 @@ describe("every command is called by the name and arguments the backend declares
       maxMoves: null,
       maxUnimprovedMoves: null,
       historyLength: null,
+      // `null` here is the shipped deadline, and `0` would be "no limit" — the two are
+      // different answers, which is why the field is nullable rather than defaulted to zero.
+      timeLimitMs: null,
     };
     await timetables.startGeneration(SELECTION, settings);
     expect(invoke).toHaveBeenCalledWith("timetable_generate_start", {

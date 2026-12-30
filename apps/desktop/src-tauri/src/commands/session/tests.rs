@@ -417,3 +417,91 @@ fn the_sink_emits_the_first_event_and_coalesces_the_flood_behind_it() {
         "and the lifecycle still holds the latest figure"
     );
 }
+
+// ============================================================ why a run stopped
+
+#[test]
+fn nobody_asking_is_a_different_answer_from_somebody_asking() {
+    // "No stop was requested" and "a stop was requested" are different states, and a screen
+    // writes different sentences from them. Not collapsed into the cancel flag.
+    let life = Lifecycle::default();
+    assert_eq!(life.stop_request(), None);
+    assert!(!life.cancel_requested());
+
+    life.request_cancel();
+    assert_eq!(life.stop_request(), Some(StopRequest::UserCancelled));
+    assert!(life.cancel_requested());
+}
+
+#[test]
+fn the_first_request_wins_so_a_deadline_cannot_rewrite_a_users_cancel() {
+    // A deadline firing a microsecond after Stop was pressed must not change what the user is
+    // told about their own action.
+    let life = Lifecycle::default();
+    life.request_cancel();
+    life.request_stop(StopRequest::TimeLimitReached);
+    assert_eq!(life.stop_request(), Some(StopRequest::UserCancelled));
+}
+
+#[test]
+fn a_deadline_is_recorded_as_a_deadline_and_not_as_a_cancel() {
+    let life = Lifecycle::default();
+    life.request_stop(StopRequest::TimeLimitReached);
+    assert_eq!(life.stop_request(), Some(StopRequest::TimeLimitReached));
+    assert!(
+        life.cancel_requested(),
+        "and the engine still sees the one flag it reads"
+    );
+}
+
+#[test]
+fn a_stop_signal_with_no_deadline_only_ever_answers_the_flag() {
+    // The overwhelmingly common case: no limit asked for, so the clock is never read and the
+    // signal is exactly the cancel flag it always was.
+    let life = Arc::new(Lifecycle::default());
+    let signal = StopSignal::new(Arc::clone(&life), None);
+    for _ in 0..(StopSignal::CLOCK_INTERVAL * 3) {
+        assert!(!signal.is_cancelled());
+    }
+    assert_eq!(life.stop_request(), None);
+
+    life.request_cancel();
+    assert!(signal.is_cancelled());
+}
+
+#[test]
+fn a_zero_limit_is_no_limit_rather_than_an_instant_one() {
+    // `0` is how a caller says "I will wait as long as it takes". Treating it as a deadline
+    // already past would refuse every run of a school that asked not to be interrupted.
+    let life = Arc::new(Lifecycle::default());
+    let signal = StopSignal::new(Arc::clone(&life), Some(std::time::Duration::ZERO));
+    for _ in 0..(StopSignal::CLOCK_INTERVAL * 2) {
+        assert!(!signal.is_cancelled());
+    }
+    assert_eq!(life.stop_request(), None);
+}
+
+#[test]
+fn an_elapsed_deadline_stops_the_run_and_records_why() {
+    // A deadline in the past: the first clock read it reaches must stop the run and name the
+    // reason, so the screen says "it ran out of time" rather than "you stopped it".
+    let life = Arc::new(Lifecycle::default());
+    let signal = StopSignal::new(Arc::clone(&life), Some(std::time::Duration::from_nanos(1)));
+    std::thread::sleep(std::time::Duration::from_millis(2));
+
+    // The clock is read every `CLOCK_INTERVAL` calls, so the answer arrives within that many
+    // and not necessarily on the first.
+    let mut fired = false;
+    for _ in 0..=StopSignal::CLOCK_INTERVAL {
+        if signal.is_cancelled() {
+            fired = true;
+            break;
+        }
+    }
+    assert!(fired, "the deadline must be observed within one interval");
+    assert_eq!(life.stop_request(), Some(StopRequest::TimeLimitReached));
+    assert!(
+        signal.is_cancelled(),
+        "and it stays cancelled through the flag, with no further clock read"
+    );
+}

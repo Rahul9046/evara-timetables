@@ -29,6 +29,29 @@
 //! `Assembly` to a dedicated thread. `evara_db::scheduling`'s `send_assertions` test is what
 //! keeps that possible as the types change.
 //!
+//! # Nor is the event loop's thread, since the MVP corrections
+//!
+//! Releasing the workspace lock unblocks *other commands*; it does nothing for the **window**.
+//! A plain `#[tauri::command]` on a sync function runs inline on the thread that delivers the
+//! IPC message, so every command in this module used to do its work on the event loop —
+//! compiling a problem, projecting a preview, laying out a grid. Each one is now
+//! `#[tauri::command(async)]`, which `tauri-macros` dispatches through
+//! `async_runtime::spawn`. No signature changes and no contract moves; what changes is which
+//! thread blocks.
+//!
+//! # A client must not depend on having heard an event
+//!
+//! The worker thread starts before [`timetable_generate_start`] has returned the `runId` a
+//! client needs in order to filter this run's events, so for a school that generates in a few
+//! milliseconds the whole run — `solver://finished` included — is over before any
+//! subscription exists. A screen driven by events alone then waits for ever on a run that
+//! finished, which is exactly the *"0 of 126 lessons placed"* freeze the MVP corrections were
+//! opened for.
+//!
+//! [`timetable_generate_status`] is the reconciliation, and it is authoritative: phase,
+//! placed, unplaced, steps, elapsed time and why a stop was asked for. Events make the figures
+//! smooth between polls and nothing depends on receiving one.
+//!
 //! # The freshness guarantee is M7's and is untouched
 //!
 //! A save compares the `Assembly`'s change-log watermark against the feed **inside the
@@ -57,7 +80,9 @@ use uuid::Uuid;
 
 use super::error::{SetupError, SetupResult};
 use super::project::AppState;
-use super::session::{CoalescingSink, Progress, SaveRefusal, Session, SessionPhase};
+use super::session::{
+    CoalescingSink, Progress, SaveRefusal, Session, SessionPhase, StopRequest, StopSignal,
+};
 use super::views::{self, TimetableSummary};
 use super::workspace;
 
@@ -117,6 +142,12 @@ pub struct GenerateStarted {
     pub run_id: Uuid,
     /// How many occurrences it will try to place.
     pub total: usize,
+    /// The deadline this run was given, in milliseconds, or `null` for none.
+    ///
+    /// Returned rather than assumed by the caller: the default is resolved in Rust
+    /// ([`GenerateSettings::DEFAULT_TIME_LIMIT_MS`]) and a screen that restated it would be a
+    /// second place for it to drift.
+    pub time_limit_ms: Option<u64>,
 }
 
 /// How a run is doing, for a poll between events.
@@ -143,6 +174,22 @@ pub struct GenerateStatus {
     pub optimisation: Option<OptimisationEvent>,
     /// Whether a cancel has been requested.
     pub cancel_requested: bool,
+    /// Why the run was asked to stop, or `null` if nobody asked.
+    ///
+    /// Beside `cancel_requested` rather than replacing it: the flag says *a stop is pending*
+    /// and this says *who asked*, and a screen needs both to write the sentence a user can
+    /// act on — "stopping" and "it ran out of time" are different things to be told.
+    pub stop_reason: Option<StopRequest>,
+    /// Milliseconds since the run started, measured by the caller.
+    ///
+    /// Here as well as on the event because a poll is the only thing that reconciles a run
+    /// whose events this client never saw. See [`timetable_generate_status`].
+    pub elapsed_ms: u64,
+    /// Occurrences not yet placed: `total - placed`, computed once here.
+    ///
+    /// Reported rather than left to the caller to subtract, so "placed" and "unplaced" cannot
+    /// be shown as two figures that fail to add up.
+    pub unplaced: usize,
     /// Why the result cannot be saved, or `null` if it can.
     ///
     /// A sentence rather than a flag, because the two unsaveable cases need different things
@@ -166,6 +213,13 @@ pub struct GenerateResult {
     pub outcome: views::OutcomeView,
     /// The preview, projected by the **same** code that renders a saved timetable.
     pub projection: TimetableProjection,
+    /// Why the run was asked to stop, or `null` if it ran to its own conclusion.
+    ///
+    /// What separates *cancelled* from *timed out*, which `OutcomeView::status` cannot: both
+    /// are `Termination::Cancelled` to the engine, and deliberately — see [`StopRequest`].
+    pub stop_reason: Option<StopRequest>,
+    /// How long the run took, in milliseconds, measured by the caller.
+    pub elapsed_ms: u64,
     /// Why the result cannot be saved, or `null` if it can.
     pub not_saveable: Option<String>,
     /// The timetable this was saved as, once it has been.
@@ -187,11 +241,17 @@ pub struct SavedView {
     pub violations: usize,
 }
 
-/// Limits a caller may override. All counts — never a duration.
+/// Limits a caller may override. **Every engine limit is a count**; the one duration here is
+/// not an engine limit.
 ///
-/// `SOLVER.md` §5: a time limit reads a clock and stops in a different place on a different
-/// machine, so the same seed would produce different timetables and a committed baseline would
-/// be meaningless. A wall clock reaches the engine only as the user's cancel.
+/// `SOLVER.md` §5: a time limit *inside* the engine reads a clock and stops in a different
+/// place on a different machine, so the same seed would produce different timetables and a
+/// committed baseline would be meaningless. That rule is intact — none of the seven count
+/// limits below is a duration, and the engine still reads no clock.
+///
+/// [`GenerateSettings::time_limit_ms`] is the *caller's* deadline, delivered through the
+/// cancellation trait exactly as a person pressing Stop is ([`StopSignal`]). It changes
+/// nothing about how the engine searches; it only decides when this layer asks it to stop.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -218,6 +278,42 @@ pub struct GenerateSettings {
     pub max_unimproved_moves: Option<u64>,
     /// Late Acceptance Hill Climbing's list length. Clamped into `1..=100 000`.
     pub history_length: Option<u32>,
+    /// How long the caller will wait before asking the engine to stop, in milliseconds.
+    ///
+    /// `None` is [`GenerateSettings::DEFAULT_TIME_LIMIT_MS`]; `Some(0)` is **no limit**,
+    /// which is how a caller says *"I will wait as long as it takes"* rather than by sending
+    /// an enormous number. A run stopped this way returns everything it had reached — placed
+    /// occurrences, unplaced ones with their causes, the score — because that is what
+    /// `Termination::Cancelled` has always returned. It is reported as
+    /// [`StopRequest::TimeLimitReached`] so the interface can say *"it ran out of time"*
+    /// rather than *"you stopped it"*.
+    pub time_limit_ms: Option<u64>,
+}
+
+impl GenerateSettings {
+    /// How long a generation runs before this layer stops it, when the caller says nothing.
+    ///
+    /// Five minutes. Chosen as a backstop and not as a budget: every measured school in
+    /// [BENCHMARKS.md](../../../../docs/BENCHMARKS.md) finishes in under two seconds, and the
+    /// largest fixture in the repository — 5 000 occurrences — is three orders of magnitude
+    /// inside it. What it bounds is the pathological case, and it exists because *"the window
+    /// never comes back"* is a worse failure than *"it stopped and told you so"*.
+    ///
+    /// A limit that is reached is **reported, never silent** (`CLAUDE.md`: *no silent caps*),
+    /// and it is raised from the Generate screen without a rebuild.
+    pub const DEFAULT_TIME_LIMIT_MS: u64 = 300_000;
+
+    /// The deadline these settings describe, or `None` for no limit.
+    #[must_use]
+    pub fn time_limit(self) -> Option<std::time::Duration> {
+        match self.time_limit_ms {
+            Some(0) => None,
+            Some(ms) => Some(std::time::Duration::from_millis(ms)),
+            None => Some(std::time::Duration::from_millis(
+                Self::DEFAULT_TIME_LIMIT_MS,
+            )),
+        }
+    }
 }
 
 impl GenerateSettings {
@@ -355,7 +451,7 @@ pub struct FinishedEvent {
 ///
 /// Runs before the Generate button is offered, which is M3's and M6's gate restated in the
 /// interface: *"a problem whose inputs were refused is not searched at all"*.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn timetable_validate(
     state: State<'_, AppState>,
     selection: SchedulingSelection,
@@ -432,7 +528,16 @@ fn unenforced(assembly: &Assembly) -> u32 {
 /// corrupt stored identifier. A problem whose *inputs* are unfit is **not** an error: it
 /// produces a `Termination::InputRejected` outcome whose findings the preview renders, which
 /// is what lets a user see what to fix.
-#[tauri::command]
+///
+/// # Why `(async)`
+///
+/// A plain `#[tauri::command]` on a **sync** function runs *inline on the thread that
+/// delivers the IPC message* — the event loop's. The worker thread this spawns is what keeps
+/// the **engine** off that thread, but everything before the spawn (compiling the problem,
+/// reading the labels, compiling the rules, running pre-solve validation) happened on it, so
+/// a large school froze the window for as long as the load took. `(async)` moves the whole
+/// body to the async runtime's pool; no signature, argument or return type changes.
+#[tauri::command(async)]
 pub fn timetable_generate_start(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -483,78 +588,177 @@ pub fn timetable_generate_start(
     state.generations.insert(Arc::clone(&session));
 
     let life = session.lifecycle();
-    let cancel = session.cancellation();
     let worker = Arc::clone(&session);
     let handle = app.clone();
     let started = std::time::Instant::now();
+    let limit = settings.time_limit();
+    let time_limit_ms = limit.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+
+    let work = WorkerSetup {
+        session: worker,
+        life,
+        app: handle,
+        run_id,
+        epoch,
+        identity,
+        preflight,
+        may_solve,
+        unenforced_restrictions,
+        config,
+        limit,
+        started,
+    };
 
     std::thread::Builder::new()
         .name(format!("evara-solve-{run_id}"))
-        .spawn(move || {
-            let emitter = handle.clone();
-            let sink = CoalescingSink::new(
-                Arc::clone(&life) as Arc<dyn super::session::ProgressReporter>,
-                move |progress: Progress| {
-                    // A failed emit is not worth failing a solve over: the window may have gone.
-                    let _ = emitter.emit(
-                        PROGRESS_EVENT,
-                        ProgressEvent {
-                            run_id,
-                            epoch,
-                            placed: progress.placed,
-                            total: progress.total,
-                            steps: progress.steps,
-                            elapsed_ms: elapsed_ms(started),
-                            optimisation: progress.search.map(|search| OptimisationEvent {
-                                moves: search.moves,
-                                best_hard: search.best.hard,
-                                best_medium: search.best.medium,
-                                best_soft: search.best.soft,
-                            }),
-                        },
-                    );
-                },
-            );
-
-            let outcome = generate_with(
-                // Phase A, then Phase B, then Phase C. `generate`'s default engine since M14
-                // Stage 4, and named explicitly here because this is the production path D39
-                // requires actually to optimise.
-                &LocalSearch,
-                &GenerateRequest {
-                    problem: &worker.assembly.problem,
-                    identity,
-                    constraints: &worker.constraints,
-                    preflight: preflight.clone(),
-                    may_solve,
-                    unenforced_restrictions,
-                    config,
-                },
-                &sink,
-                &cancel,
-            );
-
-            worker.finish(outcome);
-            let has_result = worker.phase() == SessionPhase::Finished;
-            let _ = handle.emit(
-                FINISHED_EVENT,
-                FinishedEvent {
-                    run_id,
-                    epoch,
-                    has_result,
-                    elapsed_ms: elapsed_ms(started),
-                },
-            );
-        })
+        .spawn(move || run_worker(work))
         .map_err(|error| SetupError::Failed {
             message: format!("Evara could not start the generation thread: {error}"),
         })?;
 
-    Ok(GenerateStarted { run_id, total })
+    Ok(GenerateStarted {
+        run_id,
+        total,
+        time_limit_ms,
+    })
 }
 
-/// How a run is doing.
-#[tauri::command]
+/// Everything the worker thread needs, bundled so the spawn is one line.
+///
+/// A struct rather than a dozen captured locals, for the reason every long argument list in
+/// this crate is bundled: the thread body is the one piece of this module that cannot be read
+/// beside the command that starts it, and a reader arriving at [`run_worker`] should be able
+/// to see what it was given.
+struct WorkerSetup {
+    /// The session the result is recorded on.
+    session: Arc<Session>,
+    /// The same session's lifecycle, which the sink and the stop signal share.
+    life: Arc<super::session::Lifecycle>,
+    /// Where the two events are emitted.
+    app: tauri::AppHandle,
+    /// Which run, carried on every event.
+    run_id: Uuid,
+    /// Which project epoch.
+    epoch: u64,
+    /// The problem's stored identity, for the outcome.
+    identity: ProblemIdentity,
+    /// What pre-solve validation found, carried onto the result.
+    preflight: evara_core::scheduling::DiagnosticReport,
+    /// Whether the inputs are fit to solve at all.
+    may_solve: bool,
+    /// Stored restrictions this engine does not enforce.
+    unenforced_restrictions: u32,
+    /// The engine configuration, every limit of it a count.
+    config: SolveConfig,
+    /// The caller's deadline, or `None` for no limit. **Not** an engine limit — see
+    /// [`GenerateSettings::time_limit_ms`].
+    limit: Option<std::time::Duration>,
+    /// When the caller started measuring.
+    started: std::time::Instant,
+}
+
+/// Runs one generation to completion on its own thread, then announces it.
+///
+/// Extracted from [`timetable_generate_start`] so each stays readable. The behaviour is
+/// unchanged except for what this module's header records: the cancellation handed to the
+/// engine is now a [`StopSignal`], which is the session's flag **and** the caller's deadline.
+fn run_worker(work: WorkerSetup) {
+    let WorkerSetup {
+        session,
+        life,
+        app,
+        run_id,
+        epoch,
+        identity,
+        preflight,
+        may_solve,
+        unenforced_restrictions,
+        config,
+        limit,
+        started,
+    } = work;
+
+    let emitter = app.clone();
+    let sink = CoalescingSink::new(
+        Arc::clone(&life) as Arc<dyn super::session::ProgressReporter>,
+        move |progress: Progress| {
+            // A failed emit is not worth failing a solve over: the window may have gone.
+            let _ = emitter.emit(
+                PROGRESS_EVENT,
+                ProgressEvent {
+                    run_id,
+                    epoch,
+                    placed: progress.placed,
+                    total: progress.total,
+                    steps: progress.steps,
+                    elapsed_ms: elapsed_ms(started),
+                    optimisation: progress.search.map(|search| OptimisationEvent {
+                        moves: search.moves,
+                        best_hard: search.best.hard,
+                        best_medium: search.best.medium,
+                        best_soft: search.best.soft,
+                    }),
+                },
+            );
+        },
+    );
+
+    // Built here rather than on the command thread, because the deadline starts when the
+    // engine does and because a `StopSignal` is used by this thread alone.
+    let cancel = StopSignal::new(Arc::clone(&life), limit);
+
+    let outcome = generate_with(
+        // Phase A, then Phase B, then Phase C. `generate`'s default engine since M14 Stage 4,
+        // and named explicitly here because this is the production path D39 requires actually
+        // to optimise.
+        &LocalSearch,
+        &GenerateRequest {
+            problem: &session.assembly.problem,
+            identity,
+            constraints: &session.constraints,
+            preflight,
+            may_solve,
+            unenforced_restrictions,
+            config,
+        },
+        &sink,
+        &cancel,
+    );
+
+    session.finish(outcome);
+    let has_result = session.phase() == SessionPhase::Finished;
+    // Emitted even though nothing is allowed to depend on receiving it: a client that *is*
+    // subscribed gets its result immediately rather than on the next poll. See this module's
+    // header for why that is an optimisation and not the mechanism.
+    let _ = app.emit(
+        FINISHED_EVENT,
+        FinishedEvent {
+            run_id,
+            epoch,
+            has_result,
+            elapsed_ms: elapsed_ms(started),
+        },
+    );
+}
+
+/// How a run is doing. **The one call a client can rely on without having heard an event.**
+///
+/// # Why this is not merely a convenience
+///
+/// `solver://progress` and `solver://finished` are emitted from the worker thread, which
+/// starts *before* [`timetable_generate_start`] has returned its `runId` — so a client cannot
+/// have subscribed to this run's events until after the engine has already been running for a
+/// while. On the schools that generate in a few milliseconds the whole run, completion event
+/// included, is over before the subscription exists, and a screen driven by events alone then
+/// waits for ever on a run that finished: the symptom is a progress bar frozen at *"0 of 126
+/// lessons placed"* and a Stop button that can never leave *"Stopping…"*, because the thing
+/// that would clear it is the completion event that was already missed.
+///
+/// Events are therefore an **optimisation for smoothness**, and this is the mechanism. A
+/// client polls it while a run is live and reconciles whatever it sees: the phase is
+/// authoritative, and every figure a screen shows — placed, unplaced, steps, elapsed time, why
+/// a stop was asked for — is here.
+#[tauri::command(async)]
 pub fn timetable_generate_status(
     state: State<'_, AppState>,
     run_id: Uuid,
@@ -566,6 +770,9 @@ pub fn timetable_generate_status(
         phase: session.phase(),
         placed: progress.placed,
         total: progress.total,
+        unplaced: progress.total.saturating_sub(progress.placed),
+        stop_reason: session.stop_request(),
+        elapsed_ms: session.elapsed_ms(),
         optimisation: progress.search.map(|search| OptimisationEvent {
             moves: search.moves,
             best_hard: search.best.hard,
@@ -588,7 +795,7 @@ pub fn timetable_generate_status(
 ///
 /// [`SetupError::Conflict`] while the run is still going — the result does not exist yet, and
 /// a half-built arrangement is not a preview.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn timetable_generate_result(
     state: State<'_, AppState>,
     run_id: Uuid,
@@ -626,6 +833,8 @@ pub fn timetable_generate_result(
             &session.constraints,
         ),
         projection,
+        stop_reason: session.stop_request(),
+        elapsed_ms: session.elapsed_ms(),
         not_saveable: session.saveable().map(str::to_owned),
         saved_as: session.saved_as(),
     })
@@ -647,7 +856,7 @@ pub fn timetable_generate_result(
 /// So the projection crosses once and the **layout** is asked for per scope. It needs no
 /// database: the session already holds the problem, the labels and the outcome, and
 /// re-projecting 2 000 occurrences takes single-digit milliseconds.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn timetable_generate_scope(
     state: State<'_, AppState>,
     run_id: Uuid,
@@ -672,8 +881,10 @@ pub fn timetable_generate_scope(
 ///
 /// Returns whether there was something running to stop. `false` for a run that had already
 /// finished — not an error, and reporting success would tell the user their cancel did
-/// something it did not.
-#[tauri::command]
+/// something it did not. **A caller that gets `false` must stop waiting**: there is no
+/// completion event still coming, because it has already been emitted. Leaving a Stop button
+/// reading *"Stopping…"* after a `false` is the defect this return value exists to prevent.
+#[tauri::command(async)]
 pub fn timetable_generate_cancel(state: State<'_, AppState>, run_id: Uuid) -> SetupResult<bool> {
     match state.generations.get(run_id) {
         Some(session) => Ok(session.request_cancel()),
@@ -684,7 +895,7 @@ pub fn timetable_generate_cancel(state: State<'_, AppState>, run_id: Uuid) -> Se
 }
 
 /// Abandons a run, cancelling it if it is still going.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn timetable_generate_discard(state: State<'_, AppState>, run_id: Uuid) -> SetupResult<bool> {
     Ok(state.generations.discard(run_id))
 }
@@ -716,7 +927,7 @@ pub fn timetable_generate_discard(state: State<'_, AppState>, run_id: Uuid) -> S
 /// [`SetupError::InputsChanged`] if anything the problem was compiled from has moved. The
 /// remedy is to generate again, and the message says so — a screen that showed a raw error
 /// would make a correct refusal look like a bug.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn timetable_save(
     state: State<'_, AppState>,
     run_id: Uuid,

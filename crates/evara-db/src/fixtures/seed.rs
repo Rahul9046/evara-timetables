@@ -217,6 +217,36 @@ impl School {
     /// all seven positions, always — and a fixture that wants a five-day grid should say
     /// five rather than materialise seven and ignore two.
     pub fn new(project: &mut Project, name: &str, campuses: &[&str], days: i64) -> Self {
+        Self::of_kind(project, name, campuses, days, CycleKind::Custom)
+    }
+
+    /// Creates a school with a **weekly** cycle: seven positions, Monday to Sunday.
+    ///
+    /// The shape a school building its first timetable through the interface actually gets,
+    /// and the one [`School::new`]'s custom cycle cannot exercise: a weekly cycle holds all
+    /// seven positions always, so the grid materialised over it is narrowed by the *school's*
+    /// `working_days` rather than by the cycle's day count. A fixture that wants five
+    /// teaching days and no weekend has to go through that narrowing to prove it happens.
+    ///
+    /// The working week is `School::new`'s — Monday to Friday — so the grid is five days wide.
+    pub fn weekly(project: &mut Project, name: &str, campuses: &[&str]) -> Self {
+        Self::of_kind(
+            project,
+            name,
+            campuses,
+            evara_core::calendar::WEEKLY_DAY_COUNT,
+            CycleKind::Weekly,
+        )
+    }
+
+    /// The body [`School::new`] and [`School::weekly`] share.
+    fn of_kind(
+        project: &mut Project,
+        name: &str,
+        campuses: &[&str],
+        days: i64,
+        kind: CycleKind,
+    ) -> Self {
         let id = project
             .db()
             .structure()
@@ -254,7 +284,7 @@ impl School {
             .create_cycle(&CycleInput {
                 school_id: id,
                 name: format!("{name} cycle"),
-                kind: CycleKind::Custom,
+                kind,
                 day_count: days,
                 week_count: 1,
                 is_default: true,
@@ -1010,4 +1040,21 @@ pub const LONG_DAY: &[(&str, &str, &str, bool)] = &[
     ("4", "13:00", "14:00", true),
     ("5", "14:00", "15:00", true),
     ("6", "15:00", "16:00", true),
+];
+
+/// Six teaching periods broken by two scheduled breaks, as a secondary school's day.
+///
+/// Eight periods a day, of which six admit lessons. The shape of
+/// `docs/acceptance/sample-school/periods.csv` and of the campus the MVP corrections were
+/// reported against, and the one [`STANDARD_DAY`] and [`LONG_DAY`] between them do not cover:
+/// five periods with one break, and six with none.
+pub const SIX_PERIOD_DAY: &[(&str, &str, &str, bool)] = &[
+    ("Period 1", "08:40", "09:35", true),
+    ("Period 2", "09:35", "10:30", true),
+    ("Morning Break", "10:30", "10:50", false),
+    ("Period 3", "10:50", "11:45", true),
+    ("Period 4", "11:45", "12:40", true),
+    ("Lunch", "12:40", "13:25", false),
+    ("Period 5", "13:25", "14:20", true),
+    ("Period 6", "14:20", "15:15", true),
 ];

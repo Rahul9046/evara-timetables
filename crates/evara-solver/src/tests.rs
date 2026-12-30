@@ -613,11 +613,16 @@ fn a_cancelled_run_returns_its_work_and_is_not_a_failure() {
     let problem = one_of_everything(&[1, 1, 1, 1, 1, 1]);
     let asked = request(&problem, &rules);
 
+    // Four questions, not two. Since the MVP corrections the construction asks about
+    // cancellation **inside** one occurrence's candidate walk as well as between occurrences —
+    // a walk is `runs x rooms` full probes and is exactly where a user reaches for Stop — so
+    // placing one occurrence costs two questions rather than one. The figure this test is
+    // about is unchanged: two occurrences placed, and their work returned.
     let outcome = generate_with(
         &ConstructionSolver,
         &asked,
         &NoProgress,
-        &CancelAfter::new(2),
+        &CancelAfter::new(4),
     );
     assert_eq!(outcome.status, SolveStatus::Cancelled);
     assert_eq!(outcome.termination, Termination::Cancelled);

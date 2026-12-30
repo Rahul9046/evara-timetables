@@ -52,6 +52,8 @@ Also covers M12's **P-01**, **P-02**, **P-08**.
 | S-1 | **New campus** creates a `.evaraproj` where you chose it, and nowhere else | ⏸ |
 | S-2 | School details, a campus, buildings and rooms with room types and capacities all save and reload | ⏸ |
 | S-3 | A cycle, its cycle days, a bell schedule and its periods save; **Timetable grid preview** draws the empty grid | ⏸ |
+| S-3a | On a **weekly** cycle the grid covers only the days School details says the school teaches on, and the screen names the ones it leaves out. On a **custom** rotation every position is covered | ⏸ |
+| S-3b | Narrow the working week on a grid already built for seven days: the weekend slots are reported as **stranded**, nothing is deleted, every identifier survives, and releasing them is a second explicit confirmation | ⏸ |
 | S-4 | Year levels named exactly `Year 9` and `Year 10`; nine student groups with the sizes in the sample README | ⏸ |
 | S-5 | **Import data**: all eight sample files import in the documented order. The column mapper matches **every** heading with no manual mapping | ⏸ |
 | S-6 | A **preview** writes nothing — close it without applying and the counts are unchanged | ⏸ |
@@ -75,6 +77,10 @@ Also covers M12's **P-01**, **P-02**, **P-08**.
 | G-10 | Switch on an optional rule (say *Gaps in a teacher's day*), regenerate, and the score breakdown attributes a cost to it | ⏸ |
 | G-11 | Before switching anything on, the Constraints screen shows every optional rule as **Available, not switched on**, with **no** severity or weight beside it | ⏸ |
 | G-12 | Over-constrain deliberately — one laboratory, all six science classes — and Evara reports what it could not place **without** claiming it impossible | ⏸ |
+| G-13 | While a run is going the screen shows **elapsed time**, lessons placed, lessons still to place and placements attempted — and **no percentage** | ⏸ |
+| G-14 | A run that finishes in milliseconds reaches its **Result** panel. (The MVP freeze: the screen used to wait for a completion event the run had already emitted) | ⏸ |
+| G-15 | Set **Stop after** to 1 minute on a school that cannot finish in one, and the run returns a partial timetable described as **timed out** — not as cancelled and not as failed | ⏸ |
+| G-16 | Set **Stop after** to `0` (no limit), start a run, press **Stop**: it stops, and the screen leaves *Stopping…* rather than sticking there | ⏸ |
 
 ## M — M15: lines, relationships, rooms and resources
 
@@ -134,7 +140,8 @@ Also covers M12's **P-01**, **P-02**, **P-08**.
 | X-5 | The import screen states that checksums prove **corruption, not authenticity** | ⏸ |
 | X-6 | A deliberately corrupted `.evara` is **refused**, naming the failure, and writes nothing | ⏸ |
 | X-7 | **Migration to V19**: open a campus file created by the previous release. It opens, every record survives, and the new M15 sections are empty rather than broken | ⏸ |
-| X-8 | That migrated file then generates a timetable **identical** to the one the old build produced — unless it holds a campus availability rule, which is the one documented exception | ⏸ |
+| X-8 | That migrated file then generates a timetable **identical** to the one the old build produced — unless it holds a campus availability rule, or a **weekly** grid covering days the school does not teach on. Those are the two documented exceptions | ⏸ |
+| X-8a | The MVP corrections add **no migration**: a campus file from the previous release opens with its schema version unchanged, every lesson, teacher, group, room, constraint and saved timetable intact, and nothing to re-enter or re-import | ⏸ |
 | X-9 | A campus file from a **newer** Evara is refused with a clear message, not a partial read | ⏸ |
 
 ## U — Upgrade and uninstall

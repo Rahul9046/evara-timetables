@@ -25,6 +25,7 @@
 //! was never materialised — and because resolving against the defined set would report an
 //! ambiguity at a correctly configured school, which ADR 0033 test 8 exists to forbid.
 
+use evara_core::calendar::{WeeklyPosition, WorkingDays};
 use evara_core::scheduling::clock::{TimeInterval, TimeOfDay};
 use evara_core::scheduling::{
     BellScheduleFact, CampusFact, CycleDayFact, CycleFact, CycleKind, PeriodFact, PeriodKind,
@@ -46,6 +47,21 @@ const TERM_OWNER: &str = "SELECT academic_year.school_id FROM term
 /// Resolves the school that owns a cycle.
 const CYCLE_OWNER: &str = "SELECT school_id FROM cycle WHERE id = ?";
 
+/// What one load of the context produced.
+pub(super) struct LoadedContext {
+    /// The context itself.
+    pub(super) context: SchedulingContext,
+    /// The grid, as the solver's value range.
+    pub(super) timeslots: Vec<TimeslotFact>,
+    /// How many **stored teaching** slots were compiled as non-teaching because the school
+    /// does not teach on their position. `0` for every school whose grid matches its week.
+    ///
+    /// Carried out of the loader rather than reported from here, because a `Problem` has
+    /// already dropped the distinction — ADR 0037's reason, exactly as for an orphaned
+    /// availability row. [`DiagnosticCode::GridCoversNonWorkingDays`] is where it is said.
+    pub(super) slots_on_non_working_days: usize,
+}
+
 /// Reads the context, and the grid it is about, into facts and dense indices.
 ///
 /// Returns the context and the slots separately because a [`Problem`] holds them in two
@@ -54,7 +70,7 @@ pub(super) fn load(
     conn: &Connection,
     selection: &SchedulingSelection,
     index: &mut ProblemIndex,
-) -> Result<(SchedulingContext, Vec<TimeslotFact>)> {
+) -> Result<LoadedContext> {
     let school = school_fact(conn, selection.school_id)?;
     let cycle = cycle_fact(conn, selection)?;
     let term = term_fact(conn, selection)?;
@@ -62,6 +78,9 @@ pub(super) fn load(
     let campuses = campuses(conn, selection.school_id, index)?;
     let cycle_days = cycle_days(conn, selection.cycle_id, index)?;
     let (bell_schedules, periods) = bells(conn, selection.school_id, index)?;
+
+    let week = working_days(conn, selection.school_id)?;
+    let closed = positions_the_school_does_not_teach(cycle.kind, week, &cycle_days);
 
     let context = SchedulingContext {
         school,
@@ -72,8 +91,74 @@ pub(super) fn load(
         bell_schedules,
         periods,
     };
-    let timeslots = timeslots(conn, selection, &context, index)?;
-    Ok((context, timeslots))
+    let (timeslots, slots_on_non_working_days) =
+        timeslots(conn, selection, &context, index, &closed)?;
+    Ok(LoadedContext {
+        context,
+        timeslots,
+        slots_on_non_working_days,
+    })
+}
+
+/// The school's working week, as `school.working_days` stores it.
+///
+/// # Why the loader is allowed to read this and the solver is not
+///
+/// `CLAUDE.md`: *"Nothing in scheduling may read a weekday."* That rule is about the
+/// **scheduling model** — `cycle_day.ordinal` is a day's only scheduling identity, and a rule
+/// that branched on Tuesday would break the first six-day rotation it met. Nothing downstream
+/// of this function reads a weekday: the answer leaves here as *"this position does not hold
+/// lessons"*, which is the same shape as a break period, and `evara-constraints` and
+/// `evara-solver` see only `TimeslotFact::is_teaching`.
+///
+/// Resolving a school-owned fact into the compiled problem is `evara-db`'s charter — it is
+/// what the bell-schedule resolver, the room candidate domain and `expected_attendance`
+/// already are. See the ADR this change records.
+///
+/// # Errors
+///
+/// [`DbError::CorruptIdentifier`]-shaped: a stored value outside `1..=127` is corruption and
+/// is reported, never replaced by a plausible-looking Monday to Friday.
+fn working_days(conn: &Connection, school_id: Uuid) -> Result<WorkingDays> {
+    let bits: i64 = conn
+        .query_row(
+            "SELECT working_days FROM school WHERE id = ?",
+            [text(school_id)],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(DbError::NotFound { entity: "school" })?;
+    WorkingDays::from_bits(bits).map_err(|_| corrupt("school.working_days", bits.to_string()))
+}
+
+/// Which positions of this cycle the school does not teach on, as dense indices.
+///
+/// # Weekly only, and that is the whole of it
+///
+/// A **weekly** cycle is the week: [`WeeklyPosition`] publishes the mapping from position to
+/// weekday — position 1 is Monday, position 7 is Sunday — and all seven exist always, because
+/// a cycle definition is shareable and storing only one school's teaching days would make it
+/// wrong for the next school that used it. So for a weekly cycle, and only for one, *"the
+/// school does not teach on Saturday"* names a position.
+///
+/// A **custom** cycle gets an empty answer, deliberately and not as an omission. Its positions
+/// are rotation positions with no weekday meaning at all — `cycle_day.weekday_hint` is
+/// display and a six-day rotation across a five-day week is an ordinary school
+/// ([`evara_core::calendar`]'s header). Filtering one by a working week would be exactly the
+/// inference that module exists to forbid.
+fn positions_the_school_does_not_teach(
+    kind: CycleKind,
+    week: WorkingDays,
+    days: &[CycleDayFact],
+) -> Vec<bool> {
+    days.iter()
+        .map(|day| match kind {
+            CycleKind::Weekly => WeeklyPosition::for_ordinal(i64::from(day.ordinal))
+                .is_some_and(|position| !position.applies_to(week)),
+            // Never, for the reason in this function's header.
+            CycleKind::Custom => false,
+        })
+        .collect()
 }
 
 /// The school being solved.
@@ -301,12 +386,27 @@ fn bells(
 /// its own. That interval is the clash key for shared occupancy (ADR 0032 rule 2); a
 /// `timeslot_id` is not, because a school running two bell schedules holds two disjoint slot
 /// sets over the same minutes.
+///
+/// # A slot on a day the school does not teach is compiled as non-teaching
+///
+/// `closed[d]` is true for a position
+/// [`positions_the_school_does_not_teach`] named. Such a slot is **kept** — the row is not
+/// deleted, its identifier does not move, and a stored `timetable_entry` pointing at it still
+/// resolves, which is what keeps a timetable saved before the school's week was consulted
+/// readable. What changes is the one field every consumer reads to decide whether a lesson may
+/// go there: `runs_on` yields no run on it, so the generator offers no candidate; and
+/// `no-teaching-in-period` refuses one a manual edit tries to put there, so the editor and the
+/// solver cannot disagree.
+///
+/// The stored `timeslot.is_teaching` is untouched. This is a compile-time narrowing, not a
+/// write — ADR 0011's rematerialisation is the only thing that writes that column.
 fn timeslots(
     conn: &Connection,
     selection: &SchedulingSelection,
     context: &SchedulingContext,
     index: &mut ProblemIndex,
-) -> Result<Vec<TimeslotFact>> {
+    closed: &[bool],
+) -> Result<(Vec<TimeslotFact>, usize)> {
     let mut stmt = conn.prepare(
         "SELECT ts.id, ts.cycle_day_id, ts.period_id, ts.campus_id, ts.is_teaching
          FROM timeslot ts
@@ -330,8 +430,9 @@ fn timeslots(
     )?;
 
     let mut facts = Vec::new();
+    let mut masked = 0usize;
     for row in rows {
-        let (raw, raw_day, raw_period, raw_campus, is_teaching) = row?;
+        let (raw, raw_day, raw_period, raw_campus, stored_teaching) = row?;
         let id = crate::repo::row::parse_id_text("timeslot.id", &raw)?;
         let day = crate::repo::row::parse_id_text("timeslot.cycle_day_id", &raw_day)?;
         let period = crate::repo::row::parse_id_text("timeslot.period_id", &raw_period)?;
@@ -349,6 +450,11 @@ fn timeslots(
             .get(period.get())
             .ok_or_else(|| corrupt("timeslot.period_id", raw_period.clone()))?;
 
+        let shut = closed.get(cycle_day.get()).copied().unwrap_or(false);
+        if shut && stored_teaching {
+            masked += 1;
+        }
+
         index.timeslots.intern(id);
         facts.push(TimeslotFact {
             id,
@@ -356,11 +462,11 @@ fn timeslots(
             period,
             bell_schedule: fact.bell_schedule,
             campus,
-            is_teaching,
+            is_teaching: stored_teaching && !shut,
             interval: fact.interval,
         });
     }
-    Ok(facts)
+    Ok((facts, masked))
 }
 
 /// Reads a stored `'HH:MM'` pair into a comparable interval.

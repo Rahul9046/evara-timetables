@@ -17,11 +17,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import type { GenerateResult, ValidationView } from "@evara/domain";
+import type { GenerateResult, GenerateStatus, ValidationView } from "@evara/domain";
 
 const validateInputs = vi.fn<() => Promise<ValidationView>>();
 const startGeneration = vi.fn();
 const generationResult = vi.fn<() => Promise<GenerateResult>>();
+const generationStatus = vi.fn<() => Promise<GenerateStatus>>();
 const generationScope = vi.fn();
 const cancelGeneration = vi.fn();
 const discardGeneration = vi.fn();
@@ -33,6 +34,7 @@ vi.mock("../../ipc/timetables", () => ({
   validateInputs: () => validateInputs(),
   startGeneration: (selection: unknown) => startGeneration(selection),
   generationResult: () => generationResult(),
+  generationStatus: () => generationStatus(),
   generationScope: (...args: unknown[]) => generationScope(...args),
   cancelGeneration: (runId: unknown) => cancelGeneration(runId),
   discardGeneration: (runId: unknown) => discardGeneration(runId),
@@ -111,6 +113,27 @@ function aResult(over: Partial<GenerateResult> = {}): GenerateResult {
       ],
       hasEnrolments: false,
     },
+    stopReason: null,
+    elapsedMs: 120,
+    notSaveable: null,
+    savedAs: null,
+    ...over,
+  };
+}
+
+/** A live run's status, as the poll reads it. */
+function aStatus(over: Partial<GenerateStatus> = {}): GenerateStatus {
+  return {
+    runId: "run-1",
+    phase: "running",
+    placed: 0,
+    total: 6,
+    steps: 0,
+    optimisation: null,
+    cancelRequested: false,
+    stopReason: null,
+    elapsedMs: 0,
+    unplaced: 6,
     notSaveable: null,
     savedAs: null,
     ...over,
@@ -133,6 +156,7 @@ beforeEach(() => {
     validateInputs,
     startGeneration,
     generationResult,
+    generationStatus,
     generationScope,
     cancelGeneration,
     discardGeneration,
@@ -143,7 +167,8 @@ beforeEach(() => {
     fn.mockReset();
   }
   validateInputs.mockResolvedValue(aValidation());
-  startGeneration.mockResolvedValue({ runId: "run-1", total: 6 });
+  startGeneration.mockResolvedValue({ runId: "run-1", total: 6, timeLimitMs: 300000 });
+  generationStatus.mockResolvedValue(aStatus());
   generationResult.mockResolvedValue(aResult());
   generationScope.mockResolvedValue({
     scope: {
@@ -305,6 +330,101 @@ describe("while a run is going", () => {
     await user.click(stop);
     expect(cancelGeneration).toHaveBeenCalledWith("run-1");
     expect(await screen.findByText(/stopping after the current step/)).toBeTruthy();
+  });
+
+  it("shows elapsed time and the attempt count, not an invented percentage", async () => {
+    // The two figures that distinguish "working" from "stuck". Without them a run whose
+    // placement count has not moved is indistinguishable from a frozen window, which is
+    // exactly how the MVP freeze was experienced.
+    const user = userEvent.setup();
+    generationStatus.mockResolvedValue(
+      aStatus({ placed: 2, total: 6, steps: 9, elapsedMs: 2400 }),
+    );
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    expect(await screen.findByText(/2\.4 s elapsed/)).toBeTruthy();
+    expect(screen.getByText(/9 placement attempts/)).toBeTruthy();
+    expect(screen.getByText(/stops at 5 min 0 s/)).toBeTruthy();
+    expect(screen.getByText(/4 still to place/)).toBeTruthy();
+  });
+});
+
+// ------------------------------------------------- the run that finished before anyone looked
+
+/**
+ * The MVP regression, reproduced at the layer it actually lives in.
+ *
+ * A generation's worker thread starts before `timetable_generate_start` returns the `runId`
+ * this screen needs to filter that run's events, and subscribing is itself an IPC round trip.
+ * The test school generates in **six milliseconds**, so the whole run — `solver://finished`
+ * included — was over before any listener existed: no progress event, no completion event,
+ * and a screen that waited for one for ever. The symptom reported was a bar frozen at *"0 of
+ * 126 lessons placed"* and a Stop button stuck on *"Stopping…"*, which reads as a hung solver
+ * and is nothing of the kind.
+ *
+ * These tests deliver **no event at all**, which is the faithful reproduction.
+ */
+describe("a run that finished before its events could be heard", () => {
+  it("reaches the result from the status poll alone, with no event delivered", async () => {
+    const user = userEvent.setup();
+    // The run is already finished the first time anyone asks.
+    generationStatus.mockResolvedValue(
+      aStatus({ phase: "finished", placed: 6, total: 6, unplaced: 0, elapsedMs: 6 }),
+    );
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    expect(await screen.findByRole("heading", { name: "Result" })).toBeTruthy();
+    expect(screen.getByText(/Complete\./)).toBeTruthy();
+    // And not one event was needed to get there.
+    for (const handler of [...onSolverProgress.mock.calls, ...onSolverFinished.mock.calls]) {
+      expect(handler).toBeTruthy();
+    }
+    expect(generationStatus).toHaveBeenCalled();
+  });
+
+  it("subscribes before starting, so a fast run's events are not missed by construction", async () => {
+    // The listeners are registered on mount with a `null` run filter, not after
+    // `startGeneration` resolves. Asserted because re-introducing a `[runId]` dependency on
+    // that effect would silently restore the race.
+    renderScreen();
+    await waitFor(() => expect(onSolverFinished).toHaveBeenCalled());
+    expect(startGeneration).not.toHaveBeenCalled();
+    expect(onSolverProgress.mock.calls[0]?.[0]).toBeNull();
+    expect(onSolverFinished.mock.calls[0]?.[0]).toBeNull();
+  });
+
+  it("leaves Stopping… when the run had already finished, rather than waiting for ever", async () => {
+    const user = userEvent.setup();
+    // Nothing to stop: `timetable_generate_cancel` answers `false`, and the completion event
+    // it would otherwise wait for has already been emitted and missed.
+    cancelGeneration.mockResolvedValue(false);
+    generationStatus.mockResolvedValue(aStatus({ phase: "running" }));
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+    expect(await screen.findByRole("heading", { name: "Result" })).toBeTruthy();
+    expect(screen.queryByText(/stopping after the current step/)).toBeNull();
+  });
+
+  it("says a run was timed out rather than cancelled, and the two are different sentences", async () => {
+    const user = userEvent.setup();
+    generationStatus.mockResolvedValue(aStatus({ phase: "finished" }));
+    generationResult.mockResolvedValue(
+      aResult({
+        stopReason: "timeLimitReached",
+        outcome: { ...aResult().outcome, status: "PARTIAL", placed: 4, wasCancelled: true },
+      }),
+    );
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    expect(await screen.findByText(/Timed out\./)).toBeTruthy();
+    expect(screen.getByText(/it reached the time limit/)).toBeTruthy();
+    expect(screen.queryByText(/you stopped it/)).toBeNull();
+    expect(screen.getByText(/4 of 6 lessons placed, 2 unplaced/)).toBeTruthy();
   });
 });
 

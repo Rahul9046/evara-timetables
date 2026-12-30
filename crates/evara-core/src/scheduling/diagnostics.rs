@@ -459,6 +459,24 @@ pub enum DiagnosticCode {
     /// that has not switched it on will get a timetable, in a room too small. Saying so before
     /// the solve is the honest answer; refusing would enforce a rule the school did not enable.
     AttendanceExceedsEveryCandidateRoom,
+    /// The grid holds slots on positions the school does not teach on.
+    ///
+    /// A **weekly** cycle is the week — all seven positions, always, because the cycle
+    /// definition is shareable and binding it to one school's working week would make it wrong
+    /// for the next school that used it ([`WeeklyPosition`](crate::calendar::WeeklyPosition)).
+    /// Which of those positions a *particular* school teaches on is the school's own
+    /// `working_days`, and a grid materialised before that was consulted holds slots on the
+    /// days it does not.
+    ///
+    /// Those slots are **kept** — nothing is deleted and no identifier moves — and compiled as
+    /// non-teaching, so no lesson is placed on them. Reported rather than silent, because a
+    /// school that counted 56 slots and now has 40 schedulable ones is owed the sentence.
+    ///
+    /// Informational: the grid is usable exactly as it stands, and the remedy is tidying
+    /// rather than a fix.
+    ///
+    /// *Remedy: rebuild the grid under Timetable Grid Preview and release the stranded slots.*
+    GridCoversNonWorkingDays,
 }
 
 impl DiagnosticCode {
@@ -503,6 +521,7 @@ impl DiagnosticCode {
             Self::ResourceDemandExceedsQuantity => "resource-demand-exceeds-quantity",
             Self::PermittedRoomsAdmitNothing => "permitted-rooms-admit-nothing",
             Self::AttendanceExceedsEveryCandidateRoom => "attendance-exceeds-every-candidate-room",
+            Self::GridCoversNonWorkingDays => "grid-covers-non-working-days",
         }
     }
 
@@ -561,7 +580,10 @@ impl DiagnosticCode {
             // A half-built line is ordinary, and an unimplemented relationship kind is a fact
             // about this build rather than about the school's data.
             | Self::LineBindsNothing
-            | Self::RelationshipKindNotImplemented => Severity::Info,
+            | Self::RelationshipKindNotImplemented
+            // The grid works as it stands: the stranded slots hold no lesson and are not in
+            // the way of one. What the school is owed is the arithmetic, not a warning.
+            | Self::GridCoversNonWorkingDays => Severity::Info,
         }
     }
 
@@ -605,6 +627,7 @@ impl DiagnosticCode {
             Self::ResourceDemandExceedsQuantity,
             Self::PermittedRoomsAdmitNothing,
             Self::AttendanceExceedsEveryCandidateRoom,
+            Self::GridCoversNonWorkingDays,
         ]
     }
 }
