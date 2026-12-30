@@ -235,11 +235,34 @@ impl Lifecycle {
         CancelFlag(Arc::clone(&self.cancel))
     }
 
-    /// Asks the run to stop. See [`Session::request_cancel`].
+    /// Asks the run to stop, **only if there is still something running**.
+    ///
+    /// See [`Session::request_cancel`]. Returns whether the request was made.
+    ///
+    /// # The state check and the record are one atomic step
+    ///
+    /// They have to be. The worker leaves `Running` by taking this same mutex in
+    /// [`Lifecycle::finish`], so reading the state, dropping the guard and *then* recording a
+    /// stop leaves a window in which a run finishes in between — and the result is a
+    /// completed timetable carrying `StopRequest::UserCancelled`, which the Generate screen
+    /// renders as **Stopped**. A user who pressed Stop a moment too late would be told their
+    /// finished, saveable, complete timetable had been abandoned.
+    ///
+    /// Holding the guard across both closes it: either the cancel is recorded while the run is
+    /// genuinely running, or the run has already finished and **nothing is recorded at all**.
+    /// There is no third outcome, and `false` is the honest answer for the second — there was
+    /// nothing to stop, the engine is no longer reading the flag, and no stop is pending.
+    ///
+    /// This does not change what the module header says about cancellation: it still sets a
+    /// flag and **never** sets a state. The worker remains the only thing that leaves
+    /// `Running`.
     pub fn request_cancel(&self) -> bool {
-        let running = matches!(&*self.lock_state(), State::Running);
-        self.request_stop(StopRequest::UserCancelled);
-        running
+        let state = self.lock_state();
+        if !matches!(&*state, State::Running) {
+            return false;
+        }
+        self.record_stop(StopRequest::UserCancelled);
+        true
     }
 
     /// Records a stop request and raises the engine's flag. The **first** request wins.
@@ -247,12 +270,29 @@ impl Lifecycle {
     /// Idempotent and lock-free, because [`StopSignal::is_cancelled`] calls it from inside the
     /// engine's hot loop: taking a mutex there would make the solve's speed depend on
     /// something other than the work, which is what [`Cancel`]'s contract forbids.
+    ///
+    /// # Why the deadline needs no state check and the user's cancel does
+    ///
+    /// A `StopSignal` is asked only *by the engine, while the engine is running*: the worker
+    /// calls `generate_with` and only afterwards calls `finish`, so there is no moment at
+    /// which a deadline can fire against a session that has already left `Running`. A user's
+    /// cancel arrives from another thread at a moment nobody controls, which is exactly the
+    /// difference, and is why [`Lifecycle::request_cancel`] is the guarded entry point and
+    /// this is not.
     pub fn request_stop(&self, why: StopRequest) {
+        self.record_stop(why);
+    }
+
+    /// The lock-free half of a stop request: record who asked, then raise the flag.
+    ///
+    /// Private, so the guarded [`Lifecycle::request_cancel`] cannot be bypassed by accident.
+    fn record_stop(&self, why: StopRequest) {
         // `compare_exchange` rather than `store`: a deadline that fires while the user's own
         // cancel is being recorded must not overwrite it.
         let _ = self
             .stop
             .compare_exchange(0, why.code(), Ordering::SeqCst, Ordering::SeqCst);
+        // Raised **after** the reason, so a reader that sees the flag already sees why.
         self.cancel.store(true, Ordering::SeqCst);
     }
 

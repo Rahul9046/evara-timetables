@@ -66,6 +66,7 @@ import {
   generationResult,
   generationScope,
   generationStatus,
+  isGenerationMissing,
   isInputsChanged,
   onSolverFinished,
   onSolverProgress,
@@ -140,6 +141,20 @@ export function Generate(props: {
   // The limit the backend actually applied, as it reported it. Displayed in preference to the
   // box, so the screen says what is in force rather than what was asked for.
   const [startedLimitMs, setStartedLimitMs] = useState<number | null>(null);
+  // An unexpected status-poll failure, shown while the run is still being followed. Separate
+  // from `error`, which is a thing that happened *to* an action the user took; this is "the
+  // run may be fine and this screen has lost sight of it", and it clears on recovery.
+  const [pollFailure, setPollFailure] = useState<string | null>(null);
+  // Whether a Generate click is in flight. The ref is the guard — it is set synchronously,
+  // before the first `await`, so two clicks in one tick cannot both get past it — and the
+  // state is what disables the button. A ref alone would not re-render; state alone is set
+  // asynchronously and would let both clicks through.
+  const starting = useRef(false);
+  const [startPending, setStartPending] = useState(false);
+  // Which start attempt is the current one. Bumped by every start, every discard and every
+  // change of selection, so a response that arrives after the screen has moved on can be
+  // recognised as stale and its orphaned run discarded rather than installed.
+  const startToken = useRef(0);
   const [result, setResult] = useState<GenerateResult | null>(null);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
@@ -176,6 +191,16 @@ export function Generate(props: {
     };
     // `key` is the selection's identity; `selection` itself is a fresh object each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+
+  // A change of grid invalidates any start still in flight. Without this, a start issued
+  // against the Autumn term that resolves after the user has switched to Spring would install
+  // a run over the wrong selection — and the screen would then poll, preview and offer to save
+  // a timetable for a grid nobody is looking at.
+  useEffect(() => {
+    startToken.current += 1;
+    starting.current = false;
+    setStartPending(false);
   }, [key]);
 
   // The run this screen is currently following, readable from a handler that was registered
@@ -291,19 +316,31 @@ export function Generate(props: {
           optimisation: status.optimisation ?? was.optimisation,
           stopReason: status.stopReason,
         }));
+        // A poll that succeeded clears a banner an earlier one raised: the screen should not
+        // keep accusing the backend of a failure it has recovered from.
+        setPollFailure(null);
         if (status.phase !== "running") void collect(runId);
-      } catch {
-        // The run is gone: discarded, or begun against a campus file that is no longer open.
-        // Both are ordinary and neither is worth an error banner — but the screen **must not
-        // keep waiting**, because nothing is coming. Leaving it spinning here would be the
-        // same defect this poll exists to fix, reached by a different route. The call is
-        // local IPC over a session the backend either has or does not, so there is no
-        // transient failure to retry past.
+      } catch (e: unknown) {
         if (!live || activeRun.current !== runId) return;
-        activeRun.current = null;
-        setRunId(null);
-        setStage("idle");
-        setCancelling(false);
+        if (isGenerationMissing(e) || isInputsChanged(e)) {
+          // **The run is genuinely gone**: discarded, or begun against a campus file that is
+          // no longer open. Nothing further is coming, so the screen stops waiting — leaving
+          // it spinning would be the same freeze this poll exists to fix, reached by another
+          // route. The backend's own sentence is shown, because *why* the run vanished is
+          // something the user may need to act on.
+          activeRun.current = null;
+          setRunId(null);
+          setStage("idle");
+          setCancelling(false);
+          setPollFailure(null);
+          setError(describeTimetableError(e));
+          return;
+        }
+        // **Anything else is unexpected**, and swallowing it would be worse than useless: the
+        // run may well still be going, so the screen keeps following it and keeps polling —
+        // the next tick may succeed — but says plainly that it has lost sight of the figures.
+        // Going quietly idle here would both lose a live run and look exactly like success.
+        setPollFailure(describeTimetableError(e));
       }
     };
     const timer = setInterval(() => void tick(), POLL_INTERVAL_MS);
@@ -316,7 +353,17 @@ export function Generate(props: {
 
   const onGenerate = useCallback(async () => {
     if (selection === null) return;
+    // The synchronous half of the duplicate guard. `stage` does not become "running" until
+    // `startGeneration` resolves, so without this two clicks inside that window both start a
+    // run — and the second overwrites the first's `runId`, leaving the first as an orphaned
+    // worker nothing will ever collect or discard.
+    if (starting.current || stage === "running") return;
+    starting.current = true;
+    setStartPending(true);
+    const token = ++startToken.current;
+
     setError(null);
+    setPollFailure(null);
     setInputsMoved(false);
     setResult(null);
     setSaved(null);
@@ -343,6 +390,18 @@ export function Generate(props: {
         // empty or zero box means — and is spelled that way rather than as a huge number.
         timeLimitMs: Math.max(0, Math.round(timeLimitMinutes * 60_000)),
       });
+      if (token !== startToken.current) {
+        // **A stale response.** The screen moved on while this start was in flight — the run
+        // was discarded, the selection changed, or another start superseded it. Installing
+        // this `runId` now would hand the screen a run it is not following and silently
+        // abandon the one it is.
+        //
+        // The orphan is **discarded rather than left**: the worker is running, it holds an
+        // `Assembly`, and nothing else will ever collect it. Failures are ignored, because
+        // the only ones reachable are "it is already gone".
+        void discardGeneration(started.runId).catch(() => undefined);
+        return;
+      }
       // Set before the stage, so the listeners registered on mount start accepting this
       // run's events at the earliest moment this screen can know its identifier.
       activeRun.current = started.runId;
@@ -358,9 +417,16 @@ export function Generate(props: {
         stopReason: null,
       });
     } catch (e: unknown) {
-      setError(describeTimetableError(e));
+      if (token === startToken.current) setError(describeTimetableError(e));
+    } finally {
+      // Only the current attempt releases the guard. A superseded one must not, or it would
+      // clear a flag the attempt that replaced it is relying on.
+      if (token === startToken.current) {
+        starting.current = false;
+        setStartPending(false);
+      }
     }
-  }, [selection, validation?.occurrences, timeLimitMinutes]);
+  }, [selection, stage, validation?.occurrences, timeLimitMinutes]);
 
   const onCancel = useCallback(async () => {
     if (runId === null) return;
@@ -381,6 +447,11 @@ export function Generate(props: {
   }, [runId, collect]);
 
   const onDiscard = useCallback(async () => {
+    // Invalidates any start still in flight, so its response is recognised as stale and the
+    // run it names is discarded rather than installed over a screen the user has cleared.
+    startToken.current += 1;
+    starting.current = false;
+    setStartPending(false);
     if (runId !== null) await discardGeneration(runId).catch(() => undefined);
     activeRun.current = null;
     collected.current = null;
@@ -390,6 +461,7 @@ export function Generate(props: {
     setStage("idle");
     setCancelling(false);
     setInputsMoved(false);
+    setPollFailure(null);
   }, [runId]);
 
   const onSave = useCallback(async () => {
@@ -453,7 +525,10 @@ export function Generate(props: {
 
   const blocking = validation?.findings.filter((f) => f.blocks) ?? [];
   const advisory = validation?.findings.filter((f) => !f.blocks) ?? [];
-  const canGenerate = validation?.maySolve === true && stage !== "running";
+  // `startPending` as well as the stage: the stage does not become "running" until the start
+  // resolves, and the gap is exactly where a second click used to start a second run.
+  const canGenerate =
+    validation?.maySolve === true && stage !== "running" && !startPending;
 
   return (
     <div className="ttScreen">
@@ -524,7 +599,7 @@ export function Generate(props: {
               disabled={!canGenerate}
               onClick={() => void onGenerate()}
             >
-              {stage === "running" ? "Generating…" : "Generate"}
+              {stage === "running" || startPending ? "Generating…" : "Generate"}
             </button>
             {stage === "running" ? (
               <button
@@ -620,6 +695,15 @@ export function Generate(props: {
               The time limit was reached — Evara is returning what it had placed.
             </p>
           ) : null}
+          {/* The run may be perfectly healthy; what has failed is this screen's ability to
+              read its progress. Said plainly rather than swallowed, and kept apart from the
+              error banner above, which is about an action the user took. */}
+          {pollFailure === null ? null : (
+            <Banner tone="warning">
+              Evara cannot read this run&rsquo;s progress: {pollFailure} The run may still be
+              going — the figures above are the last ones read. Stop will still reach it.
+            </Banner>
+          )}
           {/* The best score found, never the current one: the search accepts a worsening move
               by design, so a figure driven by where the walk happens to be would go backwards
               several times a second while the result was in fact improving. */}

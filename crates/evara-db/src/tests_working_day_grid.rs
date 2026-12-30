@@ -403,9 +403,13 @@ fn a_custom_cycles_preview_names_no_closed_day_at_all() {
 }
 
 #[test]
-fn a_previewed_exclusion_is_not_reported_as_a_closed_day() {
+fn a_previewed_exclusion_stays_on_the_axis_and_is_not_a_closed_day() {
     // Two different statements, and the screen says different things about them: one is "you
     // asked what would happen without Wednesday", the other is "this school is shut then".
+    //
+    // **Wednesday stays in `days`.** That row is where its Include action lives, and the
+    // first attempt at this narrowing dropped it — which removed the only way to undo a
+    // proposed exclusion. Only the automatic narrowing takes a day off the axis.
     let mut project = Project::new();
     let cycle = project.weekly_cycle("Weekly Cycle");
     let structure = six_period_day(&mut project);
@@ -428,13 +432,104 @@ fn a_previewed_exclusion_is_not_reported_as_a_closed_day() {
         )
         .expect("preview the proposal");
 
-    assert_eq!(preview.days.len(), 4);
+    let axis: Vec<i64> = preview.days.iter().map(|day| day.ordinal).collect();
+    assert_eq!(
+        axis,
+        vec![1, 2, 3, 4, 5],
+        "the excluded day keeps its row, so the proposal can be undone"
+    );
+    assert!(
+        preview.days.iter().any(|day| day.id == wednesday),
+        "and it is that day, by identity"
+    );
+    assert_eq!(preview.cells.len(), 40, "its cells are drawn too");
+
     let closed: Vec<i64> = preview
         .non_working_days
         .iter()
         .map(|day| day.ordinal)
         .collect();
     assert_eq!(closed, vec![6, 7], "Wednesday is excluded, not closed");
+
+    // The *plan* still acts on the exclusion, which is the whole point of previewing one.
+    assert_eq!(
+        preview.counts.created, 32,
+        "four days by eight periods: the proposal builds without Wednesday"
+    );
+}
+
+#[test]
+fn excluding_every_working_day_leaves_an_axis_that_can_be_undone() {
+    // The worst case of the same defect: exclude all five and the screen would have had no
+    // rows at all and no way back short of reloading. Every one keeps its row.
+    let mut project = Project::new();
+    let cycle = project.weekly_cycle("Weekly Cycle");
+    let structure = six_period_day(&mut project);
+    let term = project.term;
+    let mut request = MaterialisationRequest::new(cycle, structure, Some(term));
+    for day in project
+        .db()
+        .time_model()
+        .cycle_days(cycle)
+        .expect("the cycle's days")
+        .into_iter()
+        .filter(|day| (1..=5).contains(&day.ordinal))
+    {
+        request = request.without_cycle_day(day.id);
+    }
+
+    let preview = project
+        .db()
+        .time_model()
+        .grid_preview(&request)
+        .expect("preview the proposal");
+
+    assert_eq!(preview.days.len(), 5, "every row is still there");
+    assert_eq!(preview.counts.created, 0, "and the proposal builds nothing");
+    assert_eq!(preview.non_working_days.len(), 2);
+}
+
+#[test]
+fn a_closed_day_cannot_be_excluded_back_onto_the_axis() {
+    // A stale request naming Saturday — a day the screen never offered a toggle for — must
+    // not bring it back. The axis is decided by the school's week alone, which is why the
+    // preview asks `non_working_cycle_days` rather than diffing the desired set: that diff
+    // subtracts both kinds of exclusion and cannot tell them apart.
+    let mut project = Project::new();
+    let cycle = project.weekly_cycle("Weekly Cycle");
+    let structure = six_period_day(&mut project);
+    let term = project.term;
+    let saturday = project
+        .db()
+        .time_model()
+        .cycle_days(cycle)
+        .expect("the cycle's days")
+        .into_iter()
+        .find(|day| day.ordinal == 6)
+        .expect("a sixth position")
+        .id;
+
+    let preview = project
+        .db()
+        .time_model()
+        .grid_preview(
+            &MaterialisationRequest::new(cycle, structure, Some(term)).without_cycle_day(saturday),
+        )
+        .expect("preview the proposal");
+
+    assert_eq!(
+        preview.days.iter().map(|d| d.ordinal).collect::<Vec<_>>(),
+        vec![1, 2, 3, 4, 5]
+    );
+    assert_eq!(
+        preview
+            .non_working_days
+            .iter()
+            .map(|d| d.ordinal)
+            .collect::<Vec<_>>(),
+        vec![6, 7],
+        "Saturday is still reported as closed, not as a proposal"
+    );
 }
 
 // ===================================================== what the solver is offered

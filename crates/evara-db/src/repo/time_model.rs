@@ -1733,14 +1733,19 @@ pub struct GridPreview {
     /// day identity there is.
     ///
     /// For a **weekly** cycle this is the cycle's positions narrowed to the ones the school
-    /// teaches on — see [`desired_cycle_days`]. The positions it leaves out are in
-    /// [`GridPreview::non_working_days`] rather than silently absent, because a screen that
-    /// showed five columns with no explanation would read as a missing day rather than as a
-    /// closed one.
+    /// teaches on. The positions it leaves out are in [`GridPreview::non_working_days`]
+    /// rather than silently absent, because a screen that showed five columns with no
+    /// explanation would read as a missing day rather than as a closed one.
+    ///
+    /// A day the request asked to preview **without** is still here, and deliberately: that
+    /// is where its Include action lives, and a proposal that cannot be undone is not a
+    /// proposal. `MaterialisationRequest::without_cycle_days` is what marks it excluded.
     pub days: Vec<CycleDay>,
     /// Positions of a weekly cycle that this school does not teach on, in `ordinal` order.
     ///
     /// Always empty for a custom cycle, whose positions carry no weekday meaning at all.
+    /// **Never** a day the caller excluded for a preview — those two are different statements
+    /// and the screen says different things about them.
     pub non_working_days: Vec<CycleDay>,
     /// The bell schedule's periods, in `ordinal` order.
     pub periods: Vec<Period>,
@@ -1793,21 +1798,22 @@ impl TimeModel<'_> {
         let periods = self.periods(request.period_structure_id)?;
         let plan = self.plan_materialisation(request)?;
 
-        // The same narrowing the plan applied, read back so the axis and the plan cannot
-        // disagree about which days this grid is over. Computed from the plan's own answer
-        // rather than recomputed from the school's week, because two derivations of one
-        // question is how a screen comes to show figures that do not add up.
-        let wanted_days = self
+        // **Only the automatic narrowing leaves the axis.** A day the caller asked to preview
+        // *without* stays on it, because that row is where its Include action lives — a
+        // proposal that cannot be undone is not a proposal. The two exclusions look alike and
+        // are opposite in kind: one is a standing fact about the institution, the other is a
+        // question the user is asking, and only the first removes a row.
+        //
+        // Asked of [`non_working_cycle_days`] rather than diffed against the desired set,
+        // which subtracts both and therefore cannot tell them apart.
+        let closed: std::collections::HashSet<Uuid> = self
             .db
-            .write(|tx| desired_cycle_days(tx, request))?
+            .write(|tx| non_working_cycle_days(tx, request.cycle_id))?
             .into_iter()
-            .collect::<std::collections::HashSet<_>>();
-        // An exclusion the caller asked to *preview* belongs to neither list and must not be
-        // reported as a closed day: the screen already says it is previewing a proposal.
-        let (days, non_working_days): (Vec<CycleDay>, Vec<CycleDay>) = all_days
+            .collect();
+        let (non_working_days, days): (Vec<CycleDay>, Vec<CycleDay>) = all_days
             .into_iter()
-            .filter(|day| !request.without_cycle_days.contains(&day.id))
-            .partition(|day| wanted_days.contains(&day.id));
+            .partition(|day| closed.contains(&day.id));
 
         // Scoped to this bell schedule's periods, per ADR 0011 §2: a school with two
         // campuses on different schedules has two grids over the same cycle, and one must
@@ -2243,6 +2249,32 @@ fn grid_context(tx: &Transaction<'_>, request: &MaterialisationRequest) -> Resul
 /// [`TimeModel::release_orphans`] — which a timetable entry still refuses by foreign key.
 /// ADR 0011's "materialisation never deletes" is unchanged.
 fn desired_cycle_days(tx: &Transaction<'_>, request: &MaterialisationRequest) -> Result<Vec<Uuid>> {
+    let closed = non_working_cycle_days(tx, request.cycle_id)?;
+    let mut stmt = tx.prepare("SELECT id FROM cycle_day WHERE cycle_id = ? ORDER BY ordinal")?;
+    let ids = stmt
+        .query_map([text(request.cycle_id)], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let wanted = keep_wanted(&ids, &request.without_cycle_days, "cycle_day.id")?;
+    Ok(wanted
+        .into_iter()
+        .filter(|id| !closed.contains(id))
+        .collect())
+}
+
+/// The cycle days of a **weekly** cycle that the owning school does not teach on, in cycle
+/// order. Empty for a custom cycle.
+///
+/// # One implementation, two callers, and the second is why it exists
+///
+/// [`desired_cycle_days`] removes these from the grid a rebuild writes, and
+/// [`TimeModel::grid_preview`] removes them from the axis it draws. Those are two different
+/// questions and only one of them also removes a day the *caller* asked to preview without —
+/// so the preview cannot derive this set by diffing the desired days, which would make a
+/// manually excluded day indistinguishable from a closed one and lose the row that puts it
+/// back. Asking the same question twice from one function is what keeps the two answers from
+/// drifting.
+fn non_working_cycle_days(tx: &Transaction<'_>, cycle_id: Uuid) -> Result<Vec<Uuid>> {
     let mut stmt = tx.prepare(
         "SELECT cycle_day.id, cycle_day.ordinal, cycle.kind, school.working_days
          FROM cycle_day
@@ -2251,7 +2283,7 @@ fn desired_cycle_days(tx: &Transaction<'_>, request: &MaterialisationRequest) ->
          WHERE cycle_day.cycle_id = ? ORDER BY cycle_day.ordinal",
     )?;
     let rows = stmt
-        .query_map([text(request.cycle_id)], |row| {
+        .query_map([text(cycle_id)], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)?,
@@ -2261,28 +2293,27 @@ fn desired_cycle_days(tx: &Transaction<'_>, request: &MaterialisationRequest) ->
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
-    let mut ids = Vec::with_capacity(rows.len());
+    let mut closed = Vec::new();
     for (id, ordinal, kind, bits) in rows {
-        if kind == CycleKind::Weekly.as_str() {
-            // Corruption is reported, never replaced with a plausible-looking week: a grid
-            // silently built over the wrong days is the failure this check exists to prevent.
-            let week = WorkingDays::from_bits(bits).map_err(|_| DbError::CorruptIdentifier {
-                column: "school.working_days".to_owned(),
-                value: bits.to_string(),
-            })?;
-            let teaches = WeeklyPosition::for_ordinal(ordinal)
-                // A weekly cycle with a position outside 1..7 is damaged. Keeping the day is
-                // the conservative answer — it strands no slot and deletes nothing — and the
-                // cycle-day limit is what reports the shape.
-                .is_none_or(|position| position.applies_to(week));
-            if !teaches {
-                continue;
-            }
+        if kind != CycleKind::Weekly.as_str() {
+            continue;
         }
-        ids.push(id);
+        // Corruption is reported, never replaced with a plausible-looking week: a grid
+        // silently built over the wrong days is the failure this check exists to prevent.
+        let week = WorkingDays::from_bits(bits).map_err(|_| DbError::CorruptIdentifier {
+            column: "school.working_days".to_owned(),
+            value: bits.to_string(),
+        })?;
+        let teaches = WeeklyPosition::for_ordinal(ordinal)
+            // A weekly cycle with a position outside 1..7 is damaged. Keeping the day is the
+            // conservative answer — it strands no slot and deletes nothing — and the
+            // cycle-day limit is what reports the shape.
+            .is_none_or(|position| position.applies_to(week));
+        if !teaches {
+            closed.push(super::row::parse_id_text("cycle_day.id", &id)?);
+        }
     }
-
-    keep_wanted(&ids, &request.without_cycle_days, "cycle_day.id")
+    Ok(closed)
 }
 
 /// The periods the proposal wants, in bell order.

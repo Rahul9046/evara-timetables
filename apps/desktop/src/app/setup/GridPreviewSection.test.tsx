@@ -587,6 +587,46 @@ describe("previewing a removal", () => {
     const notice = bannerAround(await screen.findByText(/You are previewing a/i));
     expect(notice.textContent).toMatch(/Nothing has been changed/i);
   });
+
+  it("keeps the excluded day on the axis so the proposal can be undone", async () => {
+    // The review's second finding. The backend narrows a weekly grid to the school's
+    // working days, and an early form of that narrowing also removed a day the *caller*
+    // had asked to preview without — which took away the row the Include action lives on,
+    // so a proposed exclusion could not be reversed without reloading the screen.
+    //
+    // Only the automatic narrowing leaves the axis. A previewed exclusion marks its row.
+    route({
+      ...BASE,
+      setup_grid_preview: () =>
+        preview({
+          // What the backend returns once Day A is excluded: both days still on the axis,
+          // and Saturday still reported as closed rather than as a proposal.
+          nonWorkingDays: [day("day-6", 6, "Saturday")],
+          counts: { preserved: 0, created: 1, orphaned: 0, refreshed: 0 },
+        }),
+    });
+    await showGrid();
+
+    await screen.findByText("Day A");
+    const row = () => screen.getByText("Day A").closest("th") as HTMLElement;
+    await userEvent.click(within(row()).getByRole("button", { name: /Plan without/i }));
+
+    // The row survives, and its action has become the way back.
+    expect(screen.getByText("Day A")).toBeTruthy();
+    const toggle = within(row()).getByRole("button", { name: "Include" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+    await userEvent.click(toggle);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        "setup_grid_preview",
+        expect.objectContaining({
+          request: expect.objectContaining({ withoutCycleDays: [] }),
+        }),
+      ),
+    );
+    expect(within(row()).getByRole("button", { name: /Plan without/i })).toBeTruthy();
+  });
 });
 
 // ---------------------------------------------------------------- the working week

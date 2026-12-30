@@ -283,6 +283,110 @@ fn a_cancel_after_the_run_finished_changes_nothing_and_says_so() {
 }
 
 #[test]
+fn a_cancel_that_arrived_too_late_records_no_reason_at_all() {
+    // The review's finding. Reading the state, dropping the guard and *then* recording the
+    // stop left a window in which the worker finished in between — and the session came out
+    // holding `UserCancelled` over a **Complete** outcome, which the Generate screen renders
+    // as *Stopped*. A user who pressed Stop a moment too late was told their finished,
+    // saveable timetable had been abandoned.
+    let life = finished();
+
+    assert!(!life.request_cancel(), "there was nothing left to stop");
+    assert_eq!(
+        life.stop_request(),
+        None,
+        "and nothing was recorded: a run nobody stopped has no stop reason"
+    );
+    assert!(
+        !life.cancel_requested(),
+        "nor is a stop pending — the engine is no longer reading the flag"
+    );
+
+    let outcome = life.outcome().expect("the result is still there");
+    assert_eq!(
+        outcome.status,
+        SolveStatus::Complete,
+        "and it is still Complete, which is the sentence the user must be shown"
+    );
+    assert_eq!(outcome.termination, Termination::Exhausted);
+}
+
+#[test]
+fn a_cancel_racing_a_finish_has_exactly_two_outcomes_and_no_third() {
+    // The interleaving the single-threaded tests cannot reach, run until one side wins each
+    // way. Whichever does, the pair must be *consistent*: a recorded cancel means the state
+    // machine admitted the request while it was still running, and a session with no recorded
+    // reason must not be claiming anybody asked.
+    //
+    // The forbidden third outcome is `request_cancel() == false` with a reason recorded,
+    // which is precisely what the unguarded version produced.
+    /// Whatever the two threads did, the pair must agree.
+    fn assert_consistent(life: &Lifecycle, accepted: bool, round: usize) {
+        if accepted {
+            assert_eq!(
+                life.stop_request(),
+                Some(StopRequest::UserCancelled),
+                "round {round}: an accepted cancel must be recorded"
+            );
+            assert!(life.cancel_requested(), "round {round}");
+        } else {
+            assert_eq!(
+                life.stop_request(),
+                None,
+                "round {round}: a refused cancel must record nothing"
+            );
+            assert!(
+                !life.cancel_requested(),
+                "round {round}: nor raise the flag"
+            );
+        }
+    }
+
+    // Both orderings are forced rather than hoped for, because a thread spawn costs far more
+    // than either call and a contended loop alone would win the same way every time.
+    let cancel_first = Lifecycle::default();
+    let accepted = cancel_first.request_cancel();
+    cancel_first.finish(a_good_outcome());
+    assert!(accepted, "a cancel before the finish is accepted");
+    assert_consistent(&cancel_first, accepted, 0);
+
+    let finish_first = finished();
+    let accepted = finish_first.request_cancel();
+    assert!(!accepted, "a cancel after the finish is refused");
+    assert_consistent(&finish_first, accepted, 1);
+    assert_eq!(
+        finish_first.outcome().expect("still there").status,
+        SolveStatus::Complete
+    );
+
+    // And then genuine contention, released from a barrier so neither call is reliably first.
+    // Which side wins is not asserted — that would be a claim about the scheduler — but the
+    // **consistency** is, and the forbidden third outcome is a refused cancel that recorded a
+    // reason anyway.
+    for round in 2..256 {
+        let life = Arc::new(Lifecycle::default());
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let worker = Arc::clone(&life);
+        let worker_gate = Arc::clone(&gate);
+        let handle = std::thread::spawn(move || {
+            worker_gate.wait();
+            worker.finish(a_good_outcome());
+        });
+
+        gate.wait();
+        let accepted = life.request_cancel();
+        handle.join().expect("the worker thread finishes");
+
+        assert_consistent(&life, accepted, round);
+        assert_eq!(
+            life.phase(),
+            SessionPhase::Finished,
+            "round {round}: the worker is the only thing that leaves Running, and it ran"
+        );
+    }
+}
+
+#[test]
 fn a_worker_finishing_after_a_cancel_still_records_what_it_found() {
     // The real interleaving: the user cancels, the engine notices between steps, and the run
     // returns `Cancelled` with whatever it had placed.

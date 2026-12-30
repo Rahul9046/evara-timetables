@@ -227,6 +227,21 @@ export function describeTimetableError(error: unknown): string {
 }
 
 /**
+ * Whether the backend has no record of this run.
+ *
+ * `notFound` is the one failure that means *stop waiting*: the session was discarded, or the
+ * campus file it belonged to was closed. Nothing further is coming and nothing is wrong.
+ *
+ * Kept apart from every other rejection on purpose. A screen that treated them alike would
+ * answer an unexpected backend failure by quietly going idle, which looks identical to a
+ * finished run and tells the user nothing they can act on — the same class of defect as
+ * waiting for ever on an event that already fired.
+ */
+export function isGenerationMissing(error: unknown): boolean {
+  return isSetupError(error) && error.kind === "notFound";
+}
+
+/**
  * Whether a save was refused because a scheduling input moved.
  *
  * The one refusal with a remedy the screen can offer: **generate again**. Nothing was saved,
