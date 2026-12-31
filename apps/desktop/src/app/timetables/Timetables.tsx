@@ -209,25 +209,39 @@ export function Timetables(props: {
 
   return (
     <div className="ttScreen">
-      <h2>Timetables</h2>
+      {/*
+        The heading carries the count rather than repeating the tab above it. "Timetables"
+        under a tab reading "Saved timetables", above a button reading "Generate a
+        timetable" beside a tab reading "Generate", was three statements of one fact and a
+        band of vertical space each. The count is the one thing none of them said.
+      */}
+      <h2>
+        Saved timetables
+        {list !== null && list.length > 0 ? (
+          <span className="ttCount"> · {list.length}</span>
+        ) : null}
+      </h2>
       {error === null ? null : <Banner tone="error">{error}</Banner>}
       {printing.error === null ? null : (
         <Banner tone="error">{printing.error}</Banner>
       )}
 
-      <div className="ttActions">
-        <button type="button" className="primary" onClick={onGenerate}>
-          Generate a timetable
-        </button>
-      </div>
-
       {list === null ? (
         <Loading what="this timetable" />
       ) : list.length === 0 ? (
-        <p className="ttEmpty">
-          {schoolName} has no saved timetable yet. Generating one does not replace anything —
-          every timetable you save is kept alongside the others.
-        </p>
+        <>
+          <p className="ttEmpty">
+            {schoolName} has no saved timetable yet. Generating one does not replace anything
+            — every timetable you save is kept alongside the others.
+          </p>
+          {/* The one place the action is worth a button of its own: there is nothing else
+              on the screen, so the tab above is not where somebody is looking. */}
+          <div className="ttActions">
+            <button type="button" className="primary" onClick={onGenerate}>
+              Generate a timetable
+            </button>
+          </div>
+        </>
       ) : (
         <div className="ttScroll">
           <table className="ttListTable">

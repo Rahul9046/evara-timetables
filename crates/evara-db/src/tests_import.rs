@@ -1732,6 +1732,166 @@ fn two_rows_of_the_same_lesson_shape_are_still_a_duplicate() {
 }
 
 #[test]
+fn a_plan_counts_the_records_its_rows_write_as_well_as_the_rows() {
+    // The MVP acceptance finding: 54 lesson-occurrence rows became 126 lessons, and the
+    // summary said "54 created". Both figures are true about different things, so both are
+    // carried -- `create` is rows, `records` is what the executor will actually write.
+    let mut fixture = Fixture::new();
+    let north = fixture.north;
+    let maths = fixture.subject(north, "Mathematics", "MAT");
+    let course = fixture.course(north, maths, "Year 9 Mathematics", "9MAT");
+    fixture.section(north, course, "A", "9MAT-A");
+    fixture.section(north, course, "B", "9MAT-B");
+
+    let fields = [
+        "courseCode",
+        "sectionCode",
+        "durationPeriods",
+        "occurrences",
+    ];
+    let map = mapping(&fields);
+    let file = table(
+        &fields,
+        &[&["9MAT", "9MAT-A", "1", "4"], &["9MAT", "9MAT-B", "2", "3"]],
+    );
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::Activities, &file, &map, &[])
+        .expect("plan");
+    assert_eq!(plan.counts.create, 2, "two rows create something");
+    assert_eq!(
+        plan.counts.records, 7,
+        "and they write four lessons and three"
+    );
+    assert!(plan.counts.rows_differ_from_records());
+
+    let summary = fixture
+        .db()
+        .import()
+        .apply(
+            north,
+            ImportKind::Activities,
+            &file,
+            &map,
+            &[],
+            &plan.fingerprint,
+        )
+        .expect("apply");
+    assert_eq!(summary.created, 2);
+    assert_eq!(summary.records_created, 7);
+    // And the figure is the truth about the database rather than a second guess at it.
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM activity"), 7);
+}
+
+#[test]
+fn for_every_other_kind_a_row_is_a_record_and_the_two_figures_agree() {
+    // The distinction above exists for one kind. Everywhere else a second figure would be
+    // noise, and the screen asks `rows_differ_from_records` before showing one.
+    let mut fixture = Fixture::new();
+    let north = fixture.north;
+
+    let fields = ["code", "givenName", "familyName"];
+    let map = mapping(&fields);
+    let file = table(
+        &fields,
+        &[&["T-1", "Ada", "Lovelace"], &["T-2", "Grace", "Hopper"]],
+    );
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::Teachers, &file, &map, &[])
+        .expect("plan");
+    assert_eq!(plan.counts.create, 2);
+    assert_eq!(plan.counts.records, 2);
+    assert!(!plan.counts.rows_differ_from_records());
+}
+
+#[test]
+fn a_conflicted_row_says_which_fields_differ_and_what_both_sides_hold() {
+    // A conflict used to say only "the file disagrees with what Evara holds", which is not
+    // something a reviewer can choose between -- and the four answers beside it were asking
+    // them to. The difference list is what makes that a decision rather than a coin toss.
+    let mut fixture = Fixture::new();
+    let north = fixture.north;
+
+    let fields = ["code", "givenName", "familyName", "email"];
+    let map = mapping(&fields);
+    let first = table(&fields, &[&["T-1", "Ada", "Lovelace", "ada@example.test"]]);
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::Teachers, &first, &map, &[])
+        .expect("plan");
+    fixture
+        .db()
+        .import()
+        .apply(
+            north,
+            ImportKind::Teachers,
+            &first,
+            &map,
+            &[],
+            &plan.fingerprint,
+        )
+        .expect("apply");
+
+    // The same code, a different given name and a different address.
+    let second = table(
+        &fields,
+        &[&["T-1", "Augusta", "Lovelace", "a.l@example.test"]],
+    );
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::Teachers, &second, &map, &[])
+        .expect("plan again");
+    assert_eq!(plan.counts.conflict, 1, "{:?}", plan.rows);
+
+    let row = &plan.rows[0];
+    let named: Vec<&str> = row
+        .differences
+        .iter()
+        .map(|difference| difference.field.as_str())
+        .collect();
+    assert!(named.contains(&"givenName"), "{named:?}");
+    assert!(named.contains(&"email"), "{named:?}");
+
+    let given = row
+        .differences
+        .iter()
+        .find(|difference| difference.field == "givenName")
+        .expect("the given name");
+    assert_eq!(given.existing.as_deref(), Some("Ada"));
+    assert_eq!(given.incoming.as_deref(), Some("Augusta"));
+
+    // A field the file agrees with is absent, and so is the school -- an identifier in a
+    // list whose whole purpose is legibility is noise.
+    assert!(!named.contains(&"familyName"), "{named:?}");
+    assert!(!named.contains(&"schoolId"), "{named:?}");
+}
+
+#[test]
+fn a_row_that_creates_something_has_nothing_to_compare_and_says_so_by_being_empty() {
+    let mut fixture = Fixture::new();
+    let north = fixture.north;
+
+    let fields = ["code", "givenName", "familyName"];
+    let map = mapping(&fields);
+    let file = table(&fields, &[&["T-1", "Ada", "Lovelace"]]);
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::Teachers, &file, &map, &[])
+        .expect("plan");
+
+    assert_eq!(plan.rows[0].action, RowAction::Create);
+    assert_eq!(plan.rows[0].differences, Vec::new());
+}
+
+#[test]
 fn activities_are_counted_to_a_target_and_never_deleted() {
     let mut fixture = Fixture::new();
     let north = fixture.north;

@@ -101,7 +101,7 @@ function row(
 }
 
 function counts(over: Record<string, number> = {}): Record<string, number> {
-  return {
+  const base = {
     create: 0,
     update: 0,
     unchanged: 0,
@@ -111,6 +111,9 @@ function counts(over: Record<string, number> = {}): Record<string, number> {
     warnings: 0,
     ...over,
   };
+  // One row is one record for every kind but lesson occurrences, so `records` follows
+  // `create` unless a fixture says otherwise. A test about the difference sets it.
+  return { records: base.create, ...base, ...over };
 }
 
 /** One planned sheet. */
@@ -169,6 +172,7 @@ function summary(over: Record<string, unknown> = {}): Record<string, unknown> {
       {
         kind: "courses",
         created: 1,
+        recordsCreated: 1,
         updated: 0,
         unchanged: 0,
         skipped: 0,
@@ -179,6 +183,7 @@ function summary(over: Record<string, unknown> = {}): Record<string, unknown> {
       {
         kind: "classSections",
         created: 1,
+        recordsCreated: 1,
         updated: 0,
         unchanged: 0,
         skipped: 0,
@@ -189,6 +194,7 @@ function summary(over: Record<string, unknown> = {}): Record<string, unknown> {
     ],
     absent: ["classGroups"],
     created: 2,
+    recordsCreated: 2,
     updated: 0,
     unchanged: 0,
     skipped: 0,
@@ -306,10 +312,13 @@ describe("an absent sheet is not an error", () => {
     await user.click(screen.getByRole("button", { name: /^Preview every sheet/ }));
 
     // The kind is in a `<strong>` inside the sentence, so the match is over the paragraph.
+    // "Class groups", not `classGroups`: the serde spelling is an internal name and was
+    // reaching the screen unchanged.
     const absent = await screen.findByText(
       (_text, node) =>
         node?.tagName === "P" &&
-        (node.textContent ?? "") === "classGroups — no sheet in this file.",
+        (node.textContent ?? "") ===
+          "Class groups — no sheet in this file, so nothing changes for it.",
     );
     expect(absent).toBeTruthy();
   });
@@ -323,7 +332,7 @@ describe("an absent sheet is not an error", () => {
     await user.click(await screen.findByRole("button", { name: /^Import 2 records/ }));
 
     expect(
-      await screen.findByText(/The workbook had no sheet for: classGroups/),
+      await screen.findByText(/The workbook had no sheet for: Class groups/),
     ).toBeTruthy();
   });
 });
@@ -363,12 +372,58 @@ describe("preview is a separate press from apply", () => {
   });
 });
 
+describe("rows in the file and records in the campus", () => {
+  it("says both figures when a sheet's rows are not its records", async () => {
+    // The acceptance finding: 54 lesson-occurrence rows become 126 lessons, because ADR
+    // 0029 stores one row per occurrence. Reporting "54 created" is right about the rows
+    // and useless about the school, so both are carried.
+    const user = await withFile({
+      workbook_preview: () => ({
+        schoolId: SCHOOL.id,
+        sheets: [
+          sheetPlan("activities", [row(2, "create", "7A/MATH — 4 × 1 period")], {
+            create: 54,
+            records: 126,
+          }),
+        ],
+        counts: counts({ create: 54, records: 126 }),
+        fingerprint: "fp-expanding",
+      }),
+    });
+    await user.click(screen.getByRole("button", { name: /^Preview every sheet/ }));
+
+    expect(
+      await screen.findByText(/Those 54 rows become/, { selector: "p" }),
+    ).toBeTruthy();
+    // And the button commits to the records, not to the rows.
+    expect(screen.getByRole("button", { name: /^Import 126 records$/ })).toBeTruthy();
+  });
+
+  it("says one figure when they are the same, which is most kinds", async () => {
+    const user = await withFile({ workbook_preview: () => cleanPlan() });
+    await user.click(screen.getByRole("button", { name: /^Preview every sheet/ }));
+
+    await screen.findByRole("button", { name: /^Import 2 records$/ });
+    expect(screen.queryByText(/Evara stores one record per lesson/)).toBeNull();
+  });
+
+  it("names each sheet as a person reads it, never by its serde spelling", async () => {
+    const user = await withFile({ workbook_preview: () => cleanPlan() });
+    await user.click(screen.getByRole("button", { name: /^Preview every sheet/ }));
+
+    expect(
+      await screen.findByText(/^Class sections — /, { selector: "summary" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/classSections/)).toBeNull();
+  });
+});
+
 describe("one sheet's unanswered row blocks the whole workbook", () => {
   it("disables Apply and puts the reason where it can be read", async () => {
     const user = await withFile({ workbook_preview: () => conflictedPlan() });
     await user.click(screen.getByRole("button", { name: /^Preview every sheet/ }));
 
-    const apply = await screen.findByRole("button", { name: /^Import 1 records/ });
+    const apply = await screen.findByRole("button", { name: /^Import 1 record$/ });
     expect(apply.hasAttribute("disabled")).toBe(true);
     // Not only a colour: a disabled button with no stated reason is a dead end.
     expect(apply.getAttribute("title")).toMatch(/still need attention/);
@@ -380,8 +435,8 @@ describe("one sheet's unanswered row blocks the whole workbook", () => {
     const user = await withFile({ workbook_preview: () => conflictedPlan() });
     await user.click(screen.getByRole("button", { name: /^Preview every sheet/ }));
 
-    await screen.findByRole("button", { name: /^Import 1 records/ });
-    await user.click(screen.getByRole("button", { name: /^Import 1 records/ }));
+    await screen.findByRole("button", { name: /^Import 1 record$/ });
+    await user.click(screen.getByRole("button", { name: /^Import 1 record$/ }));
 
     expect(callsTo("workbook_apply")).toHaveLength(0);
   });

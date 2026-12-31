@@ -102,6 +102,15 @@ export function DataTable<T extends { id: string }>(props: {
   onDelete: (row: T) => void;
   /** Marks the row currently being edited. */
   activeId?: string | null;
+  /**
+   * Marks the row whose detail the panels below are showing.
+   *
+   * Different from {@link activeId}, and both can be set at once: *being edited* is about
+   * the form above the table, *selected* is about the panels under it. A row action that
+   * changed what a panel two screens down was about, and gave the table itself no sign it
+   * had done anything, is the feedback gap manual acceptance testing reported.
+   */
+  selectedId?: string | null;
   /** Extra buttons, rendered before Edit. See {@link RowAction}. */
   rowActions?: readonly RowAction<T>[];
   /** Why this row cannot be edited from here, when it cannot. */
@@ -116,6 +125,7 @@ export function DataTable<T extends { id: string }>(props: {
     onEdit,
     onDelete,
     activeId,
+    selectedId,
     rowActions,
     editBlockedBy,
   } = props;
@@ -138,7 +148,27 @@ export function DataTable<T extends { id: string }>(props: {
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.id} className={row.id === activeId ? "editing" : undefined}>
+            <tr
+              key={row.id}
+              className={
+                [
+                  row.id === activeId ? "editing" : "",
+                  row.id === selectedId ? "selected" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ") || undefined
+              }
+              /*
+                Deliberately **not** `aria-selected`. It is permitted on a row inside a
+                `grid` or a `treegrid` and not inside a plain `table`, so putting it here
+                would be a new violation rather than an improvement.
+                
+                The mark is for a reader who can see the table. A reader who cannot is
+                taken to the panel instead — `useRevealPanel` moves focus there and the
+                panel is named after the row — which answers the same question without
+                misusing an attribute.
+              */
+            >
               {columns.map((column) => (
                 <td key={column.header} className={column.numeric ? "num" : undefined}>
                   {column.render(row)}
@@ -327,10 +357,30 @@ export function ConfirmDialog(props: {
   );
 }
 
-/** A labelled group within a section. */
-export function Panel(props: { title: string; note?: ReactNode; children: ReactNode }) {
+/**
+ * A labelled group within a section.
+ *
+ * `panelRef` and `focusable` exist for the screens where a row action in the table above
+ * says which row *this* panel is now about — see `useRevealPanel`, which owns the ref and
+ * the behaviour. A panel that is not a target of one passes neither and is unchanged: it
+ * stays out of the tab order and out of the accessibility tree's list of regions.
+ */
+export function Panel(props: {
+  title: string;
+  note?: ReactNode;
+  children: ReactNode;
+  /** Set by {@link useRevealPanel} so a row action can bring this panel to the reader. */
+  panelRef?: React.Ref<HTMLElement>;
+  /** Makes the panel a focus target, which is what `panelRef`'s `reveal` needs. */
+  focusable?: boolean;
+}) {
   return (
-    <section className="subPanel">
+    <section
+      className="subPanel"
+      ref={props.panelRef}
+      tabIndex={props.focusable === true ? -1 : undefined}
+      aria-label={props.focusable === true ? props.title : undefined}
+    >
       <h3>{props.title}</h3>
       {props.note && <p className="muted">{props.note}</p>}
       {props.children}

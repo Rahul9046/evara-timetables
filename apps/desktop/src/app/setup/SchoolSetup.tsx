@@ -363,7 +363,16 @@ export const SECTIONS: readonly Section[] = [
     blurb: "Bring a spreadsheet of records into this school",
     needsSchool: true,
     render: (school, context) => (
-      <ImportData school={school} initialKind={context.pendingImportKind} />
+      <ImportData
+        school={school}
+        initialKind={context.pendingImportKind}
+        destinationFor={(kind) => {
+          const section = sectionForKind(kind);
+          return section === null
+            ? null
+            : { label: section.label, onOpen: () => context.openSection(section.id) };
+        }}
+      />
     ),
   },
   // Beside the one-kind import rather than inside it: the workbook has three steps where the
@@ -377,6 +386,23 @@ export const SECTIONS: readonly Section[] = [
     render: (school) => <LessonWorkbook school={school} />,
   },
 ];
+
+/**
+ * Which section a record type's records can be seen on, once they are imported.
+ *
+ * Read off `SECTIONS[].bulk` rather than written a second time, so a kind that moves
+ * sections moves here with it and a kind added to the engine cannot be given a wrong
+ * answer here by omission — `the_bulk_actions_cover_every_importable_kind` already proves
+ * the union is complete.
+ *
+ * It exists for the end of an import: the records are somewhere, that somewhere is one
+ * click away, and leaving the reader to find it was the last avoidable step of a long
+ * workflow.
+ */
+export function sectionForKind(kind: ImportKind): { id: string; label: string } | null {
+  const found = SECTIONS.find((section) => section.bulk?.includes(kind));
+  return found ? { id: found.id, label: found.label } : null;
+}
 
 /**
  * Chooses which school the sections below are about.

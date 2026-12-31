@@ -69,7 +69,11 @@ describe("the unverified counts", () => {
         }}
       />,
     );
-    expect(screen.getByText(/3 pairs of student groups have not been declared disjoint/)).toBeTruthy();
+    expect(screen.getByText(/3 pairs of student groups may share students/)).toBeTruthy();
+    // And the remedy is beside it rather than inside the same sentence.
+    expect(
+      screen.getByText(/Answer .do its subdivisions share students\?. on the parent groups/),
+    ).toBeTruthy();
     expect(screen.getByText(/2 lessons have no expected attendance/)).toBeTruthy();
     expect(screen.getByText(/Evara cannot compare the two schools' timetables/)).toBeTruthy();
     expect(screen.getByText(/4 stored availability restrictions/)).toBeTruthy();

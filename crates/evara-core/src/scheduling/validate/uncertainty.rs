@@ -161,13 +161,21 @@ pub(super) fn shared_entity_count(problem: &Problem) -> usize {
 // Indeterminate group overlap — ADR 0035 §6
 // =======================================================================================
 
-/// Group pairs nothing settles, reported as arithmetic.
+/// Group pairs nothing settles, reported as arithmetic and a sample.
 ///
-/// # One finding, not one per pair
+/// # One finding, not one per pair — and a bounded list inside it
 ///
-/// ADR 0035 §6 is explicit that a list of pairs is the wrong report — a modest school has
-/// hundreds — and that the right one is *"a count plus the number of answers that would clear
-/// it"*. So this is a single aggregate finding about the school.
+/// ADR 0035 §6 is explicit that a list of *every* pair is the wrong report — a modest school
+/// has hundreds — and that the right one is *"a count plus the number of answers that would
+/// clear it"*. That still holds, and this is still a single aggregate finding.
+///
+/// What it adds is a **bounded sample of the pairs that can actually collide**:
+/// [`reachable_indeterminate_pairs`] keeps only pairs where both groups are in some class
+/// section's audience, because a pair no lesson is taught to cannot be timetabled together
+/// and naming it would send a school to look at something that does not matter. At most
+/// [`NAMED_PAIRS`] are named and the rest are counted. The arithmetic answers *"how big is
+/// this?"*; the sample answers *"which groups do I go and look at?"*, and a school told
+/// only the first has no way to begin.
 ///
 /// # What the second number is, and what it is not
 ///
@@ -194,27 +202,57 @@ fn indeterminate_overlap(pass: &Pass<'_>, report: &mut DiagnosticReport) {
 
     let unanswered = unanswered_declarations(pass.problem);
     let school = &pass.problem.context.school;
+    let reachable = reachable_indeterminate_pairs(pass.problem);
 
-    let arithmetic = if unanswered.is_empty() {
+    // What to go and look at. Named before the arithmetic, because the arithmetic is
+    // context for the list rather than the other way round.
+    let named: Vec<String> = reachable
+        .iter()
+        .take(NAMED_PAIRS)
+        .map(|(a, b)| {
+            format!(
+                "{} and {}",
+                pass.problem.groups[a.get()].name,
+                pass.problem.groups[b.get()].name
+            )
+        })
+        .collect();
+    let unnamed = reachable.len().saturating_sub(named.len());
+
+    let which = if named.is_empty() {
+        // Every undecided pair is between groups no lesson is taught to. Real, and not
+        // worth sending anybody to look at, so the finding says so instead of listing them.
+        String::from("No lesson is taught to both halves of any of them yet.")
+    } else {
+        let listed = named.join("; ");
+        if unnamed == 0 {
+            format!("Lessons are taught to both halves of: {listed}.")
+        } else {
+            format!("Lessons are taught to both halves of: {listed}; and {unnamed} more.")
+        }
+    };
+
+    let fix = if unanswered.is_empty() {
         // Every parent with children has answered, and pairs remain. Those pairs have no
-        // common parent to declare about — ADR 0035 truth table 17: two groups in different
+        // common parent to declare about -- ADR 0035 truth table 17: two groups in different
         // year groups share no ancestor, and *unrelated is not disjoint*. So no declaration
         // can settle them and saying "answer a declaration" would send the user to a field
         // that cannot help.
-        "Every parent group has already answered, so the pairs that remain are ones with no \
-         common parent to declare about. Only the memberships themselves would settle those."
-            .to_owned()
+        String::from(
+            "No declaration can settle these — they have no parent group in common — so \
+             only the memberships themselves will.",
+        )
     } else {
-        let names: Vec<String> = unanswered
+        let parents: Vec<String> = unanswered
             .iter()
-            .take(4)
+            .take(NAMED_PAIRS)
             .map(|ix| pass.problem.groups[ix.get()].name.clone())
             .collect();
-        let more = unanswered.len().saturating_sub(names.len());
+        let more = unanswered.len().saturating_sub(parents.len());
         let listed = if more == 0 {
-            and_list(&names)
+            and_list(&parents)
         } else {
-            format!("{}, and {more} more", names.join(", "))
+            format!("{}, and {more} more", parents.join(", "))
         };
         // The arithmetic ADR 0038 deferred, now that rule 6 exists to produce it. Still
         // "would settle" rather than "resolves": the figure is exact for the hypothesis that
@@ -225,48 +263,44 @@ fn indeterminate_overlap(pass: &Pass<'_>, report: &mut DiagnosticReport) {
             &pass.problem.overlap,
         );
         let effect = if settled == 0 {
-            String::from(
-                "would narrow this; some pairs may still need membership information as well.",
-            )
+            String::from("would narrow this; some pairs need membership information as well.")
         } else if settled == pairs {
             String::from("would settle all of them.")
         } else {
             format!(
-                "would settle {settled} of them; the other {} have no common parent to \
-                 declare about, so only the memberships themselves will settle those.",
+                "would settle {settled} of them; memberships settle the other {}.",
                 pairs - settled
             )
         };
-        format!(
-            "Answering \"do these groups share students?\" on {} parent group{} — {listed} — \
-             {effect}",
-            unanswered.len(),
-            if unanswered.len() == 1 { "" } else { "s" }
-        )
+        format!("Answering “do these share students?” on {listed} {effect}")
     };
 
     let mut finding = Diagnostic::new(
         DiagnosticCode::GroupOverlapIndeterminate,
         EntityRef::new(EntityKind::School, school.id, school.name.clone()),
         format!(
-            "{pairs} pair{} of {}'s student groups cannot be compared: Evara does not know \
-             whether they share students. Until they can be, lessons for those groups may be \
-             timetabled at the same time. {arithmetic}",
+            "{pairs} pair{} of {}'s student groups may share students — Evara has not \
+             been told. Lessons for a pair that does may be timetabled at the same time. \
+             {which}",
             if pairs == 1 { "" } else { "s" },
             school.name
         ),
     )
-    .with_remedy(if unanswered.is_empty() {
-        // No parent is left to answer, so the only lever is the memberships themselves.
-        "Record the memberships of the groups involved, so Evara can see which students \
-         they share."
-            .to_owned()
-    } else {
-        "Answer whether each parent group's children share students, or record the \
-         memberships that settle it."
-            .to_owned()
-    });
-    for ix in unanswered.iter().take(8) {
+    .with_remedy(fix);
+
+    // The groups a reader would go and open. The pairs first, because those are the ones
+    // the message named; the parents that could answer for them after.
+    for (a, b) in reachable.iter().take(NAMED_PAIRS) {
+        for ix in [a, b] {
+            let group = &pass.problem.groups[ix.get()];
+            finding = finding.with_related(EntityRef::new(
+                EntityKind::StudentGroup,
+                group.id,
+                group.name.clone(),
+            ));
+        }
+    }
+    for ix in unanswered.iter().take(NAMED_PAIRS) {
         let group = &pass.problem.groups[ix.get()];
         finding = finding.with_related(EntityRef::new(
             EntityKind::StudentGroup,
@@ -275,6 +309,55 @@ fn indeterminate_overlap(pass: &Pass<'_>, report: &mut DiagnosticReport) {
         ));
     }
     push(report, finding);
+}
+
+/// How many undecided pairs are named before the rest are counted.
+///
+/// Four, not forty. The list exists so a school knows where to start, and a message that
+/// scrolls is one nobody reads — which is the failure ADR 0035 §6 refused a full list to
+/// avoid, and it is not avoided by making the list merely shorter than "hundreds".
+const NAMED_PAIRS: usize = 4;
+
+/// Undecided pairs that a timetable could actually place together.
+///
+/// Both halves have to be in some class section's audience: a pair of groups nothing is
+/// taught to cannot collide, so it is undecided and harmless, and naming it would spend the
+/// reader's attention on a question with no consequence. This is the same filter
+/// `evara_solver` applies when it counts `indeterminate_student_pairs` for a finished
+/// timetable, so the pre-flight finding and the timetable's own disclosure are about the
+/// same set rather than two different ones.
+///
+/// Ordered by group index on both axes, so the sample a school is shown is stable across
+/// runs rather than depending on iteration order.
+fn reachable_indeterminate_pairs(problem: &Problem) -> Vec<(GroupIx, GroupIx)> {
+    let mut taught: Vec<bool> = vec![false; problem.groups.len()];
+    for section in &problem.sections {
+        for group in &section.audience {
+            if let Some(flag) = taught.get_mut(group.get()) {
+                *flag = true;
+            }
+        }
+    }
+
+    let mut found = Vec::new();
+    for a in 0..problem.groups.len() {
+        if !taught.get(a).copied().unwrap_or(false) {
+            continue;
+        }
+        for b in (a + 1)..problem.groups.len() {
+            if !taught.get(b).copied().unwrap_or(false) {
+                continue;
+            }
+            let (left, right) = (
+                GroupIx::new(u32::try_from(a).unwrap_or(u32::MAX)),
+                GroupIx::new(u32::try_from(b).unwrap_or(u32::MAX)),
+            );
+            if !problem.overlap.get(left, right).is_decided() {
+                found.push((left, right));
+            }
+        }
+    }
+    found
 }
 
 /// Parent groups that have children and have not answered whether those children overlap.

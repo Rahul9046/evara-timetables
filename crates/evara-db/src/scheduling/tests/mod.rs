@@ -719,16 +719,40 @@ fn an_indeterminate_relation_produces_one_aggregate_warning() {
         "it carries the arithmetic: {}",
         finding.message
     );
+    let said = format!(
+        "{} {}",
+        finding.message,
+        finding.remedy.as_deref().unwrap_or("")
+    );
     assert!(
-        finding.message.contains("would settle")
-            || finding.message.contains("would narrow")
-            || finding.message.contains("already answered"),
-        "and says what answering buys, now that rule 6 can predict it: {}",
+        said.contains("would settle")
+            || said.contains("would narrow")
+            || said.contains("No declaration can settle"),
+        "and says what answering buys, now that rule 6 can predict it: {said}"
+    );
+    assert!(
+        !said.contains("resolves"),
+        "a prediction about a hypothesis, not a promise: {said}"
+    );
+
+    // The pairs a school would go and look at, named rather than only counted. All six
+    // undecided pairs are between groups a lesson is taught to, so four are named and the
+    // other two are summarised -- the bound is what keeps the sentence readable.
+    assert!(
+        finding.message.contains("9-Fre-1 and 9-Mat-1"),
+        "it names the pairs that can actually collide: {}",
         finding.message
     );
     assert!(
-        !finding.message.contains("resolves"),
-        "a prediction about a hypothesis, not a promise: {}",
+        finding.message.contains("and 2 more"),
+        "and counts the ones it did not name rather than listing all six: {}",
+        finding.message
+    );
+    // "Year 9" is in no section's audience, so its four pairs are undecided and harmless.
+    // Naming them would send a school to look at a question with no consequence.
+    assert!(
+        !finding.message.contains("Year 9 and"),
+        "a pair no lesson is taught to is not worth naming: {}",
         finding.message
     );
 }

@@ -267,9 +267,9 @@ fn lessons() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
 /// crosses, but a cell is what a sample row is made of.
 fn spreadsheet_import() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
     use evara_core::import::{
-        Choice, ColumnMapping, FieldSpec, ImportFingerprint, ImportGroup, ImportKind, ImportPlan,
-        ImportSummary, PlanCounts, PlannedRow, RowAction, RowDecision, RowFinding, Severity,
-        SheetPlan, SourceCell, SourceRow, WorkbookPlan, WorkbookSummary,
+        Choice, ColumnMapping, FieldDifference, FieldSpec, ImportFingerprint, ImportGroup,
+        ImportKind, ImportPlan, ImportSummary, PlanCounts, PlannedRow, RowAction, RowDecision,
+        RowFinding, Severity, SheetPlan, SourceCell, SourceRow, WorkbookPlan, WorkbookSummary,
     };
     use evara_desktop_lib::commands::import::{
         ExportPreparedView, ImportKindView, ImportSourceView, SampleRow, TemplateKindFormat,
@@ -291,6 +291,7 @@ fn spreadsheet_import() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, Stri
         PlanCounts,
         RowAction,
         RowFinding,
+        FieldDifference,
         Severity,
         ImportFingerprint,
         // What the user decides about a row the planner would not decide alone.

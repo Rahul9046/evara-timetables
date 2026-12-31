@@ -205,6 +205,7 @@ impl Import<'_> {
             Ok(ImportSummary {
                 kind,
                 created: plan.counts.create,
+                records_created: plan.counts.records,
                 updated: plan.counts.update,
                 unchanged: plan.counts.unchanged,
                 skipped: plan.counts.skipped,
@@ -541,6 +542,22 @@ impl SeenKeys {
 /// Assembles the planned rows into a plan, counting as it goes.
 fn assemble(request: &Request<'_>, built: Vec<Built>) -> ImportPlan {
     let mut counts = PlanCounts::default();
+
+    // Records before rows, because the figures part company here and only the intent knows
+    // by how much. One creating row is one record for twenty-nine of the thirty kinds; an
+    // `Activities` row is as many as the section is short of, because ADR 0029 stores one
+    // row per occurrence. Counted from the intent rather than from the row's wording, so
+    // the figure cannot drift from what the executor will actually write.
+    for item in &built {
+        if item.row.action != RowAction::Create {
+            continue;
+        }
+        counts.records += match &item.intent {
+            Some(Intent::AddOccurrences { count, .. }) => *count,
+            _ => 1,
+        };
+    }
+
     let rows: Vec<PlannedRow> = built.into_iter().map(|item| item.row).collect();
 
     for row in &rows {
@@ -1689,6 +1706,7 @@ fn assemble_workbook(school_id: Uuid, sheets: Vec<SheetPlan>) -> WorkbookPlan {
     let mut counts = PlanCounts::default();
     for plan in sheets.iter().filter_map(|sheet| sheet.plan.as_ref()) {
         counts.create += plan.counts.create;
+        counts.records += plan.counts.records;
         counts.update += plan.counts.update;
         counts.unchanged += plan.counts.unchanged;
         counts.skipped += plan.counts.skipped;
@@ -1710,6 +1728,7 @@ fn summarise_workbook(plan: WorkbookPlan) -> WorkbookSummary {
         sheets: Vec::new(),
         absent: Vec::new(),
         created: 0,
+        records_created: 0,
         updated: 0,
         unchanged: 0,
         skipped: 0,
@@ -1722,6 +1741,7 @@ fn summarise_workbook(plan: WorkbookPlan) -> WorkbookSummary {
             continue;
         };
         summary.created += each.counts.create;
+        summary.records_created += each.counts.records;
         summary.updated += each.counts.update;
         summary.unchanged += each.counts.unchanged;
         summary.skipped += each.counts.skipped;
@@ -1729,6 +1749,7 @@ fn summarise_workbook(plan: WorkbookPlan) -> WorkbookSummary {
         summary.sheets.push(ImportSummary {
             kind: sheet.kind,
             created: each.counts.create,
+            records_created: each.counts.records,
             updated: each.counts.update,
             unchanged: each.counts.unchanged,
             skipped: each.counts.skipped,

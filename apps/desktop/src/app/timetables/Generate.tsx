@@ -592,6 +592,15 @@ export function Generate(props: {
             </details>
           ) : null}
 
+          {/*
+            The controls on one row, and what they mean underneath it.
+
+            This was a single flex row holding two buttons, a number field and two
+            paragraphs with a 76-character measure — so the explanatory text became a
+            fourth flex item and the buttons ended up beside a wrapped block of prose
+            whose height set the row's. Buttons sit with buttons; sentences sit below
+            them, where a sentence can be as wide as it needs to be.
+          */}
           <div className="ttActions">
             <button
               type="button"
@@ -628,17 +637,17 @@ export function Generate(props: {
               />
               minutes
             </label>
-            <p className="ttSaveNote">
-              {timeLimitMinutes === 0
-                ? "Zero means no limit: generation runs until it finishes or you stop it."
-                : "A run that reaches the limit returns what it had placed, and says so."}
-            </p>
-            {validation.maySolve ? null : (
-              <p className="ttDisabledWhy">
-                Generation is unavailable until the items above are corrected.
-              </p>
-            )}
           </div>
+          <p className="ttSaveNote">
+            {timeLimitMinutes === 0
+              ? "Zero means no limit: generation runs until it finishes or you stop it."
+              : "A run that reaches the limit returns what it had placed, and says so."}
+          </p>
+          {validation.maySolve ? null : (
+            <p className="ttDisabledWhy">
+              Generation is unavailable until the items above are corrected.
+            </p>
+          )}
         </section>
       )}
 

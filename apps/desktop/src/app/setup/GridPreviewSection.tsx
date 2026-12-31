@@ -28,8 +28,20 @@
  * A stored slot is never *intrinsically* stranded: its day and its period still exist,
  * and the grid's `RESTRICT` references are what stop them being deleted. So orphans can
  * only be discovered by asking "what would this grid be if that day were gone?" — which
- * is what the "plan without" toggles do. Without them the orphan list would always be
- * empty and the removal workflow would be unreachable.
+ * is what {@link RemovalPlanner}'s toggles do. Without them the orphan list would always
+ * be empty and the removal workflow would be unreachable.
+ *
+ * ## The grid is for reading; the removal planner is for changing
+ *
+ * Those toggles used to live in every row and column heading, and the identifier of every
+ * materialised slot was printed in its cell. Both were true and neither was what a school
+ * opening this screen wanted to know, which is: *is my week the right shape, and are the
+ * slots there?* So the grid now answers that in words — Ready, Missing, Break, Excluded —
+ * and the identifiers and the impact analysis sit together behind one disclosure.
+ *
+ * Nothing about the guarantees above changed. The exclusions are the same request field,
+ * a proposal is still reversible because an excluded day keeps its row, and stranded
+ * slots are still never touched by a rebuild.
  */
 import { useCallback, useMemo, useState } from "react";
 
@@ -55,9 +67,15 @@ import {
 import { Banner, ConfirmDialog, EmptyState, Loading, Panel } from "../ui/Shell";
 import { useList, useValue } from "./useList";
 
-/** Shortens an identifier for display. The full value is in the cell's title. */
-function shortId(id: string): string {
-  return id.slice(0, 8);
+/**
+ * How a stranded slot is named in a list a user has to agree to.
+ *
+ * Its day and its period, never its identifier. A list of UUID prefixes is not something
+ * anybody can check *"delete these twelve"* against, which is the whole job of the
+ * confirmation it appears in.
+ */
+function describeSlot(grid: GridPreview, slot: { cycleDayId: string; periodId: string }): string {
+  return `${labelOfDay(grid, slot.cycleDayId)} · ${labelOfPeriod(grid, slot.periodId)}`;
 }
 
 export function GridPreviewSection(props: { school: School }) {
@@ -70,6 +88,8 @@ export function GridPreviewSection(props: { school: School }) {
   const [termId, setTermId] = useState<string | null>(null);
   const [withoutDays, setWithoutDays] = useState<readonly string[]>([]);
   const [withoutPeriods, setWithoutPeriods] = useState<readonly string[]>([]);
+  // Off by default: an identifier is what this screen protects and not what it is for.
+  const [showIds, setShowIds] = useState(false);
 
   const [message, setMessage] = useState<{ tone: "ok" | "warning" | "error"; text: string } | null>(
     null,
@@ -286,10 +306,8 @@ export function GridPreviewSection(props: { school: School }) {
             title="The grid"
             note={
               <>
-                Rows are cycle days in position order; columns are periods in position
-                order. A cell shows the identifier of the slot that exists, or that none
-                does. Use <strong>Plan without</strong> to see what removing a day or a
-                period would strand, before trying to remove it.
+                Rows are the days this school teaches on, in cycle order; columns are the
+                bell schedule's periods. Each cell says whether a lesson can go there.
               </>
             }
           >
@@ -297,8 +315,21 @@ export function GridPreviewSection(props: { school: School }) {
               grid={grid}
               withoutDays={withoutDays}
               withoutPeriods={withoutPeriods}
+              showIds={showIds}
+            />
+            <RemovalPlanner
+              grid={grid}
+              withoutDays={withoutDays}
+              withoutPeriods={withoutPeriods}
+              showIds={showIds}
               onToggleDay={(id) => toggle(withoutDays, setWithoutDays, id)}
               onTogglePeriod={(id) => toggle(withoutPeriods, setWithoutPeriods, id)}
+              onShowIds={setShowIds}
+              onClear={() => {
+                setWithoutDays([]);
+                setWithoutPeriods([]);
+                setMessage(null);
+              }}
             />
           </Panel>
 
@@ -339,11 +370,7 @@ export function GridPreviewSection(props: { school: School }) {
               <ul className="orphanList">
                 {grid.orphaned.map((slot) => (
                   <li key={slot.id ?? `${slot.cycleDayId}:${slot.periodId}`}>
-                    <code>{slot.id ? shortId(slot.id) : "?"}</code>
-                    <span>
-                      {labelOfDay(grid, slot.cycleDayId)} ·{" "}
-                      {labelOfPeriod(grid, slot.periodId)}
-                    </span>
+                    <span>{describeSlot(grid, slot)}</span>
                   </li>
                 ))}
               </ul>
@@ -413,10 +440,7 @@ export function GridPreviewSection(props: { school: School }) {
             <ul className="orphanList">
               {grid.orphaned.map((slot) => (
                 <li key={slot.id ?? `${slot.cycleDayId}:${slot.periodId}`}>
-                  <code>{slot.id ? shortId(slot.id) : "?"}</code>
-                  <span>
-                    {labelOfDay(grid, slot.cycleDayId)} · {labelOfPeriod(grid, slot.periodId)}
-                  </span>
+                  <span>{describeSlot(grid, slot)}</span>
                 </li>
               ))}
             </ul>
@@ -447,13 +471,12 @@ function GridIntro() {
 /** Materialisation status, in words before numbers. */
 function StatusPanel(props: { grid: GridPreview; excluding: boolean }) {
   const { grid, excluding } = props;
-  const missing = grid.cells.filter((cell) => cell.timeslotId === null).length;
-  const existing = grid.cells.length - missing;
+  const figures = countsOf(grid);
   const cycleComplete =
     grid.coverage.missingOrdinals.length === 0 &&
     grid.coverage.beyondDeclared.length === 0 &&
     grid.coverage.declaredDayCount >= 1;
-  const built = missing === 0 && grid.periods.length > 0;
+  const built = figures.missing === 0 && grid.periods.length > 0;
 
   return (
     <Panel title="Status">
@@ -485,16 +508,18 @@ function StatusPanel(props: { grid: GridPreview; excluding: boolean }) {
         </Banner>
       ) : built && cycleComplete ? (
         <Banner tone="ok">
-          <strong>This grid is complete.</strong> All {existing} slots exist, and the cycle
-          has a day at every one of its {grid.coverage.declaredDayCount} declared positions.
+          <strong>This grid is complete.</strong> All {figures.existing} slots exist, and
+          the cycle has a day at every one of its {grid.coverage.declaredDayCount} declared
+          positions.
         </Banner>
       ) : (
         <Banner tone="warning">
           <strong>This grid is not finished.</strong>
-          {missing > 0 && (
+          {figures.missing > 0 && (
             <>
               {" "}
-              {missing} of {grid.cells.length} cells have no slot — rebuild to create them.
+              {figures.missing} of {figures.total} slots have not been created — rebuild to
+              create them.
             </>
           )}
           {!cycleComplete && (
@@ -511,29 +536,95 @@ function StatusPanel(props: { grid: GridPreview; excluding: boolean }) {
               , so even a fully built grid would be short of those days.
             </>
           )}
+          {/*
+            The two states a reader will otherwise merge. A day the school is closed on is
+            a decision, is reported above, and is *not* part of what "not finished" means —
+            so the sentence that says the grid is unfinished says so in the same breath.
+          */}
+          {grid.nonWorkingDays.length > 0 && (
+            <>
+              {" "}
+              The {grid.nonWorkingDays.length === 1 ? "day" : "days"} the school is closed on{" "}
+              {grid.nonWorkingDays.length === 1 ? "is" : "are"} not counted here — that is a
+              choice, not a gap.
+            </>
+          )}
         </Banner>
       )}
 
+      {/*
+        What a school checks the grid against: its week, and how many lessons fit in it.
+        The two slot kinds are separate figures because only one of them can hold a lesson,
+        and a total that mixed them would make a school with long breaks look better
+        provisioned than it is.
+      */}
       <dl className="counts">
         <div>
-          <dt>Cycle days</dt>
-          <dd>{grid.days.length}</dd>
+          <dt>Working days</dt>
+          <dd>{figures.days}</dd>
+          <p className="hint">
+            {grid.nonWorkingDays.length === 0
+              ? "Every day of the cycle"
+              : `${grid.nonWorkingDays.length} closed ${
+                  grid.nonWorkingDays.length === 1 ? "day" : "days"
+                } excluded`}
+          </p>
         </div>
         <div>
-          <dt>Periods</dt>
-          <dd>{grid.periods.length}</dd>
+          <dt>Teaching slots</dt>
+          <dd>{figures.teaching}</dd>
+          <p className="hint">Where a lesson can go</p>
+        </div>
+        <div>
+          <dt>Break slots</dt>
+          <dd>{figures.breaks}</dd>
+          <p className="hint">Breaks, registration and the like</p>
         </div>
         <div>
           <dt>Slots existing</dt>
-          <dd>{existing}</dd>
+          <dd>{figures.existing}</dd>
+          <p className="hint">Already created</p>
         </div>
         <div>
           <dt>Slots missing</dt>
-          <dd className={missing > 0 ? "bad" : undefined}>{missing}</dd>
+          <dd className={figures.missing > 0 ? "bad" : undefined}>{figures.missing}</dd>
+          <p className="hint">{figures.missing > 0 ? "Rebuild creates these" : "None"}</p>
         </div>
       </dl>
     </Panel>
   );
+}
+
+/**
+ * The five figures the status panel reports.
+ *
+ * Arithmetic over the projection the backend already sent, not a second opinion about it:
+ * `days` is the axis the backend narrowed to the working week, and `isTeaching` is the
+ * period's own kind, carried on cells that do not exist yet precisely so a missing teaching
+ * slot can be told from a missing break.
+ */
+function countsOf(grid: GridPreview): {
+  days: number;
+  teaching: number;
+  breaks: number;
+  existing: number;
+  missing: number;
+  total: number;
+} {
+  let teaching = 0;
+  let existing = 0;
+  for (const cell of grid.cells) {
+    if (cell.isTeaching) teaching += 1;
+    if (cell.timeslotId !== null) existing += 1;
+  }
+  return {
+    days: grid.days.length,
+    teaching,
+    breaks: grid.cells.length - teaching,
+    existing,
+    missing: grid.cells.length - existing,
+    total: grid.cells.length,
+  };
 }
 
 /** Preserved / new / orphaned, as the plan reports them. */
@@ -560,15 +651,32 @@ function PlanSummary(props: { grid: GridPreview }) {
   );
 }
 
-/** The grid itself, with per-axis exclusion toggles. */
+/**
+ * The grid itself.
+ *
+ * ## No identifiers, and no controls in the headers
+ *
+ * Every cell used to print the first eight characters of a timeslot's UUID. That is the
+ * thing this screen exists to protect — a stable identifier — but it is not a thing a
+ * reader can do anything with, and forty of them is forty pieces of noise over the one
+ * fact a cell actually carries: whether a lesson can go there. The identifiers are still
+ * reachable, behind {@link RemovalPlanner}'s own toggle, for the rare case of matching a
+ * slot against something outside Evara.
+ *
+ * The per-axis **Plan without** buttons have gone the same way, into
+ * {@link RemovalPlanner}. They are an impact analysis for a removal somebody is
+ * considering — a once-a-year action — and putting one in every row and column heading
+ * made the ordinary reading of the grid harder every other day of the year. Nothing about
+ * the workflow changed: the exclusions are the same request field, the proposal is still
+ * reversible, and stranded slots are still protected.
+ */
 function GridTable(props: {
   grid: GridPreview;
   withoutDays: readonly string[];
   withoutPeriods: readonly string[];
-  onToggleDay: (id: string) => void;
-  onTogglePeriod: (id: string) => void;
+  showIds: boolean;
 }) {
-  const { grid, withoutDays, withoutPeriods, onToggleDay, onTogglePeriod } = props;
+  const { grid, withoutDays, withoutPeriods, showIds } = props;
 
   if (grid.days.length === 0 || grid.periods.length === 0) {
     return (
@@ -599,19 +707,12 @@ function GridTable(props: {
               >
                 <span className="axisLabel">{period.label}</span>
                 <span className="axisDetail">
-                  #{period.ordinal} · {period.startsAt}–{period.endsAt}
+                  {period.startsAt}–{period.endsAt}
                 </span>
-                <span className="axisDetail">
-                  {period.kind === "TEACHING" ? "teaching" : period.kind.toLowerCase()}
-                </span>
-                <button
-                  type="button"
-                  className="linkish"
-                  aria-pressed={withoutPeriods.includes(period.id)}
-                  onClick={() => onTogglePeriod(period.id)}
-                >
-                  {withoutPeriods.includes(period.id) ? "Include" : "Plan without"}
-                </button>
+                <span className="axisDetail">{PERIOD_KIND[period.kind] ?? "Other"}</span>
+                {withoutPeriods.includes(period.id) && (
+                  <span className="axisFlag">Excluded from the proposal</span>
+                )}
               </th>
             ))}
           </tr>
@@ -623,20 +724,16 @@ function GridTable(props: {
               <tr key={day.id} className={dayExcluded ? "excluded" : undefined}>
                 <th scope="row">
                   <span className="axisLabel">{day.label}</span>
-                  <span className="axisDetail">position {day.ordinal}</span>
-                  <button
-                    type="button"
-                    className="linkish"
-                    aria-pressed={dayExcluded}
-                    onClick={() => onToggleDay(day.id)}
-                  >
-                    {dayExcluded ? "Include" : "Plan without"}
-                  </button>
+                  <span className="axisDetail">Day {day.ordinal} of the cycle</span>
+                  {dayExcluded && (
+                    <span className="axisFlag">Excluded from the proposal</span>
+                  )}
                 </th>
                 {grid.periods.map((period) => {
                   const cell = cellAt.get(`${day.id}:${period.id}`);
                   const excluded = dayExcluded || withoutPeriods.includes(period.id);
                   const exists = cell?.timeslotId != null;
+                  const state = stateOf(exists, cell?.isTeaching ?? false, excluded);
                   const classes = [
                     "slot",
                     exists ? "slot--present" : "slot--missing",
@@ -647,15 +744,10 @@ function GridTable(props: {
                     .join(" ");
 
                   return (
-                    <td key={period.id} className={classes}>
-                      {exists ? (
-                        <span title={`Timeslot ${cell?.timeslotId ?? ""}`}>
-                          <code>{shortId(cell?.timeslotId ?? "")}</code>
-                        </span>
-                      ) : (
-                        <span className="missingMark" title="No timeslot exists for this cell">
-                          missing
-                        </span>
+                    <td key={period.id} className={classes} title={state.why}>
+                      <span className="slotState">{state.label}</span>
+                      {showIds && exists && (
+                        <code className="slotId">{cell?.timeslotId}</code>
                       )}
                     </td>
                   );
@@ -666,6 +758,165 @@ function GridTable(props: {
         </tbody>
       </table>
     </div>
+  );
+}
+
+/** What a period is for, as a reader reads it rather than as the column stores it. */
+const PERIOD_KIND: Record<string, string> = {
+  TEACHING: "Teaching",
+  BREAK: "Break",
+  REGISTRATION: "Registration",
+  OTHER: "Other",
+};
+
+/**
+ * What one cell says.
+ *
+ * Four states, in the order they override each other. An **excluded** cell is answering a
+ * question about a proposal and that outranks everything else on screen; a **missing** one
+ * is the only state a rebuild acts on; a **break** is a slot that exists and can never
+ * hold a lesson, which is a different thing from one that is simply free; and *Ready* is
+ * the ordinary case. None of them is a database word, and none is an identifier.
+ */
+function stateOf(
+  exists: boolean,
+  isTeaching: boolean,
+  excluded: boolean,
+): { label: string; why: string } {
+  if (excluded) {
+    return {
+      label: "Excluded",
+      why: "Left out of this proposal. Nothing has been changed.",
+    };
+  }
+  if (!exists) {
+    return {
+      label: "Missing",
+      why: "No slot exists here yet. Rebuilding creates it.",
+    };
+  }
+  if (!isTeaching) {
+    return {
+      label: "Break",
+      why: "This slot exists, but its period is not for teaching, so no lesson can be placed here.",
+    };
+  }
+  return { label: "Ready", why: "A slot exists here and a lesson can be placed in it." };
+}
+
+/**
+ * The advanced action: what removing a day or a period would strand.
+ *
+ * Shut by default, because this is the question a school asks when it is *changing* its
+ * week rather than when it is checking it — and because the answer is only meaningful once
+ * somebody has decided to ask. Opening it does not change the grid; ticking a box
+ * re-reads the preview as though that day or period were gone, which is the only way
+ * `GridPreview::orphaned` is ever non-empty (see this module's header).
+ *
+ * Every exclusion is reversible by unticking it, and the day or period stays on the axis
+ * while it is excluded so there is always something to untick. Deleting what a proposal
+ * strands remains a separate, separately confirmed action, and it is still refused if
+ * anything refers to the slots.
+ */
+function RemovalPlanner(props: {
+  grid: GridPreview;
+  withoutDays: readonly string[];
+  withoutPeriods: readonly string[];
+  showIds: boolean;
+  onToggleDay: (id: string) => void;
+  onTogglePeriod: (id: string) => void;
+  onShowIds: (show: boolean) => void;
+  onClear: () => void;
+}) {
+  const {
+    grid,
+    withoutDays,
+    withoutPeriods,
+    showIds,
+    onToggleDay,
+    onTogglePeriod,
+    onShowIds,
+    onClear,
+  } = props;
+  const excluding = withoutDays.length + withoutPeriods.length;
+
+  return (
+    <details className="bulkData" open={excluding > 0}>
+      <summary>
+        Plan a removal, and show slot identifiers
+        {excluding > 0 && (
+          <span className="plannerBadge">
+            {excluding} excluded from the proposal
+          </span>
+        )}
+      </summary>
+      <div className="bulkDataBody">
+        <p className="muted">
+          Tick a day or a period to see what the grid would be <em>without</em> it, and
+          which existing slots that would strand. Nothing is changed by ticking, and
+          unticking puts it back.
+        </p>
+
+        <div className="plannerAxes">
+          <fieldset className="plannerAxis">
+            <legend>Plan without these days</legend>
+            {grid.days.map((day) => (
+              <label key={day.id} className="plannerChoice">
+                <input
+                  type="checkbox"
+                  checked={withoutDays.includes(day.id)}
+                  onChange={() => onToggleDay(day.id)}
+                />
+                {/* One text node, so the planner's label is not mistaken for the grid
+                    heading of the same name — by a reader or by a test. */}
+                <span>{`${day.label} · day ${day.ordinal} of the cycle`}</span>
+              </label>
+            ))}
+          </fieldset>
+
+          <fieldset className="plannerAxis">
+            <legend>Plan without these periods</legend>
+            {grid.periods.map((period) => (
+              <label key={period.id} className="plannerChoice">
+                <input
+                  type="checkbox"
+                  checked={withoutPeriods.includes(period.id)}
+                  onChange={() => onTogglePeriod(period.id)}
+                />
+                <span>{`${period.label} · ${period.startsAt}–${period.endsAt}`}</span>
+              </label>
+            ))}
+          </fieldset>
+        </div>
+
+        <div className="actions">
+          <button
+            type="button"
+            className="secondary"
+            disabled={excluding === 0}
+            onClick={onClear}
+          >
+            Put everything back
+          </button>
+        </div>
+
+        <label className="plannerChoice">
+          <input
+            type="checkbox"
+            checked={showIds}
+            onChange={(event) => onShowIds(event.currentTarget.checked)}
+          />
+          <span>
+            Show each slot&rsquo;s identifier in the grid
+            <span className="hint">
+              {" "}
+              Only useful for matching a slot against something outside Evara. Identifiers
+              are never reassigned by a rebuild.
+            </span>
+          </span>
+        </label>
+      </div>
+    </details>
   );
 }
 

@@ -194,6 +194,24 @@ export function StudentGroups(props: { school: School; context?: SetupContext })
     [groups.items],
   );
 
+  /**
+   * Which groups something is split out of.
+   *
+   * The parent edge read the other way round, from the list the screen already has. It
+   * decides only whether the disjointness column says anything for a row; the *engine*
+   * decides what the answer means, and `Hierarchy::unanswered_parents` is the one place
+   * that asks which declarations are outstanding.
+   */
+  const hasChildren = useMemo(
+    () =>
+      new Set(
+        (groups.items ?? [])
+          .map((group) => group.parentGroupId)
+          .filter((id): id is string => id !== null),
+      ),
+    [groups.items],
+  );
+
   const spec: CrudSpec<StudentGroup, StudentGroupInput> = {
     noun: "student group",
     plural: "student groups",
@@ -211,6 +229,24 @@ export function StudentGroups(props: { school: School; context?: SetupContext })
         header: "Declared size",
         render: (row) => (row.size === null ? "From members" : String(row.size)),
         numeric: true,
+      },
+      /*
+       * Shown only for a group that has subdivisions, because the question is only about
+       * those — a column reading "Not stated" against every leaf group would be forty
+       * rows of noise about a question none of them is being asked.
+       */
+      {
+        header: "Subdivisions share students?",
+        render: (row) =>
+          !hasChildren.has(row.id) ? (
+            <span className="muted">—</span>
+          ) : row.childrenAreDisjoint === null ? (
+            <span className="needsAnswer">Not stated</span>
+          ) : row.childrenAreDisjoint ? (
+            "No"
+          ) : (
+            "Yes"
+          ),
       },
     ],
     fields: [
@@ -252,6 +288,36 @@ export function StudentGroups(props: { school: School; context?: SetupContext })
         emptyLabel: "No campus",
         choices: campusChoices,
       },
+      /*
+       * ADR 0035 §4's question, finally asked.
+       *
+       * `children_are_disjoint` was stored, imported, exported and read by the scheduling
+       * engine, and **no control offered it** — so the only way a school could answer it
+       * was through a spreadsheet import, and the pre-flight warning that asks for an
+       * answer pointed at a field nobody could find. That is the discoverability gap
+       * acceptance testing reported, and this is the whole of the fix: no new column, no
+       * new semantics, and the three states the column already has.
+       *
+       * Three, not two. "Not stated" and "they may overlap" give the engine the same
+       * answer — the pair stays undecided — and are different statements: the first is a
+       * question nobody has got to, and the second is a school saying it knows and the
+       * answer is yes. `DisjointnessDeclaration` keeps them apart for that reason, and a
+       * tick box would collapse them on the way in.
+       *
+       * Offered on every group, not only on one with children today, because a school
+       * fills a cohort in before it splits it.
+       */
+      {
+        kind: "select",
+        key: "childrenAreDisjoint",
+        label: "Do its subdivisions share students?",
+        emptyLabel: "Not stated yet",
+        choices: [
+          { value: "true", label: "No — a student is in at most one of them" },
+          { value: "false", label: "Yes — a student can be in more than one" },
+        ],
+        hint: "Only about groups split out of this one. Answering “no” lets Evara timetable two of them at the same time; leaving it unanswered keeps them apart, which is the safe guess and a worse timetable.",
+      },
     ],
     describe: (row) => row.name,
     validate: validateStudentGroup,
@@ -264,11 +330,10 @@ export function StudentGroups(props: { school: School; context?: SetupContext })
       size: row?.size === null || row?.size === undefined ? "" : String(row.size),
       campusId: row?.campusId ?? null,
       /**
-       * Carried, not edited. `children_are_disjoint` answers ADR 0035 §4's question — do
-       * this group's children share students? — and the scheduling engine reads it, but no
-       * control offers it yet. Round-tripping it through the draft is what stops an
-       * unrelated edit to a group silently clearing an answer somebody gave. Three states,
-       * so `null` must survive as `null` rather than collapsing to `false`.
+       * ADR 0035 §4's answer, now editable — see the field above. The round trip still
+       * matters for the same reason it did when nothing offered it: three states, so
+       * `null` must survive as `null` rather than collapsing to `false`, and an edit to a
+       * group's name must not clear an answer somebody gave.
        */
       childrenAreDisjoint:
         row?.childrenAreDisjoint === null || row?.childrenAreDisjoint === undefined
