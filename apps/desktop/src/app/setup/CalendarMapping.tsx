@@ -20,6 +20,28 @@
  * The `kind` column records *why*: a holiday, an exam day, an event, staff development.
  * Both halves matter and neither implies the other — an exam day may well have lessons.
  *
+ * ## Nothing here is automatic, and nothing here is required
+ *
+ * Two questions manual acceptance testing asked of this screen, and the honest answers.
+ *
+ * **Is some of this filled in for me?** No. There is no automatic calendar mapping in
+ * Evara and there is not going to be one by accident: every row is one somebody entered.
+ * The screen now says so where a reader looks for it, rather than leaving the absence of
+ * generated rows to be inferred.
+ *
+ * **Do I have to enter every date of the year?** No — and this is the correction that
+ * matters. A timetable is built over the **cycle grid**, and `evara_db::scheduling::rules`
+ * records the contract: *"an incomplete or absent `calendar_day` mapping has no effect on
+ * any rule the accepted decisions define"*. So a school can generate, score, edit and
+ * print a full timetable having entered no dates at all. These rows are an overlay for the
+ * dates a school wants to be able to name — a closure, an examination week, the Saturday
+ * it really does teach on — and the screen is framed as that rather than as a gate.
+ *
+ * The date range followed from the same mistake. It was presented as configuration the
+ * screen needed, and refused to let a date be added until it was answered; it is a
+ * **filter on the list below** and nothing else, so it now defaults to something sensible,
+ * says what it is filtering, and blocks nothing.
+ *
  * ## Working days are advice, and these rows are the authority
  *
  * {@link WorkingDayWarning} reports mapped teaching dates that landed on a weekday the
@@ -57,7 +79,7 @@ import {
 import { toDisplay } from "../dates";
 import { CrudPanel, type CrudSpec } from "../ui/CrudPanel";
 import { DateInput } from "../ui/DateInput";
-import { Banner, Panel } from "../ui/Shell";
+import { Banner } from "../ui/Shell";
 import { describeWeek, weekdayName } from "./weekdays";
 import { text, textOrNull, validateCalendarDay } from "../validation";
 import { Absent } from "./CampusesAndBuildings";
@@ -100,13 +122,22 @@ export function CalendarMapping(props: { school: School }) {
   const cycleItems = cycles.items;
   const yearItems = years.items;
 
-  // Default range: the first academic year, or the current calendar year if there is none.
+  // The filter's default, and the two reasons it has one at all.
+  //
+  // The academic year is the range a school means by "the calendar", so it is preferred.
+  // Where there is none, the current calendar year is used rather than nothing: an empty
+  // range used to leave the list unreadable *and* refuse to let a date be added, which
+  // made an optional overlay look like it was gated on setting up a year first. A default
+  // the user can see and change costs nothing and removes the gate.
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
-  const defaultFrom = yearItems?.[0]?.startsOn ?? "";
-  const defaultTo = yearItems?.[0]?.endsOn ?? "";
+  const year = yearItems?.[0] ?? null;
+  const fallback = calendarYear();
+  const defaultFrom = year?.startsOn ?? fallback.from;
+  const defaultTo = year?.endsOn ?? fallback.to;
   const activeFrom = from || defaultFrom;
   const activeTo = to || defaultTo;
+  const narrowed = Boolean(from || to);
 
   const loadDependencies = useCallback(async () => {
     const [dayLists, termLists] = await Promise.all([
@@ -253,11 +284,11 @@ export function CalendarMapping(props: { school: School }) {
       update: (row, input) => updateCalendarDay(row.id, row.rev, input),
       remove: (row) => deleteCalendarDay(school.id, row.id, row.rev),
       emptyHint:
-        "No dates are recorded in this range. Add the teaching days you want mapped onto cycle days, and the closures you want marked. Evara records only what you enter — it does not assume weekends or holidays.",
-      blockedBy:
-        activeFrom && activeTo
-          ? null
-          : "Set a date range above — or add an academic year, and its dates will be used.",
+        "No dates are recorded between these two dates. Nothing needs to be: a timetable is built over the cycle, not over the calendar. Add a date only where you want to name one — a closure, an examination week, or a day that runs to a different cycle day than the pattern suggests.",
+      // Never blocked. A range is a filter on the list, and the list has a default range;
+      // refusing to let a date be added until one was typed made an optional overlay read
+      // as a required step.
+      blockedBy: null,
     };
   }, [school.id, days, terms, cycleItems, campuses.items, activeFrom, activeTo, loadCalendar]);
 
@@ -266,62 +297,80 @@ export function CalendarMapping(props: { school: School }) {
       <header className="sectionIntro">
         <h2>Calendar mapping</h2>
         <p>
-          Which real dates are which cycle day. Every entry is explicit: Evara never infers
-          weekends, holidays or where a rotation resumes after a closure.
+          <strong>Optional.</strong> A timetable is built over the cycle, so it needs no
+          dates at all. Add a date here only where you want to name one: a closure, an
+          examination week, or a day that runs to a different cycle day than the pattern
+          suggests.
+        </p>
+        <p className="muted">
+          <strong>Nothing on this screen is filled in automatically.</strong> Evara does not
+          generate a year of dates, skip weekends, or decide where a rotation resumes after
+          a closure — those have different right answers at different schools. Every row
+          below is one somebody entered, and it overrides the repeating pattern for that
+          date.
         </p>
       </header>
 
       {dependencies.error && <Banner tone="error">{dependencies.error}</Banner>}
 
-      <Panel
-        title="Date range"
-        note="Calendar entries are read a range at a time, so a long year stays readable."
-      >
-        <div className="rangeRow">
-          <div className="field">
-            <label htmlFor="cal-from">From</label>
-            <DateInput
-              id="cal-from"
-              label="From"
-              value={from}
-              onChange={setFrom}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="cal-to">To</label>
-            <DateInput id="cal-to" label="To" value={to} onChange={setTo} />
-          </div>
-          {(defaultFrom || defaultTo) && (from || to) && (
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => {
-                setFrom("");
-                setTo("");
-              }}
-            >
-              Use the academic year
-            </button>
-          )}
+      {/*
+        A filter, said as a filter. It used to be a panel called "Date range" sitting above
+        an empty table and refusing to let anything be added, which reads as configuration
+        to be completed rather than as a view of a list.
+      */}
+      <div className="filterBar">
+        <span className="filterBarLabel" id="cal-range-label">
+          Showing dates
+        </span>
+        <div className="field field--compact">
+          <label htmlFor="cal-from">From</label>
+          <DateInput id="cal-from" label="From" value={activeFrom} onChange={setFrom} />
         </div>
-        {(defaultFrom || defaultTo) && !from && !to && (
-          <p className="hint">
-            {`Showing the academic year: ${toDisplay(defaultFrom)} to ${toDisplay(defaultTo)}. Enter a range above to narrow it.`}
-          </p>
+        <div className="field field--compact">
+          <label htmlFor="cal-to">To</label>
+          <DateInput id="cal-to" label="To" value={activeTo} onChange={setTo} />
+        </div>
+        {narrowed && (
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              setFrom("");
+              setTo("");
+            }}
+          >
+            {year === null ? "Back to this year" : "Back to the academic year"}
+          </button>
         )}
-        {yearItems !== null && yearItems.length === 0 && (
-          <Banner tone="info">
-            No academic year exists yet, so there is no default range. Add one in Academic
-            Years and Terms, or type a range above.
-          </Banner>
-        )}
-      </Panel>
+        <span className="filterBarNote">
+          {narrowed
+            ? "A narrowed view. Dates outside it are still recorded."
+            : year === null
+              ? `No academic year is recorded, so this is the current calendar year. Add one under Academic years and terms, or change the dates above.`
+              : `${year.name}. Change the dates above to look at part of it.`}
+        </span>
+      </div>
 
       <WorkingDayWarning school={school} />
 
       <CrudPanel spec={spec} reloadKey={`${school.id}:${activeFrom}:${activeTo}`} />
     </div>
   );
+}
+
+/**
+ * The current calendar year, as the filter's fallback range.
+ *
+ * Only ever a *view*: nothing is created for these dates and nothing is assumed about
+ * them. It exists so that a school with no academic year yet sees an empty list it can add
+ * to, rather than a screen that refuses to do anything until a range is typed.
+ *
+ * A real clock is the right source here, unlike anywhere near the solver: this picks what
+ * to show somebody today, and is not an input to anything reproducible.
+ */
+function calendarYear(): { from: string; to: string } {
+  const year = new Date().getFullYear();
+  return { from: `${year}-01-01`, to: `${year}-12-31` };
 }
 
 /** How many offending dates are named before the rest are summarised. */

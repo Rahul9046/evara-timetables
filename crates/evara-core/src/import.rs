@@ -651,6 +651,33 @@ impl Choice {
     }
 }
 
+/// One field a matched record and the file disagree about.
+///
+/// The answer to *"what exactly would change?"* — which is the question a school is being
+/// asked when a row is a [`RowAction::Conflict`], and which a message saying only *"the
+/// file disagrees with what Evara holds"* does not answer. A reviewer who cannot see the
+/// two values has no basis on which to choose between them, so the choice they make is a
+/// guess.
+///
+/// Computed in **one** place, [`differences_between`], from the two input structures the
+/// planner already builds in order to compare them. Deliberately not restated per kind:
+/// thirty hand-written field comparisons would be thirty chances to omit a field, and the
+/// omitted one would be invisible — the row would still be reported as a conflict, just
+/// with nothing listed under it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FieldDifference {
+    /// The field's key — the same key [`FieldSpec::key`] uses, so the interface can read
+    /// the label off the field list it already holds rather than being sent a second copy
+    /// of it, and so a field a file carries no column for still has a stable name.
+    pub field: String,
+    /// What Evara holds now, rendered for display. `None` where the record has no value.
+    pub existing: Option<String>,
+    /// What the file says, rendered the same way. `None` where the file clears it.
+    pub incoming: Option<String>,
+}
+
 /// What the plan says about one source row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -666,6 +693,14 @@ pub struct PlannedRow {
     pub target_label: Option<String>,
     /// Everything worth saying about it.
     pub findings: Vec<RowFinding>,
+    /// Which fields the file and the record disagree about.
+    ///
+    /// Populated for a row that resolved to an existing record and proposes to change it —
+    /// a [`RowAction::Conflict`] awaiting an answer, or an [`RowAction::Update`] already
+    /// agreed to. Empty everywhere else, including for a creation, where there is nothing
+    /// to compare against.
+    #[serde(default)]
+    pub differences: Vec<FieldDifference>,
 }
 
 impl PlannedRow {
@@ -685,6 +720,16 @@ impl PlannedRow {
 pub struct PlanCounts {
     /// Rows that would create a record.
     pub create: i64,
+    /// **Records** those rows would write, which is not always the same number.
+    ///
+    /// One row of most kinds is one record, and for those this equals [`Self::create`].
+    /// [`ImportKind::Activities`] is the exception and the reason this field exists: a row
+    /// saying a class section meets four times is **four** `activity` rows, because
+    /// [ADR 0029](../../../docs/adr/0029-a-lesson-is-a-course-a-section-and-its-occurrences.md)
+    /// makes one occurrence one placeable row. A summary reporting *"54 created"* for a
+    /// sheet that wrote 126 lessons is not wrong about the rows and is useless about the
+    /// school, so both figures are carried and the interface says which is which.
+    pub records: i64,
     /// Rows that would change one.
     pub update: i64,
     /// Rows the project already agrees with.
@@ -710,6 +755,16 @@ impl PlanCounts {
     #[must_use]
     pub const fn blocked(&self) -> bool {
         self.conflict > 0 || self.invalid > 0
+    }
+
+    /// Whether the rows and the records they write are different numbers.
+    ///
+    /// The one question the interface asks before deciding to show both figures. False for
+    /// twenty-nine of the thirty kinds, and for the thirtieth whenever every row happens to
+    /// ask for one occurrence.
+    #[must_use]
+    pub const fn rows_differ_from_records(&self) -> bool {
+        self.records != self.create
     }
 }
 
@@ -821,8 +876,10 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 pub struct ImportSummary {
     /// What was imported.
     pub kind: ImportKind,
-    /// How many records were created.
+    /// How many **rows** created something.
     pub created: i64,
+    /// How many **records** those rows wrote. See [`PlanCounts::records`].
+    pub records_created: i64,
     /// How many were changed.
     pub updated: i64,
     /// How many were already as the file said.
@@ -927,8 +984,10 @@ pub struct WorkbookSummary {
     pub sheets: Vec<ImportSummary>,
     /// Which kinds the workbook covers but the file did not hold.
     pub absent: Vec<ImportKind>,
-    /// Everything created across every sheet.
+    /// Every row that created something, across every sheet.
     pub created: i64,
+    /// Every record those rows wrote. See [`PlanCounts::records`].
+    pub records_created: i64,
     /// Everything changed.
     pub updated: i64,
     /// Everything already as the file said.

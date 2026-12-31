@@ -15,9 +15,13 @@ sheets: Array<ImportSummary>,
  */
 absent: Array<ImportKind>, 
 /**
- * Everything created across every sheet.
+ * Every row that created something, across every sheet.
  */
 created: number, 
+/**
+ * Every record those rows wrote. See [`PlanCounts::records`].
+ */
+recordsCreated: number, 
 /**
  * Everything changed.
  */

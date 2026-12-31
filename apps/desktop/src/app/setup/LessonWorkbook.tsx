@@ -34,6 +34,7 @@ import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 
 import type {
   PlannedRow,
+  RowAction,
   School,
   SheetPlan,
   WorkbookPlan,
@@ -240,6 +241,10 @@ export function LessonWorkbook(props: { school: School }) {
 
   if (loading) return <Loading what="the lesson workbook" />;
 
+  // One answer to "what is this record type called", read off the source view rather than
+  // spelled a second time here. See `labelsOf`.
+  const nameOf = labelsOf(source);
+
   return (
     <div className="section">
       <header className="sectionIntro">
@@ -308,7 +313,7 @@ export function LessonWorkbook(props: { school: School }) {
         >
           <PlanTotals plan={plan} />
           {plan.sheets.map((sheet) => (
-            <SheetReview key={sheet.kind} sheet={sheet} />
+            <SheetReview key={sheet.kind} sheet={sheet} label={nameOf(sheet.kind)} />
           ))}
           <p className="importActions">
             <button
@@ -321,7 +326,8 @@ export function LessonWorkbook(props: { school: School }) {
               }
               onClick={handleApply}
             >
-              Import {plan.counts.create + plan.counts.update} records
+              Import {plan.counts.records + plan.counts.update}{" "}
+              {plan.counts.records + plan.counts.update === 1 ? "record" : "records"}
             </button>
           </p>
         </Panel>
@@ -329,20 +335,48 @@ export function LessonWorkbook(props: { school: School }) {
 
       {summary && (
         <Panel title="Imported" note="Every sheet, in one transaction.">
-          <ul className="workbookSheets">
-            {summary.sheets.map((sheet) => (
-              <li key={sheet.kind}>
-                <strong>{sheet.kind}</strong> — {sheet.created} created, {sheet.updated}{" "}
-                changed, {sheet.unchanged} unchanged
-              </li>
-            ))}
-          </ul>
-          {summary.absent.length > 0 && (
-            <p className="muted">
-              The workbook had no sheet for: {summary.absent.join(", ")}. Nothing was changed
-              for those.
+          <div className="importDone">
+            <p className="importDoneHead" role="status">
+              <span className="importDoneTick" aria-hidden="true">
+                ✓
+              </span>
+              <span>
+                <strong>
+                  {summary.recordsCreated + summary.updated === 0
+                    ? "Nothing needed changing — this school already says what the workbook says."
+                    : `Imported. ${summary.recordsCreated} ${
+                        summary.recordsCreated === 1 ? "record" : "records"
+                      } created and ${summary.updated} changed, across every sheet.`}
+                </strong>
+              </span>
             </p>
-          )}
+            <ul className="workbookSheets">
+              {summary.sheets.map((sheet) => (
+                <li key={sheet.kind}>
+                  <strong>{nameOf(sheet.kind)}</strong> — {sheet.created}{" "}
+                  {sheet.created === 1 ? "row" : "rows"} created
+                  {/* Rows and records are the same number for four of the five sheets and
+                      not for lesson occurrences, where one row is as many lessons as the
+                      section meets. Said only where it is true. */}
+                  {sheet.recordsCreated !== sheet.created && (
+                    <span className="importCountAside">
+                      {" "}
+                      = {sheet.recordsCreated}{" "}
+                      {sheet.recordsCreated === 1 ? "record" : "records"}
+                    </span>
+                  )}
+                  , {sheet.updated} changed, {sheet.unchanged} unchanged
+                </li>
+              ))}
+            </ul>
+            {summary.absent.length > 0 && (
+              <p className="muted">
+                The workbook had no sheet for:{" "}
+                {summary.absent.map((kind) => nameOf(kind)).join(", ")}. Nothing was
+                changed for those.
+              </p>
+            )}
+          </div>
         </Panel>
       )}
     </div>
@@ -361,6 +395,192 @@ export function LessonWorkbook(props: { school: School }) {
 function blocked(plan: WorkbookPlan): boolean {
   return plan.counts.invalid > 0 || plan.counts.conflict > 0;
 }
+
+/**
+ * What each record type is called, from the one place that already says so.
+ *
+ * `WorkbookSheetView::label` is `ImportKind::label` projected, and the source view carries
+ * one per sheet. The plan and the summary carry only the kind — the serde spelling,
+ * `classSections` and `activities` — which is an internal name and was reaching the screen
+ * unchanged. Reading the label off the view the screen already holds keeps one answer to
+ * "what is this called" rather than adding a second list in TypeScript.
+ */
+function labelsOf(source: WorkbookSourceView | null): (kind: string) => string {
+  const labels = new Map((source?.sheets ?? []).map((sheet) => [sheet.kind, sheet.label]));
+  return (kind) => labels.get(kind as never) ?? kind;
+}
+
+/**
+ * The whole workbook's tally.
+ *
+ * Problems first and tinted; the reassuring figures after. The same ordering `ImportData`
+ * uses, and for the same reason: a tally that leads with "248 to create" is one a school
+ * skims past the two rows that need an answer.
+ */
+function PlanTotals(props: { plan: WorkbookPlan }) {
+  const { counts } = props.plan;
+  const differs = counts.records !== counts.create;
+  return (
+    <>
+      <ul className="importCounts">
+        {counts.conflict > 0 && (
+          <li className="importCount importCount--warn">
+            <strong>{counts.conflict}</strong> need a decision
+          </li>
+        )}
+        {counts.invalid > 0 && (
+          <li className="importCount importCount--bad">
+            <strong>{counts.invalid}</strong> cannot be imported
+          </li>
+        )}
+        <li className="importCount">
+          <strong>{counts.create}</strong> to create
+          {differs && (
+            <span className="importCountAside">
+              {" "}
+              = {counts.records} {counts.records === 1 ? "record" : "records"}
+            </span>
+          )}
+        </li>
+        <li className="importCount">
+          <strong>{counts.update}</strong> to change
+        </li>
+        <li className="importCount">
+          <strong>{counts.unchanged}</strong> already match
+        </li>
+        {counts.skipped > 0 && (
+          <li className="importCount">
+            <strong>{counts.skipped}</strong> left alone
+          </li>
+        )}
+        {counts.warnings > 0 && (
+          <li className="importCount">
+            <strong>{counts.warnings}</strong> worth reading
+          </li>
+        )}
+      </ul>
+      {differs && (
+        <p className="muted">
+          Those {counts.create} {counts.create === 1 ? "row" : "rows"} become{" "}
+          <strong>
+            {counts.records} {counts.records === 1 ? "record" : "records"}
+          </strong>
+          : Evara stores one record per lesson, so a row asking for four lessons a cycle is
+          four of them.
+        </p>
+      )}
+    </>
+  );
+}
+
+/**
+ * One sheet's rows, with the ones that need attention first.
+ *
+ * Shut by default — a school reviewing five sheets at once cannot read four hundred
+ * unchanged rows, and the totals above already say how many there were — **except** where
+ * the sheet holds something that blocks the import. Collapsing a problem is the one thing
+ * a collapsed-by-default list must not do, and `open` says so rather than relying on the
+ * reader to go looking.
+ */
+function SheetReview(props: { sheet: SheetPlan; label: string }) {
+  const { sheet, label } = props;
+  if (!sheet.present || !sheet.plan) {
+    return (
+      <p className="muted">
+        <strong>{label}</strong> — no sheet in this file, so nothing changes for it.
+      </p>
+    );
+  }
+
+  const counts = sheet.plan.counts;
+  const problems = counts.conflict + counts.invalid;
+
+  // The rows worth reading, and nothing else; the ones that block first, because a row
+  // that needs an answer and a row that is merely unusual are not equally urgent.
+  const rank: Record<string, number> = { conflict: 0, invalid: 1 };
+  const notable = sheet.plan.rows
+    .filter((row: PlannedRow) => row.action !== "unchanged" || row.findings.length > 0)
+    .slice()
+    .sort((a, b) => (rank[a.action] ?? 2) - (rank[b.action] ?? 2) || a.line - b.line);
+
+  return (
+    <details className="bulkData" open={problems > 0}>
+      <summary>
+        {label} — {counts.create} to create, {counts.update} to change, {counts.unchanged}{" "}
+        unchanged
+        {problems > 0 && (
+          <span className="plannerBadge">
+            {problems} {problems === 1 ? "needs attention" : "need attention"}
+          </span>
+        )}
+      </summary>
+      <div className="bulkDataBody">
+        {notable.length === 0 ? (
+          <p className="muted">Every row of this sheet is already as the project says.</p>
+        ) : (
+          <table className="importRows">
+            <thead>
+              <tr>
+                <th scope="col">Row</th>
+                <th scope="col">What it says</th>
+                <th scope="col">What would happen</th>
+                <th scope="col">Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              {notable.map((row: PlannedRow) => (
+                <tr key={row.line}>
+                  <td>{row.line}</td>
+                  <td>{row.sourceLabel}</td>
+                  <td>{ACTION[row.action] ?? row.action}</td>
+                  <td>
+                    {row.findings.map((finding, index) => (
+                      <p key={index} className={finding.severity === "error" ? "" : "muted"}>
+                        {finding.message}
+                      </p>
+                    ))}
+                    {(row.differences ?? []).length > 0 && (
+                      <ul className="workbookDiff">
+                        {(row.differences ?? []).map((difference) => (
+                          <li key={difference.field}>
+                            <strong>{difference.field}</strong>:{" "}
+                            <span className="importDiffWas">
+                              {difference.existing ?? "not set"}
+                            </span>{" "}
+                            <span aria-hidden="true">→</span>{" "}
+                            <span className="importDiffNow">
+                              {difference.incoming ?? "cleared"}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </details>
+  );
+}
+
+/**
+ * What would happen to a row, in words.
+ *
+ * `RowAction`'s own spellings are the wire format — `unchanged`, `skipped` — and were
+ * being printed into a table cell. Six short phrases, and TypeScript's exhaustiveness over
+ * the union is what stops a seventh outcome arriving unlabelled.
+ */
+const ACTION: Record<RowAction, string> = {
+  create: "Create it",
+  update: "Change it",
+  unchanged: "Nothing — already matches",
+  skipped: "Leave it alone",
+  conflict: "Needs your decision",
+  invalid: "Cannot be imported",
+};
 
 /** What the file turned out to hold, sheet by sheet, before anything is planned. */
 function SheetSummary(props: { sheets: WorkbookSourceView["sheets"] }) {
@@ -388,75 +608,3 @@ function SheetSummary(props: { sheets: WorkbookSourceView["sheets"] }) {
   );
 }
 
-/** The whole workbook's tally. */
-function PlanTotals(props: { plan: WorkbookPlan }) {
-  const { counts } = props.plan;
-  return (
-    <p className="muted">
-      {counts.create} to create, {counts.update} to change, {counts.unchanged} already as the
-      file says, {counts.skipped} left alone
-      {counts.conflict > 0 && <>, {counts.conflict} needing a decision</>}
-      {counts.invalid > 0 && <>, {counts.invalid} that cannot be imported</>}
-      {counts.warnings > 0 && <> — and {counts.warnings} worth reading</>}.
-    </p>
-  );
-}
-
-/** One sheet's rows, with the ones that need attention first. */
-function SheetReview(props: { sheet: SheetPlan }) {
-  const { sheet } = props;
-  if (!sheet.present || !sheet.plan) {
-    return (
-      <p className="muted">
-        <strong>{sheet.kind}</strong> — no sheet in this file.
-      </p>
-    );
-  }
-
-  // The rows worth reading, and nothing else: a school reviewing five sheets at once cannot
-  // read four hundred unchanged rows, and the counts above already say how many there were.
-  const notable = sheet.plan.rows.filter(
-    (row: PlannedRow) => row.action !== "unchanged" || row.findings.length > 0,
-  );
-
-  return (
-    <details className="bulkData">
-      <summary>
-        {sheet.kind} — {sheet.plan.counts.create} to create, {sheet.plan.counts.update} to
-        change, {sheet.plan.counts.unchanged} unchanged
-      </summary>
-      <div className="bulkDataBody">
-        {notable.length === 0 ? (
-          <p className="muted">Every row of this sheet is already as the project says.</p>
-        ) : (
-          <table className="importRows">
-            <thead>
-              <tr>
-                <th scope="col">Row</th>
-                <th scope="col">What it says</th>
-                <th scope="col">What would happen</th>
-                <th scope="col">Notes</th>
-              </tr>
-            </thead>
-            <tbody>
-              {notable.map((row: PlannedRow) => (
-                <tr key={row.line}>
-                  <td>{row.line}</td>
-                  <td>{row.sourceLabel}</td>
-                  <td>{row.action}</td>
-                  <td>
-                    {row.findings.map((finding, index) => (
-                      <p key={index} className={finding.severity === "error" ? "" : "muted"}>
-                        {finding.message}
-                      </p>
-                    ))}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-    </details>
-  );
-}

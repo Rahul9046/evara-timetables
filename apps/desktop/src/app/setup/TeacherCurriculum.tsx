@@ -57,6 +57,7 @@ import {
   removeTeacherDepartment,
 } from "../../ipc/setup";
 import { Banner, ConfirmDialog, EmptyState, Loading, Panel } from "../ui/Shell";
+import type { RevealablePanel } from "../ui/useRevealPanel";
 import { useList } from "./useList";
 
 /** A pending removal, held so the confirmation and the call cannot disagree. */
@@ -71,12 +72,14 @@ export function TeacherCurriculum(props: {
   schools: readonly School[];
   /** Whose curriculum this is, or `null` when no teacher is chosen. */
   teacher: Teacher | null;
+  /** How the row action above brings this panel to the reader. See `useRevealPanel`. */
+  panel?: RevealablePanel;
   /** Switches the setup shell to another school. */
   onSelectSchool?: (id: string) => void;
   /** Called after any change, so the Teachers list can re-read. */
   onChanged?: () => void;
 }) {
-  const { school, schools, teacher, onSelectSchool, onChanged } = props;
+  const { school, schools, teacher, panel, onSelectSchool, onChanged } = props;
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -146,7 +149,11 @@ export function TeacherCurriculum(props: {
 
   if (teacher === null) {
     return (
-      <Panel title="Departments and subject qualifications">
+      <Panel
+        title="Departments and subject qualifications"
+        panelRef={panel?.ref}
+        focusable
+      >
         {/* Deliberately not "No teacher chosen", which is what the two panels either side
             of this one say. Three identical boxes stacked down a screen tell the reader
             nothing about which selection each is waiting for. */}
@@ -171,6 +178,8 @@ export function TeacherCurriculum(props: {
   return (
     <Panel
       title={`Departments and subject qualifications — ${named}`}
+      panelRef={panel?.ref}
+      focusable
       note={
         <>
           Two different kinds of fact about the same person, kept apart on purpose. A{" "}

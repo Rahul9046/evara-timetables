@@ -272,6 +272,48 @@ describe("Teachers", () => {
     expect(screen.getByText("Archived")).toBeTruthy();
   });
 
+  it("marks the row and moves focus when a row action scopes a panel below", async () => {
+    // The acceptance finding: Curriculum set the selection, the panels two screens down
+    // changed, and nothing on screen said so. Three things now do -- the row is marked,
+    // the panel is named after the teacher, and focus moves to it.
+    const user = userEvent.setup();
+    listTeachers.mockResolvedValue([
+      teacher({ id: "t-1", familyName: "Raman", givenName: "Priya" }),
+    ]);
+
+    render(<Teachers school={SCHOOL} />);
+    await user.click(
+      await screen.findByRole("button", { name: /Curriculum Priya Raman/i }),
+    );
+
+    const row = screen.getByText("Raman").closest("tr") as HTMLElement;
+    expect(row.className).toContain("selected");
+    // And not by misusing `aria-selected`, which a row inside a plain table may not carry.
+    // The reader who cannot see the mark is taken to the panel instead, below.
+    expect(row.getAttribute("aria-selected")).toBeNull();
+
+    const panel = await screen.findByRole("region", {
+      name: /Departments and subject qualifications — Priya Raman/i,
+    });
+    expect(document.activeElement).toBe(panel);
+  });
+
+  it("takes Schools to the schools panel and Curriculum to the curriculum one", async () => {
+    // One selection drives both, so either button scopes both -- but each has to land the
+    // reader on the panel it is named after, or the two buttons are the same button.
+    const user = userEvent.setup();
+    listTeachers.mockResolvedValue([
+      teacher({ id: "t-1", familyName: "Raman", givenName: "Priya" }),
+    ]);
+
+    render(<Teachers school={SCHOOL} />);
+    await user.click(await screen.findByRole("button", { name: /Schools Priya Raman/i }));
+
+    expect(
+      (document.activeElement as HTMLElement | null)?.getAttribute("aria-label"),
+    ).toMatch(/^Schools and campuses/);
+  });
+
   it("creates a teacher as active without the user ticking anything", async () => {
     const user = userEvent.setup();
     createTeacher.mockResolvedValue(teacher());

@@ -293,8 +293,8 @@ describe("before a file is chosen", () => {
 
     // These are the two questions a school asks before trying this at all, so they are
     // answered before the first button rather than in a tooltip somewhere.
-    expect(screen.getByText(/Nothing is written until you say so/)).toBeTruthy();
-    expect(screen.getByText(/never overwritten silently/)).toBeTruthy();
+    expect(screen.getByText(/Nothing is written until you apply it/)).toBeTruthy();
+    expect(screen.getByText(/Nothing is overwritten silently/)).toBeTruthy();
     expect(screen.getByText(/All or nothing/)).toBeTruthy();
   });
 

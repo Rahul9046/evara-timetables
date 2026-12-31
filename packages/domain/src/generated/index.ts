@@ -102,6 +102,7 @@ export type { ExportReportView } from "./ExportReportView";
 export type { ExportStarted } from "./ExportStarted";
 export type { ExportStatus } from "./ExportStatus";
 export type { FamilyScore } from "./FamilyScore";
+export type { FieldDifference } from "./FieldDifference";
 export type { FieldSpec } from "./FieldSpec";
 export type { FindingCounts } from "./FindingCounts";
 export type { FindingEntity } from "./FindingEntity";

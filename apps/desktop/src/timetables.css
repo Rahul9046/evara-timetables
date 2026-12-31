@@ -42,7 +42,7 @@
   border-radius: 0;
   background: none;
   color: var(--text-muted);
-  padding: 12px 14px;
+  padding: 9px 14px;
   font-size: 14px;
   font-weight: 500;
 }
@@ -58,12 +58,24 @@
   min-height: 0;
 }
 
+/*
+ * One toolbar, not two rows of furniture.
+ *
+ * The screen switch sits at the left and the scope the Generate screen works over sits at
+ * the right, on **one baseline**. They were previously bottom-aligned against each other,
+ * which put a 13px tab and a 32px labelled select on the same line and left the tabs
+ * looking dropped; and the whole band carried 16px of padding above a screen that then
+ * added 18px more. `align-items: center` with a single row of padding is the fix, and the
+ * `space-between` is what stops the scope drifting into the middle of a wide window.
+ */
 .ttAreaHead {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 16px 24px;
-  padding: 16px 24px 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 24px;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .ttTabs {
@@ -77,6 +89,7 @@
   color: var(--text-muted);
   padding: 7px 13px;
   font-size: 13px;
+  white-space: nowrap;
 }
 
 .ttTab--on {
@@ -88,10 +101,34 @@
 .ttSelection {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  align-items: center;
+  gap: 8px 14px;
 }
 
-.ttSelect,
+/*
+ * Label beside the control rather than above it. A stacked label is right in a form, where
+ * a column of fields reads downwards; in a toolbar it doubles the band's height for two
+ * words, which is most of what made this header tall.
+ */
+.ttSelect {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ttSelect > span {
+  white-space: nowrap;
+  font-weight: 650;
+}
+
+.ttSelect select {
+  /* Enough for a term name, bounded so two of them cannot push the tabs off the row. */
+  max-width: 220px;
+}
+
 .ttScopeChoose {
   display: flex;
   flex-direction: column;
@@ -103,13 +140,39 @@
 .ttScreen {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 18px 24px 48px;
+  gap: 16px;
+  padding: 16px 24px 48px;
   min-width: 0;
+  /* Not on the screen itself: the grid opts out below, and a `max-width` here would cap it
+     through the flex column whatever the grid said. */
+  max-width: none;
+}
+
+/*
+ * A timetable panel is mostly prose and figures, and one 2 000px wide is unreadable for the
+ * same reason a line of 300 characters is. The grid is the exception and takes the whole
+ * window: a wide cycle is the one thing on these screens that genuinely wants the room, and
+ * every column it can show is a column nobody has to scroll to.
+ */
+.ttScreen > * {
+  max-width: 1180px;
+}
+
+.ttScreen > .ttPanel--wide {
+  max-width: none;
 }
 
 .ttScreen > h2 {
   margin: 0;
+  font-size: 20px;
+  letter-spacing: -0.3px;
+}
+
+/* How many there are, beside the heading rather than in a line of its own. */
+.ttCount {
+  color: var(--text-faint);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .ttPanel {
@@ -632,11 +695,17 @@
   gap: 6px;
   font-size: 12px;
   color: var(--text-muted);
+  /* Pushed to the far end of the action row: it configures the run rather than starting
+     it, so it should not sit between Generate and Stop. */
+  margin-left: auto;
+  white-space: nowrap;
 }
 
 .ttTimeLimit input {
   width: 64px;
   font-variant-numeric: tabular-nums;
+  padding: 6px 8px;
+  text-align: right;
 }
 
 .ttOpenHead h2 {
@@ -817,6 +886,14 @@
  * A desktop window can be narrow. The selection and action rows wrap rather than
  * overflowing, and the grid keeps its own horizontal scroll either way.
  */
+@media (max-width: 1280px) {
+  .ttScreen,
+  .ttAreaHead {
+    padding-left: 18px;
+    padding-right: 18px;
+  }
+}
+
 @media (max-width: 860px) {
   .ttScreen,
   .ttAreaHead {
@@ -824,10 +901,41 @@
     padding-right: 14px;
   }
 
+  /*
+   * The scope stops being pinned to the right. At this width `space-between` would leave
+   * a lone Term picker floating opposite the tabs on a second line; left-aligned it reads
+   * as a continuation of the row above it.
+   */
+  .ttAreaHead {
+    justify-content: flex-start;
+  }
+
+  /* And the time limit stops being pushed to the far end of a row it now shares with
+     nothing. */
+  .ttTimeLimit {
+    margin-left: 0;
+  }
+
   .ttSaveRow input,
   .ttRenameRow input {
     min-width: 0;
     flex: 1 1 160px;
+  }
+}
+
+@media (max-height: 760px) {
+  .railTab {
+    padding-top: 7px;
+    padding-bottom: 7px;
+  }
+
+  .ttAreaHead {
+    padding-top: 9px;
+    padding-bottom: 9px;
+  }
+
+  .ttScreen {
+    padding-top: 12px;
   }
 }
 

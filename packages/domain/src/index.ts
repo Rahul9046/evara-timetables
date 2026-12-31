@@ -121,6 +121,7 @@ export type {
   ExportStarted,
   ExportStatus,
   FamilyScore,
+  FieldDifference,
   FieldSpec,
   FindingCounts,
   FindingEntity,

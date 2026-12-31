@@ -25,6 +25,15 @@
  * `SchedulingSelection`'s own documentation says the absence of a default *is* the decision:
  * a solve that picked a cycle would be building a timetable over a grid the user did not
  * choose.
+ *
+ * ## The scope belongs to Generate, and is only shown there
+ *
+ * The cycle and the term say **what a new timetable will be built over**. The saved list is
+ * scoped by school and by nothing else — `Timetables` is not even handed the selection — so
+ * showing the two pickers above it claimed a filter that does not exist, and a school
+ * changing the cycle and seeing the same rows would reasonably conclude the list was broken.
+ * They render on the Generate screen's tab and nowhere else, which is also what lets the
+ * header be one row rather than two.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 
@@ -179,7 +188,7 @@ function Area(props: { school: School; onOpenSection?: (section: string) => void
           </button>
         </nav>
 
-        {cycles === null ? null : cycles.length === 0 ? (
+        {screen !== "generate" || cycles === null ? null : cycles.length === 0 ? (
           <p className="ttEmpty">
             {school.name} has no cycle, so there is no grid to build a timetable over.{" "}
             <button

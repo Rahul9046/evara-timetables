@@ -52,6 +52,7 @@ import {
   setTeacherMembershipActive,
 } from "../../ipc/setup";
 import { Banner, ConfirmDialog, EmptyState, Loading, Panel } from "../ui/Shell";
+import type { RevealablePanel } from "../ui/useRevealPanel";
 import { useCampusIndex, useProjectCampuses, type CampusOfSchool } from "./project";
 
 /** What the panel has to ask before it does it. */
@@ -67,12 +68,14 @@ export function TeacherSchools(props: {
   schools: readonly School[];
   /** The teacher being looked at, or `null` when none is chosen. */
   teacher: Teacher | null;
+  /** How the row action above brings this panel to the reader. See `useRevealPanel`. */
+  panel?: RevealablePanel;
   /** Switches the selected school, for an edit this one may not make. */
   onSelectSchool: (id: string) => void;
   /** Called after any change, so the teachers table above re-reads. */
   onChanged: () => void;
 }) {
-  const { school, schools, teacher, onSelectSchool, onChanged } = props;
+  const { school, schools, teacher, panel, onSelectSchool, onChanged } = props;
 
   const [memberships, setMemberships] = useState<readonly TeacherSchool[] | null>(null);
   const [eligible, setEligible] = useState<readonly string[] | null>(null);
@@ -160,7 +163,7 @@ export function TeacherSchools(props: {
 
   if (teacher === null) {
     return (
-      <Panel title="Schools and campuses">
+      <Panel title="Schools and campuses" panelRef={panel?.ref} focusable>
         <EmptyState title="No teacher chosen">
           Choose a teacher above with <strong>Schools</strong> to see which schools employ
           them and which campuses they may be based at.
@@ -175,6 +178,8 @@ export function TeacherSchools(props: {
   return (
     <Panel
       title={`Schools and campuses — ${teacher.givenName} ${teacher.familyName}`}
+      panelRef={panel?.ref}
+      focusable
       note={
         <>
           One person, one identifier, however many schools employ them. Their availability,

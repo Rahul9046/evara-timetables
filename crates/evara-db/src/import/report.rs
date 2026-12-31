@@ -124,6 +124,7 @@ mod tests {
         ImportSummary {
             kind: ImportKind::Teachers,
             created: 0,
+            records_created: 0,
             updated: 0,
             unchanged: 0,
             skipped: 0,
@@ -141,6 +142,7 @@ mod tests {
             source_label: "T-0007 — Ada Lovelace".to_owned(),
             target_label: None,
             findings: Vec::new(),
+            differences: Vec::new(),
         }]));
         let lines: Vec<&str> = csv.lines().collect();
         assert_eq!(lines.len(), 2, "a header and one row");
@@ -159,6 +161,7 @@ mod tests {
                 RowFinding::row_error("first problem"),
                 RowFinding::warning("second thing".to_owned()),
             ],
+            differences: Vec::new(),
         }]));
         let lines: Vec<&str> = csv.lines().collect();
         assert_eq!(lines.len(), 3);
@@ -177,6 +180,7 @@ mod tests {
             source_label: "=HYPERLINK(\"http://example.invalid\")".to_owned(),
             target_label: None,
             findings: Vec::new(),
+            differences: Vec::new(),
         }]));
         assert!(
             csv.contains("\"'=HYPERLINK"),
@@ -193,6 +197,7 @@ mod tests {
                 source_label: format!("{lead}danger"),
                 target_label: None,
                 findings: Vec::new(),
+                differences: Vec::new(),
             }]));
             assert!(csv.contains(&format!("\"'{lead}danger\"")), "{lead}");
         }
@@ -206,6 +211,7 @@ mod tests {
             source_label: "Ada Lovelace".to_owned(),
             target_label: None,
             findings: Vec::new(),
+            differences: Vec::new(),
         }]));
         assert!(csv.contains("\"Ada Lovelace\""));
         assert!(!csv.contains("'Ada"));
@@ -219,6 +225,7 @@ mod tests {
             source_label: "O\"Brien".to_owned(),
             target_label: None,
             findings: Vec::new(),
+            differences: Vec::new(),
         }]));
         assert!(csv.contains("\"O\"\"Brien\""), "{csv}");
     }
@@ -231,6 +238,7 @@ mod tests {
             source_label: "x".to_owned(),
             target_label: None,
             findings: vec![RowFinding::row_error("one, two\nthree")],
+            differences: Vec::new(),
         }]));
         // Quoted, so the embedded newline does not end the record.
         assert!(csv.contains("\"one, two\nthree\""), "{csv}");

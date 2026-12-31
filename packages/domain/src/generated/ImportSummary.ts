@@ -11,9 +11,13 @@ export type ImportSummary = {
  */
 kind: ImportKind, 
 /**
- * How many records were created.
+ * How many **rows** created something.
  */
 created: number, 
+/**
+ * How many **records** those rows wrote. See [`PlanCounts::records`].
+ */
+recordsCreated: number, 
 /**
  * How many were changed.
  */

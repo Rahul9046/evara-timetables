@@ -9,6 +9,18 @@ export type PlanCounts = {
  */
 create: number, 
 /**
+ * **Records** those rows would write, which is not always the same number.
+ *
+ * One row of most kinds is one record, and for those this equals [`Self::create`].
+ * [`ImportKind::Activities`] is the exception and the reason this field exists: a row
+ * saying a class section meets four times is **four** `activity` rows, because
+ * [ADR 0029](../../../docs/adr/0029-a-lesson-is-a-course-a-section-and-its-occurrences.md)
+ * makes one occurrence one placeable row. A summary reporting *"54 created"* for a
+ * sheet that wrote 126 lessons is not wrong about the rows and is useless about the
+ * school, so both figures are carried and the interface says which is which.
+ */
+records: number, 
+/**
  * Rows that would change one.
  */
 update: number, 

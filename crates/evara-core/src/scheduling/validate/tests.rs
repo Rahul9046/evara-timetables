@@ -462,9 +462,25 @@ fn the_indeterminate_warning_is_one_aggregate_finding_with_arithmetic() {
             .contains("may be timetabled at the same time"),
         "the consequence is stated"
     );
+
+    // The arithmetic and the parents that would settle it are the **remedy**, which is
+    // where a reader looks for what to do; the message is the fact and its consequence.
+    // Everything below reads both halves, because which half carries a clause is a
+    // presentation decision and the assertions are about the content.
+    let said = format!(
+        "{} {}",
+        finding.message,
+        finding.remedy.as_deref().unwrap_or("")
+    );
+    assert!(said.contains("Year 10"), "the parent to answer is named");
+
+    // And the pairs a school would go and look at, named rather than only counted. Only
+    // pairs both halves of which some lesson is taught to -- a pair nothing is taught to
+    // cannot collide, and sending somebody to look at one would waste the trip.
     assert!(
-        finding.message.contains("Year 10"),
-        "the parent to answer is named"
+        finding.message.contains(" and "),
+        "at least one pair is named: {}",
+        finding.message
     );
     // M3 could only say "would narrow this", because the exact figure needed rule 6 and a
     // second implementation of rule 6 is worse than a missing number (ADR 0038). Rule 6
@@ -477,22 +493,15 @@ fn the_indeterminate_warning_is_one_aggregate_finding_with_arithmetic() {
         "this fixture's pairs are declaration-resolvable"
     );
     if settled == pairs {
-        assert!(
-            finding.message.contains("would settle all of them"),
-            "{}",
-            finding.message
-        );
+        assert!(said.contains("would settle all of them"), "{said}");
     } else {
         assert!(
-            finding
-                .message
-                .contains(&format!("would settle {settled} of them")),
-            "{}",
-            finding.message
+            said.contains(&format!("would settle {settled} of them")),
+            "{said}"
         );
     }
     assert!(
-        !finding.message.contains("resolves"),
+        !said.contains("resolves"),
         "still a prediction about a hypothesis, not a promise: \"would settle\", never \
          \"resolves\""
     );

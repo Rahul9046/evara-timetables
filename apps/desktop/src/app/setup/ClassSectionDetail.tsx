@@ -586,13 +586,13 @@ function SectionGroups(props: {
                 <th scope="col">Group</th>
                 <th scope="col">Code</th>
                 <th scope="col">Kind</th>
-                <th scope="col" className="numeric">
+                <th scope="col" className="num">
                   Declared size
                 </th>
-                <th scope="col" className="numeric">
+                <th scope="col" className="num">
                   Members listed
                 </th>
-                <th scope="col" className="numeric">
+                <th scope="col" className="num">
                   Counts as
                 </th>
                 <th scope="col">
@@ -606,15 +606,15 @@ function SectionGroups(props: {
                   <td>{entry.group.name}</td>
                   <td>{entry.group.code ?? "—"}</td>
                   <td>{entry.group.kind}</td>
-                  <td className="numeric">
+                  <td className="num">
                     {entry.group.size === null ? (
                       <span className="absent">Not declared</span>
                     ) : (
                       String(entry.group.size)
                     )}
                   </td>
-                  <td className="numeric">{entry.namedMembers}</td>
-                  <td className="numeric">{entry.population}</td>
+                  <td className="num">{entry.namedMembers}</td>
+                  <td className="num">{entry.population}</td>
                   <td className="rowActions">
                     <button
                       type="button"
@@ -1180,7 +1180,7 @@ function SectionOccurrences(props: {
             <tr>
               <th scope="col">Lesson</th>
               <th scope="col">Label</th>
-              <th scope="col" className="numeric">
+              <th scope="col" className="num">
                 Periods
               </th>
               <th scope="col">
@@ -1193,7 +1193,7 @@ function SectionOccurrences(props: {
               <tr key={row.id}>
                 <td>{index + 1}</td>
                 <td>{row.name ?? <span className="absent">Unnamed</span>}</td>
-                <td className="numeric">{row.durationPeriods}</td>
+                <td className="num">{row.durationPeriods}</td>
                 <td className="rowActions">
                   <button
                     type="button"

@@ -27,7 +27,7 @@
 //! carries only names and something similar exists, the outcome is a **conflict**: two
 //! children called Grace Hopper is ordinary, and a name match is not evidence of identity.
 
-use evara_core::import::{Choice, ImportKind, PlannedRow, RowAction, RowFinding};
+use evara_core::import::{Choice, FieldDifference, ImportKind, PlannedRow, RowAction, RowFinding};
 use rusqlite::Connection;
 use uuid::Uuid;
 
@@ -111,6 +111,10 @@ fn finish(
             source_label,
             target_label,
             findings,
+            // Filled in by `unchanged_or_update` for the rows that have something to
+            // compare. Every other path reaches here with nothing to say, and an empty
+            // list is the honest answer rather than a missing one.
+            differences: Vec::new(),
         },
         intent,
     }
@@ -285,9 +289,15 @@ fn teacher_already_here(
     note_membership_drift(conn, row, school_id, teacher.id, read.active)?;
     let pending = pending_narrowings(conn, teacher.id, &narrow.campuses, &narrow.departments)?;
 
-    if proposed == teacher_input_of(teacher) && pending.is_empty_pair() {
+    let current = teacher_input_of(teacher);
+    if proposed == current && pending.is_empty_pair() {
         return Ok(finish(row, RowAction::Unchanged, label, target, None));
     }
+    // Computed before `proposed` is moved into the intent. A campus or department
+    // narrowing is not a field of either structure, so it is not listed: the row's own
+    // findings already name those, and inventing a pseudo-field for them would put
+    // something in the list that the two records do not actually disagree about.
+    let differences = differences_between(&current, &proposed);
     let intent = Intent::UpdateTeacher {
         id: teacher.id,
         rev: teacher.rev,
@@ -295,14 +305,16 @@ fn teacher_already_here(
         campuses: pending.campuses,
         departments: pending.departments,
     };
-    Ok(settle_update(
+    let mut built = settle_update(
         row,
         label,
         target,
         intent,
         "this teacher already exists here and the file disagrees with what Evara holds. \
          Choose whether to update the record or leave it as it is.",
-    ))
+    );
+    built.row.differences = differences;
+    Ok(built)
 }
 
 /// Nobody here answers to that code — so either the project already holds the person, or a
@@ -850,22 +862,26 @@ fn student_already_here(
     ));
     note_spell_drift(conn, row, school_id, student.id, read.status)?;
 
-    if proposed == student_input_of(student) {
+    let current = student_input_of(student);
+    if proposed == current {
         return Ok(finish(row, RowAction::Unchanged, label, target, None));
     }
+    let differences = differences_between(&current, &proposed);
     let intent = Intent::UpdateStudent {
         id: student.id,
         rev: student.rev,
         input: proposed,
     };
-    Ok(settle_update(
+    let mut built = settle_update(
         row,
         label,
         target,
         intent,
         "this student already exists here and the file disagrees with what Evara holds. \
          Choose whether to update the record or leave it as it is.",
-    ))
+    );
+    built.row.differences = differences;
+    Ok(built)
 }
 
 /// This school has no student with that code.
@@ -1138,7 +1154,7 @@ fn departments(
                 row,
                 label,
                 Some(existing_name),
-                proposed == current,
+                Change::between(&current, &proposed),
                 Intent::UpdateDepartment {
                     id,
                     rev,
@@ -1233,7 +1249,7 @@ fn subjects(
                 row,
                 label,
                 Some(subject.name.clone()),
-                proposed == current,
+                Change::between(&current, &proposed),
                 Intent::UpdateSubject {
                     id: subject.id,
                     rev: subject.rev,
@@ -1422,7 +1438,7 @@ fn course_update(row: &mut Row<'_>, course: &Course, label: String, edit: Course
         row,
         label,
         Some(course.name.clone()),
-        proposed == current,
+        Change::between(&current, &proposed),
         Intent::UpdateCourse {
             id: course.id,
             rev: course.rev,
@@ -1528,7 +1544,7 @@ fn class_sections(
                 row,
                 label,
                 Some(section.name.clone()),
-                proposed == current,
+                Change::between(&current, &proposed),
                 Intent::UpdateSection {
                     id: section.id,
                     rev: section.rev,
@@ -1957,19 +1973,125 @@ fn link_or_unchanged(
     ))
 }
 
+/// Which fields two input structures disagree about.
+///
+/// The **one** implementation behind [`PlannedRow::differences`], and it works by
+/// serialising both sides rather than by comparing fields by name. That is deliberate: the
+/// planner builds a `proposed` input by overlaying the file onto the record it matched and
+/// then compares the two for equality, so by construction the structures have the same
+/// shape and the only interesting question is which keys differ. A hand-written comparison
+/// per kind would be thirty functions that each have to be kept in step with a struct, and
+/// the failure mode of a stale one — a field silently missing from the list — is invisible
+/// to a reviewer, who sees a conflict with nothing under it and no reason to doubt it.
+///
+/// Keys that serialise to a structure rather than a scalar are rendered as their JSON, and
+/// the `schoolId` a record carries is skipped: it cannot differ between a record and a
+/// proposal for the same record, and showing an identifier would be noise in a list whose
+/// whole purpose is legibility.
+#[must_use]
+pub(crate) fn differences_between<T: serde::Serialize>(
+    existing: &T,
+    proposed: &T,
+) -> Vec<FieldDifference> {
+    let (Ok(serde_json::Value::Object(before)), Ok(serde_json::Value::Object(after))) = (
+        serde_json::to_value(existing),
+        serde_json::to_value(proposed),
+    ) else {
+        // Not an object on one side or the other. There is nothing truthful to say about
+        // which fields differ, and inventing an entry would be worse than the silence the
+        // caller already had.
+        return Vec::new();
+    };
+
+    let mut found = Vec::new();
+    for (key, was) in &before {
+        if key == "schoolId" {
+            continue;
+        }
+        let Some(now) = after.get(key) else { continue };
+        if was == now {
+            continue;
+        }
+        found.push(FieldDifference {
+            field: key.clone(),
+            existing: render_value(was),
+            incoming: render_value(now),
+        });
+    }
+    found
+}
+
+/// One JSON value as a person would read it, or `None` for an absent one.
+fn render_value(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(text) if text.is_empty() => None,
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Bool(flag) => Some(if *flag { "Yes" } else { "No" }.to_owned()),
+        other => Some(other.to_string()),
+    }
+}
+
+/// Whether a matched record and the file agree, and where they do not.
+///
+/// Carried as one value because the two answers come from the same comparison and must not
+/// be able to disagree: a row reported as a conflict with an empty difference list, or as
+/// unchanged with a populated one, would each be a plainly wrong screen. Building it is
+/// also what lets a call site keep passing its two input structures by reference and then
+/// move the proposed one into the [`Intent`] on the next line.
+pub(crate) struct Change {
+    /// Whether the record already says what the file says.
+    same: bool,
+    /// Which fields differ, when they do.
+    differences: Vec<FieldDifference>,
+}
+
+impl Change {
+    /// Compares two input structures of the same kind.
+    ///
+    /// The planner builds `proposed` by overlaying the file's mapped columns onto
+    /// `current`, so an unmapped column arrives here equal on both sides and is correctly
+    /// absent from the result — which is what keeps *"an unmapped column is silence"* true
+    /// of the preview as well as of the write.
+    pub(crate) fn between<T: PartialEq + serde::Serialize>(current: &T, proposed: &T) -> Self {
+        if current == proposed {
+            return Self {
+                same: true,
+                differences: Vec::new(),
+            };
+        }
+        Self {
+            same: false,
+            differences: differences_between(current, proposed),
+        }
+    }
+
+    /// A change whose shape is not a pair of structures.
+    ///
+    /// Two call sites compare something else — a relationship's kind and reason, and a
+    /// required quantity — and pass what they are able to say. `fields` is theirs to fill;
+    /// an empty list means *"this differs and Evara cannot itemise how"*, which is what the
+    /// screen was already showing everywhere before this existed.
+    pub(crate) const fn stated(same: bool, differences: Vec<FieldDifference>) -> Self {
+        Self { same, differences }
+    }
+}
+
 /// Either nothing changed, or the user has to agree to the change.
 fn unchanged_or_update(
     row: &mut Row<'_>,
     label: String,
     target: Option<String>,
-    same: bool,
+    change: Change,
     intent: Intent,
     ask: &str,
 ) -> Built {
-    if same {
+    if change.same {
         return finish(row, RowAction::Unchanged, label, target, None);
     }
-    settle_update(row, label, target, intent, ask)
+    let mut built = settle_update(row, label, target, intent, ask);
+    built.row.differences = change.differences;
+    built
 }
 
 /// The answer for a key that matches more than one record.
@@ -2228,7 +2350,7 @@ fn campuses(
                 row,
                 label,
                 Some(existing.name),
-                proposed == current,
+                Change::between(&current, &proposed),
                 Intent::UpdateCampus {
                     id: existing.id,
                     rev: existing.rev,
@@ -2344,7 +2466,7 @@ fn room_types(
                 row,
                 label,
                 Some(existing.name),
-                proposed == current,
+                Change::between(&current, &proposed),
                 Intent::UpdateRoomType {
                     id: existing.id,
                     rev: existing.rev,
@@ -2586,7 +2708,7 @@ fn settle_room(
         row,
         label,
         Some(existing.name.clone()),
-        proposed == current,
+        Change::between(&current, &proposed),
         Intent::UpdateRoom {
             id: existing.id,
             rev: existing.rev,
@@ -2686,7 +2808,7 @@ fn resources(
                 row,
                 label,
                 Some(existing.name),
-                proposed == current,
+                Change::between(&current, &proposed),
                 Intent::UpdateResource {
                     id: existing.id,
                     rev: existing.rev,
@@ -2761,7 +2883,7 @@ fn academic_years(
                 row,
                 label,
                 Some(existing.name),
-                proposed == current,
+                Change::between(&current, &proposed),
                 Intent::UpdateAcademicYear {
                     id: existing.id,
                     rev: existing.rev,
@@ -2872,7 +2994,7 @@ fn terms(
                 row,
                 label,
                 Some(existing.name),
-                proposed == current,
+                Change::between(&current, &proposed),
                 Intent::UpdateTerm {
                     id: existing.id,
                     rev: existing.rev,
@@ -3023,7 +3145,7 @@ fn settle_cycle(
         row,
         label,
         Some(existing.name.clone()),
-        proposed == current,
+        Change::between(&current, &proposed),
         Intent::UpdateCycle {
             id: existing.id,
             rev: existing.rev,
@@ -3127,7 +3249,7 @@ fn cycle_days(
                 row,
                 label,
                 Some(existing.label),
-                proposed == current,
+                Change::between(&current, &proposed),
                 Intent::UpdateCycleDay {
                     id: existing.id,
                     rev: existing.rev,
@@ -3215,7 +3337,7 @@ fn bell_schedules(
                 row,
                 label,
                 Some(existing.name),
-                proposed == current,
+                Change::between(&current, &proposed),
                 Intent::UpdateBellSchedule {
                     id: existing.id,
                     rev: existing.rev,
@@ -3367,7 +3489,7 @@ fn settle_period(
         row,
         label,
         Some(existing.label.clone()),
-        proposed == current,
+        Change::between(&current, &proposed),
         Intent::UpdatePeriod {
             id: existing.id,
             rev: existing.rev,
@@ -3429,7 +3551,7 @@ fn year_levels(
                 row,
                 label,
                 Some(existing.name),
-                proposed == current,
+                Change::between(&current, &proposed),
                 Intent::UpdateYearLevel {
                     id: existing.id,
                     rev: existing.rev,
@@ -3766,7 +3888,7 @@ fn settle_student_group(
         row,
         label,
         Some(existing.name.clone()),
-        proposed == current,
+        Change::between(&current, &proposed),
         Intent::UpdateStudentGroup {
             id: existing.id,
             rev: existing.rev,
@@ -3925,7 +4047,7 @@ fn lines(
                 row,
                 label,
                 Some(existing.name),
-                proposed == current,
+                Change::between(&current, &proposed),
                 Intent::UpdateLine {
                     id: existing.id,
                     rev: existing.rev,
@@ -4197,6 +4319,25 @@ fn settle_relationship(
     }
 
     let same = existing.kind == kind.key() && existing.reason == reason;
+    // Not a pair of input structures, so the two fields that can differ are named here.
+    // Both are listed whenever either moved: "the reason changed" is only readable beside
+    // the kind it is a reason for.
+    let differences = if same {
+        Vec::new()
+    } else {
+        vec![
+            FieldDifference {
+                field: "kind".to_owned(),
+                existing: Some(existing.kind.clone()),
+                incoming: Some(kind.key().to_owned()),
+            },
+            FieldDifference {
+                field: "reason".to_owned(),
+                existing: existing.reason.clone(),
+                incoming: reason.clone(),
+            },
+        ]
+    };
     let ask = format!(
         "these two lessons are already related, as “{}”. Only one relationship can be held \
          for a pair, so applying this replaces it.",
@@ -4206,7 +4347,7 @@ fn settle_relationship(
         row,
         label,
         Some(existing.kind.clone()),
-        same,
+        Change::stated(same, differences),
         Intent::UpdateRelationship {
             id: existing.id,
             rev: existing.rev,
@@ -4368,7 +4509,18 @@ fn section_resources(
             row,
             label,
             Some(format!("{stored} × {}", resource.name)),
-            stored == wanted,
+            Change::stated(
+                stored == wanted,
+                if stored == wanted {
+                    Vec::new()
+                } else {
+                    vec![FieldDifference {
+                        field: "requiredQuantity".to_owned(),
+                        existing: Some(stored.to_string()),
+                        incoming: Some(wanted.to_string()),
+                    }]
+                },
+            ),
             Intent::UpdateRequiredQuantity {
                 id,
                 rev,

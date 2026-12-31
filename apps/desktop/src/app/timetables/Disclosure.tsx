@@ -47,12 +47,22 @@ import type {
 const UNVERIFIED: ReadonlyArray<{
   key: keyof UnverifiedCounts;
   says: (n: number) => string;
+  /** What to do about it, where there is something. */
+  fix?: string;
 }> = [
   {
     key: "indeterminateStudentPairs",
+    // Shortened to the fact and the consequence. The remedy used to be a clause of the
+    // same sentence and the sentence was the longest on the panel; it is now a line of
+    // its own, below, where a reader looking for "what do I do?" can find it.
     says: (n) =>
-      `${n} pair${n === 1 ? "" : "s"} of student groups have not been declared disjoint, so` +
-      " two groups that share children may have been timetabled together.",
+      `${n} pair${n === 1 ? "" : "s"} of student groups may share students — Evara has not` +
+      " been told, so a pair that does may be timetabled together.",
+    // Naming the pairs needs the groups, and a stored timetable's evaluation keeps counts
+    // and no names (`timetable_evaluation`). The pre-flight check on the Generate screen
+    // has the compiled problem in hand and does name them, so this points there rather
+    // than inventing a list it cannot have.
+    fix: "Answer “do its subdivisions share students?” on the parent groups, under Student groups. Generating again names the pairs that are still undecided.",
   },
   {
     key: "uncheckedCapacities",
@@ -102,8 +112,11 @@ export function UnverifiedPanel(props: {
         </p>
       ) : (
         <ul className="ttDiscloseList">
-          {disclosed.map(({ key, says }) => (
-            <li key={key}>{says(counts[key])}</li>
+          {disclosed.map(({ key, says, fix }) => (
+            <li key={key}>
+              {says(counts[key])}
+              {fix !== undefined && <span className="ttRemedy"> {fix}</span>}
+            </li>
           ))}
         </ul>
       )}

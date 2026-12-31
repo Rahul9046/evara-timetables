@@ -169,6 +169,13 @@ export interface CrudSpec<T extends { id: string }, I> {
   readonly editBlockedBy?: (row: T) => string | null;
   /** Extra per-row buttons, before Edit. See {@link RowAction}. */
   readonly rowActions?: readonly RowAction<T>[];
+  /**
+   * Which row the panels below this one are about, when a screen has any.
+   *
+   * Passed straight to {@link DataTable}. A row action that scopes something elsewhere on
+   * the screen has to be able to say which row it scoped it to.
+   */
+  readonly selectedId?: string | null;
 }
 
 /** Renders an editable collection. */
@@ -450,6 +457,7 @@ export function CrudPanel<T extends { id: string }, I>(props: {
           busy={busy}
           describe={spec.describe}
           activeId={editing?.row?.id ?? null}
+          selectedId={spec.selectedId}
           onEdit={openForm}
           onDelete={setPendingDelete}
           rowActions={spec.rowActions}

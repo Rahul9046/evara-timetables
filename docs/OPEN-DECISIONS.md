@@ -1581,6 +1581,69 @@ absent, and it is reported as absent.
 
 ---
 
+## Decisions raised by the MVP UI corrections
+
+### D54 — Can a school declare two groups disjoint when they share no parent? ⏸ OPEN
+
+**Raised by** the MVP UI/UX acceptance round, which asked that *"existing overlap declaration
+mechanisms be discoverable without requiring named student records"* and that Evara *"never
+silently assume unknown groups are disjoint"*.
+
+**What was done in that round, and what it does not reach.** The discoverability half was a
+plain defect and is fixed: `student_group.children_are_disjoint` has been stored, imported,
+exported and read by the scheduling engine since V13, and **no control offered it** — the only
+way to answer ADR 0035 §4's question was a spreadsheet import, while the pre-flight warning
+that asks for the answer pointed at a field nobody could find. Student groups now has the
+field, with the three states the column has, and the pre-flight finding names a bounded sample
+of the pairs that can actually collide rather than only counting them.
+
+That closes the question **for pairs with a common ancestor**. It cannot close it for the rest,
+and the arithmetic says how much is left: on a school whose cohorts have each answered, the
+pairs that remain are the ones ADR 0035's truth table row 17 describes — two groups in
+different year groups, sharing no ancestor, where *unrelated is not disjoint*. The finding
+already says so in as many words: *"No declaration can settle these — they have no parent group
+in common — so only the memberships themselves will."*
+
+**The decision.** Whether Evara gains a way to say *"these two particular groups do not share
+students"* for an arbitrary pair, and what that would cost.
+
+**What it would take, which is why it is not in a UI correction.**
+
+1. **A table.** A declaration about a pair is not a property of either group, so it cannot be a
+   column; it is a `student_group_overlap` row keyed on an unordered pair, with the three
+   states `DisjointnessDeclaration` already has. That is a migration, a `change_log` entry, a
+   `TRACKED_TABLES` addition and the three triggers — V20, additive, but a schema change.
+2. **A rule in the overlap evaluator.** ADR 0035 §3's seven rules are ordered, and a
+   pairwise declaration has to be placed among them: above rule 6 (the parent declaration) or
+   below it, and above or below rule 3 (*facts win* — a student named in both groups). The
+   second of those is the one with a wrong answer available: letting a declaration beat an
+   observed shared membership would let a school assert away a clash it has the data to see.
+3. **An answer about transitivity, which is the hard part.** If `A` and `B` are declared
+   disjoint and `B` and `C` are, nothing follows about `A` and `C` — but `declared_disjoint_
+   ancestor`'s propagation to descendants (ADR 0035, truth table row 12) means a pairwise
+   declaration between two *parents* would have to propagate too, or not, and the two choices
+   give different timetables. Neither is obviously right and the decision is not Evara's to
+   make alone.
+4. **A screen that is usable.** The combinatorics are the reason ADR 0035 §6 refuses to list
+   pairs: a school with 60 groups has 1 770 of them. A grid is unreadable and a per-pair form
+   is unfillable, so the interface would have to be something else again — most likely
+   "declare this set mutually disjoint", which is a fourth shape of statement and needs its
+   own semantics.
+
+**Recommendation: keep it out of a UI correction PR, which is what the brief asked for.** The
+present behaviour is sound and it is conservative in the safe direction: an unknown pair stays
+`Indeterminate`, `clash_mask` admits only `Overlaps`, and the cost is a worse timetable rather
+than a wrong one. What was actually broken — that the existing declaration was unreachable — is
+fixed. The rest is a scheduling-semantics change with a migration, and it should arrive as a
+proposal with its own acceptance tests.
+
+**Until then, the limitation as a user would meet it:** two groups in different year groups
+cannot be declared disjoint, so Evara will not timetable their lessons together. The pre-flight
+check says which pairs are in that position and that only the memberships will settle them;
+entering the memberships does settle them, through ADR 0035 rule 3.
+
+---
+
 ## Technical risks
 
 ### R1 — Incremental scoring correctness (highest)

@@ -91,6 +91,7 @@ import {
 import { CrudPanel, type CrudSpec } from "../ui/CrudPanel";
 import type { Choice } from "../ui/Field";
 import { Banner, ConfirmDialog } from "../ui/Shell";
+import { useRevealPanel } from "../ui/useRevealPanel";
 import {
   flag,
   number,
@@ -144,6 +145,16 @@ export function Teachers(props: { school: School; context?: SetupContext }) {
   const [listNonce, setListNonce] = useState(0);
   /** Whose relationships the panel at the bottom is about. */
   const [chosenId, setChosenId] = useState<string | null>(null);
+  /*
+   * The two panels a row action scopes, and the means of bringing either to the reader.
+   *
+   * Both are below the table and, on a laptop, below the fold. Pressing **Curriculum**
+   * used to set `chosenId` and nothing else: the right panel changed, two screens down,
+   * with no mark on the row and nothing moving — which is indistinguishable from a button
+   * that does not work, and is what manual acceptance testing reported it as.
+   */
+  const schoolsPanel = useRevealPanel();
+  const curriculumPanel = useRevealPanel();
   const [adding, setAdding] = useState(false);
 
   const loadCampuses = useCallback(() => listCampuses(school.id), [school.id]);
@@ -370,18 +381,26 @@ export function Teachers(props: { school: School; context?: SetupContext }) {
     remove: (row) => deleteTeacher(school.id, row.id, row.rev),
     emptyHint:
       "No teachers at this school yet. Add the staff who will appear on the timetable — or, if somebody already works at another school in this campus file, add them with “Add an existing teacher” rather than entering them twice.",
+    selectedId: chosenId,
     rowActions: [
       {
         label: "Schools",
-        onClick: (row) => setChosenId(row.id),
+        onClick: (row) => {
+          setChosenId(row.id);
+          schoolsPanel.reveal();
+        },
       },
       {
-        // The same selection drives both panels below, so one button is enough to reach
-        // either — but they are named separately because they are different questions and
-        // a user looking for "what can she teach?" should not have to know it lives behind
-        // a button called Schools.
+        // The same selection drives both panels below, so either button is enough to
+        // scope both — but they are named separately because they are different questions
+        // and a user looking for "what can she teach?" should not have to know it lives
+        // behind a button called Schools. Each one therefore takes the reader to *its*
+        // panel; the other is scoped too, and is a scroll away rather than a guess away.
         label: "Curriculum",
-        onClick: (row) => setChosenId(row.id),
+        onClick: (row) => {
+          setChosenId(row.id);
+          curriculumPanel.reveal();
+        },
       },
       {
         label: "Go to home school",
@@ -567,6 +586,7 @@ export function Teachers(props: { school: School; context?: SetupContext }) {
         school={school}
         schools={schools}
         teacher={chosen}
+        panel={schoolsPanel}
         onSelectSchool={(id) => selectSchool?.(id)}
         onChanged={refreshAll}
       />
@@ -578,6 +598,7 @@ export function Teachers(props: { school: School; context?: SetupContext }) {
         school={school}
         schools={schools}
         teacher={chosen}
+        panel={curriculumPanel}
         onSelectSchool={(id) => selectSchool?.(id)}
         onChanged={refreshAll}
       />

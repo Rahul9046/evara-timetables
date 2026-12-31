@@ -139,6 +139,46 @@ function preview(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** A non-teaching period, for the grids that need one. */
+function breakPeriod(id: string, ordinal: number, label: string) {
+  return { ...period(id, ordinal, label), kind: "BREAK" as const, countsAsLoad: false };
+}
+
+/** One cell of the grid, materialised or not. */
+function cell(
+  cycleDayId: string,
+  periodId: string,
+  timeslotId: string | null,
+  overrides: { isTeaching?: boolean } = {},
+) {
+  return {
+    cycleDayId,
+    periodId,
+    timeslotId,
+    ordinal: timeslotId === null ? null : 1,
+    isTeaching: overrides.isTeaching ?? true,
+  };
+}
+
+/** The value under one of the status panel's headings. */
+function figure(heading: string): string {
+  const term = screen.getByText(heading);
+  const value = term.parentElement?.querySelector("dd");
+  if (!value) throw new Error(`no figure under "${heading}"`);
+  return value.textContent ?? "";
+}
+
+/** The removal planner's tick box for one day or period, opening it if need be. */
+function planWithout(label: string): HTMLInputElement {
+  const details = screen
+    .getByText(/Plan a removal, and show slot identifiers/i)
+    .closest("details");
+  if (details) (details as HTMLDetailsElement).open = true;
+  return screen.getByRole("checkbox", {
+    name: new RegExp(`^${label}\\b`),
+  }) as HTMLInputElement;
+}
+
 /**
  * The banner a matched fragment sits inside.
  *
@@ -191,8 +231,64 @@ describe("the grid preview", () => {
     expect(await screen.findByText("Day A")).toBeTruthy();
     expect(screen.getByText("Day B")).toBeTruthy();
     expect(screen.getByText("P1")).toBeTruthy();
-    expect(screen.getAllByText("missing")).toHaveLength(2);
+    expect(screen.getAllByText("Missing")).toHaveLength(2);
     expect(screen.getByText(/Slots missing/i)).toBeTruthy();
+  });
+
+  it("says what a cell is in words, and never shows a timeslot identifier", async () => {
+    // The acceptance finding: forty cells each printing eight characters of a UUID, which
+    // is the one thing on this screen a reader can do nothing with. A cell answers "can a
+    // lesson go here?" instead.
+    route({
+      ...BASE,
+      setup_grid_preview: () =>
+        preview({
+          periods: [period("period-1", 1, "P1"), breakPeriod("period-2", 2, "Morning tea")],
+          cells: [
+            cell("day-1", "period-1", "slot-aaaaaaaa-1111-4111-8111-111111111111"),
+            cell("day-1", "period-2", "slot-2", { isTeaching: false }),
+            cell("day-2", "period-1", null),
+            cell("day-2", "period-2", null, { isTeaching: false }),
+          ],
+          counts: { preserved: 2, created: 2, orphaned: 0, refreshed: 0 },
+        }),
+    });
+    await showGrid();
+
+    await screen.findByText("Day A");
+    const states = screen
+      .getAllByText(/^(Ready|Break|Missing)$/)
+      .filter((node) => node.classList.contains("slotState"))
+      .map((node) => node.textContent);
+    expect(states).toEqual(["Ready", "Break", "Missing", "Missing"]);
+    expect(screen.queryByText(/slot-aaaaaaaa/)).toBeNull();
+  });
+
+  it("counts the working days and both kinds of slot", async () => {
+    // The MVP campus's expected shape, in miniature: days x periods, split by whether a
+    // lesson can go in the slot. A single total would hide that half this grid is break.
+    route({
+      ...BASE,
+      setup_grid_preview: () =>
+        preview({
+          periods: [period("period-1", 1, "P1"), breakPeriod("period-2", 2, "Break")],
+          cells: [
+            cell("day-1", "period-1", "slot-1"),
+            cell("day-1", "period-2", "slot-2", { isTeaching: false }),
+            cell("day-2", "period-1", null),
+            cell("day-2", "period-2", null, { isTeaching: false }),
+          ],
+          counts: { preserved: 2, created: 2, orphaned: 0, refreshed: 0 },
+        }),
+    });
+    await showGrid();
+
+    await screen.findByText("Day A");
+    expect(figure("Working days")).toBe("2");
+    expect(figure("Teaching slots")).toBe("2");
+    expect(figure("Break slots")).toBe("2");
+    expect(figure("Slots existing")).toBe("2");
+    expect(figure("Slots missing")).toBe("2");
   });
 
   it("says the grid is not finished when cells are missing", async () => {
@@ -200,7 +296,7 @@ describe("the grid preview", () => {
     await showGrid();
 
     const status = bannerAround(await screen.findByText(/This grid is not finished/i));
-    expect(status.textContent).toMatch(/2 of 2 cells have no slot/);
+    expect(status.textContent).toMatch(/2 of 2 slots have not been created/);
   });
 
   it("identifies an incomplete cycle behind an otherwise-built grid", async () => {
@@ -444,12 +540,14 @@ describe("stranded slots", () => {
     expect(warning.textContent).toMatch(/separate, deliberate action/i);
   });
 
-  it("lists which slots they are, not just how many", async () => {
+  it("names which slots they are by their day and period, not by an identifier", async () => {
+    // A list a school is asked to agree to has to be checkable, and a UUID prefix is not
+    // something anybody can check "delete these twelve" against.
     route(WITH_ORPHANS);
     await showGrid();
 
-    expect(await screen.findByText("slot-9")).toBeTruthy();
-    expect(screen.getByText(/Day B \(position 2\) · P1/)).toBeTruthy();
+    expect(await screen.findByText(/Day B \(position 2\) · P1 \(#1\)/)).toBeTruthy();
+    expect(screen.queryByText("slot-9")).toBeNull();
   });
 
   it("requires its own confirmation, separate from the rebuild", async () => {
@@ -462,7 +560,7 @@ describe("stranded slots", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/cannot be undone/i)).toBeTruthy();
-    expect(within(dialog).getByText("slot-9")).toBeTruthy();
+    expect(within(dialog).getByText(/Day B \(position 2\) · P1 \(#1\)/)).toBeTruthy();
     expect(invoke).not.toHaveBeenCalledWith(
       "setup_grid_release_orphans",
       expect.anything(),
@@ -563,8 +661,7 @@ describe("previewing a removal", () => {
     await showGrid();
 
     await screen.findByText("Day A");
-    const row = screen.getByText("Day A").closest("th");
-    await userEvent.click(within(row as HTMLElement).getByRole("button", { name: /Plan without/i }));
+    await userEvent.click(planWithout("Day A"));
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith(
@@ -581,18 +678,30 @@ describe("previewing a removal", () => {
     await showGrid();
 
     await screen.findByText("Day A");
-    const row = screen.getByText("Day A").closest("th");
-    await userEvent.click(within(row as HTMLElement).getByRole("button", { name: /Plan without/i }));
+    await userEvent.click(planWithout("Day A"));
 
     const notice = bannerAround(await screen.findByText(/You are previewing a/i));
     expect(notice.textContent).toMatch(/Nothing has been changed/i);
   });
 
+  it("keeps the exclusion controls out of the grid's own headings", async () => {
+    // They are an impact analysis for a once-a-year action, and one in every row and
+    // column heading made the everyday reading of the grid harder. The grid's row heading
+    // now carries the day and nothing to press.
+    route(BASE);
+    await showGrid();
+
+    await screen.findByText("Day A");
+    const heading = screen.getByText("Day A").closest("th") as HTMLElement;
+    expect(within(heading).queryByRole("button")).toBeNull();
+    expect(within(heading).queryByRole("checkbox")).toBeNull();
+  });
+
   it("keeps the excluded day on the axis so the proposal can be undone", async () => {
     // The review's second finding. The backend narrows a weekly grid to the school's
     // working days, and an early form of that narrowing also removed a day the *caller*
-    // had asked to preview without — which took away the row the Include action lives on,
-    // so a proposed exclusion could not be reversed without reloading the screen.
+    // had asked to preview without — which took away the control that reverses it, so a
+    // proposed exclusion could not be undone without reloading the screen.
     //
     // Only the automatic narrowing leaves the axis. A previewed exclusion marks its row.
     route({
@@ -608,15 +717,14 @@ describe("previewing a removal", () => {
     await showGrid();
 
     await screen.findByText("Day A");
-    const row = () => screen.getByText("Day A").closest("th") as HTMLElement;
-    await userEvent.click(within(row()).getByRole("button", { name: /Plan without/i }));
+    await userEvent.click(planWithout("Day A"));
 
-    // The row survives, and its action has become the way back.
-    expect(screen.getByText("Day A")).toBeTruthy();
-    const toggle = within(row()).getByRole("button", { name: "Include" });
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    // The row survives and is marked, and the tick that excluded it is the way back.
+    const heading = screen.getByText("Day A").closest("th") as HTMLElement;
+    expect(within(heading).getByText(/Excluded from the proposal/i)).toBeTruthy();
+    expect(planWithout("Day A").checked).toBe(true);
 
-    await userEvent.click(toggle);
+    await userEvent.click(planWithout("Day A"));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith(
         "setup_grid_preview",
@@ -625,7 +733,51 @@ describe("previewing a removal", () => {
         }),
       ),
     );
-    expect(within(row()).getByRole("button", { name: /Plan without/i })).toBeTruthy();
+    expect(planWithout("Day A").checked).toBe(false);
+  });
+
+  it("puts every exclusion back at once", async () => {
+    route(BASE);
+    await showGrid();
+
+    await screen.findByText("Day A");
+    await userEvent.click(planWithout("Day A"));
+    await userEvent.click(planWithout("Day B"));
+
+    await userEvent.click(screen.getByRole("button", { name: /Put everything back/i }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        "setup_grid_preview",
+        expect.objectContaining({
+          request: expect.objectContaining({ withoutCycleDays: [] }),
+        }),
+      ),
+    );
+  });
+
+  it("reveals the identifiers only when asked, and never by default", async () => {
+    route({
+      ...BASE,
+      setup_grid_preview: () =>
+        preview({
+          cells: [
+            cell("day-1", "period-1", "slot-aaaaaaaa-1111-4111-8111-111111111111"),
+            cell("day-2", "period-1", null),
+          ],
+          counts: { preserved: 1, created: 1, orphaned: 0, refreshed: 0 },
+        }),
+    });
+    await showGrid();
+
+    await screen.findByText("Day A");
+    expect(screen.queryByText(/slot-aaaaaaaa/)).toBeNull();
+
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: /Show each slot.s identifier/i }),
+    );
+    expect(
+      screen.getByText("slot-aaaaaaaa-1111-4111-8111-111111111111"),
+    ).toBeTruthy();
   });
 });
 
