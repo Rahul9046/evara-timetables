@@ -46,7 +46,7 @@
 //! command in the application, and `Scheduling` borrows `&Database` so the borrow could not
 //! cross the thread boundary in any case.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use evara_core::scheduling::display::LabelSet;
@@ -168,6 +168,15 @@ pub struct SearchProgress {
 #[derive(Debug)]
 pub struct Lifecycle {
     cancel: Arc<AtomicBool>,
+    /// Why the stop was asked for, as [`StopRequest::code`] encodes it. `0` is "nobody asked".
+    ///
+    /// Separate from `cancel` rather than replacing it, because the two answer different
+    /// questions and only one of them is the engine's. `cancel` is the `AtomicBool`
+    /// [`Cancel`] reads between steps and its contract is settled; this records *who* set it,
+    /// which no engine may be allowed to branch on. Written once — the first request wins, so
+    /// a deadline firing a microsecond after the user pressed Stop does not rewrite the
+    /// sentence the user is about to read.
+    stop: AtomicU8,
     progress: Mutex<Progress>,
     state: Mutex<State>,
 }
@@ -176,8 +185,46 @@ impl Default for Lifecycle {
     fn default() -> Self {
         Self {
             cancel: Arc::new(AtomicBool::new(false)),
+            stop: AtomicU8::new(0),
             progress: Mutex::new(Progress::default()),
             state: Mutex::new(State::Running),
+        }
+    }
+}
+
+/// Why a run was asked to stop.
+///
+/// **Session-only, and deliberately not a tenth `Termination`.** A stored `solve_run.status`
+/// is a `CHECK`ed column on a `STRICT` table, so widening the persisted vocabulary is ADR
+/// 0020's rebuild — the same reasoning that keeps `SearchTermination` unpersisted (D53). The
+/// engine still reports `Termination::Cancelled` for both, because from the engine's side
+/// they *are* one thing: the caller said stop. What differs is only what the interface must
+/// say about it, and the interface is the one place that difference exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum StopRequest {
+    /// A person pressed Stop.
+    UserCancelled,
+    /// The caller's own time limit elapsed. Never the engine's — see [`StopSignal`].
+    TimeLimitReached,
+}
+
+impl StopRequest {
+    /// The code stored in the atomic. Never `0`, which means *nobody asked*.
+    const fn code(self) -> u8 {
+        match self {
+            Self::UserCancelled => 1,
+            Self::TimeLimitReached => 2,
+        }
+    }
+
+    /// The request a stored code names, or `None` for `0`.
+    const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::UserCancelled),
+            2 => Some(Self::TimeLimitReached),
+            _ => None,
         }
     }
 }
@@ -188,16 +235,75 @@ impl Lifecycle {
         CancelFlag(Arc::clone(&self.cancel))
     }
 
-    /// Asks the run to stop. See [`Session::request_cancel`].
+    /// Asks the run to stop, **only if there is still something running**.
+    ///
+    /// See [`Session::request_cancel`]. Returns whether the request was made.
+    ///
+    /// # The state check and the record are one atomic step
+    ///
+    /// They have to be. The worker leaves `Running` by taking this same mutex in
+    /// [`Lifecycle::finish`], so reading the state, dropping the guard and *then* recording a
+    /// stop leaves a window in which a run finishes in between — and the result is a
+    /// completed timetable carrying `StopRequest::UserCancelled`, which the Generate screen
+    /// renders as **Stopped**. A user who pressed Stop a moment too late would be told their
+    /// finished, saveable, complete timetable had been abandoned.
+    ///
+    /// Holding the guard across both closes it: either the cancel is recorded while the run is
+    /// genuinely running, or the run has already finished and **nothing is recorded at all**.
+    /// There is no third outcome, and `false` is the honest answer for the second — there was
+    /// nothing to stop, the engine is no longer reading the flag, and no stop is pending.
+    ///
+    /// This does not change what the module header says about cancellation: it still sets a
+    /// flag and **never** sets a state. The worker remains the only thing that leaves
+    /// `Running`.
     pub fn request_cancel(&self) -> bool {
-        let running = matches!(&*self.lock_state(), State::Running);
+        let state = self.lock_state();
+        if !matches!(&*state, State::Running) {
+            return false;
+        }
+        self.record_stop(StopRequest::UserCancelled);
+        true
+    }
+
+    /// Records a stop request and raises the engine's flag. The **first** request wins.
+    ///
+    /// Idempotent and lock-free, because [`StopSignal::is_cancelled`] calls it from inside the
+    /// engine's hot loop: taking a mutex there would make the solve's speed depend on
+    /// something other than the work, which is what [`Cancel`]'s contract forbids.
+    ///
+    /// # Why the deadline needs no state check and the user's cancel does
+    ///
+    /// A `StopSignal` is asked only *by the engine, while the engine is running*: the worker
+    /// calls `generate_with` and only afterwards calls `finish`, so there is no moment at
+    /// which a deadline can fire against a session that has already left `Running`. A user's
+    /// cancel arrives from another thread at a moment nobody controls, which is exactly the
+    /// difference, and is why [`Lifecycle::request_cancel`] is the guarded entry point and
+    /// this is not.
+    pub fn request_stop(&self, why: StopRequest) {
+        self.record_stop(why);
+    }
+
+    /// The lock-free half of a stop request: record who asked, then raise the flag.
+    ///
+    /// Private, so the guarded [`Lifecycle::request_cancel`] cannot be bypassed by accident.
+    fn record_stop(&self, why: StopRequest) {
+        // `compare_exchange` rather than `store`: a deadline that fires while the user's own
+        // cancel is being recorded must not overwrite it.
+        let _ = self
+            .stop
+            .compare_exchange(0, why.code(), Ordering::SeqCst, Ordering::SeqCst);
+        // Raised **after** the reason, so a reader that sees the flag already sees why.
         self.cancel.store(true, Ordering::SeqCst);
-        running
     }
 
     /// Whether a cancel has been requested.
     pub fn cancel_requested(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// Why the run was asked to stop, or `None` if nobody asked.
+    pub fn stop_request(&self) -> Option<StopRequest> {
+        StopRequest::from_code(self.stop.load(Ordering::SeqCst))
     }
 
     /// Records progress from the worker.
@@ -350,6 +456,13 @@ pub struct Session {
     pub epoch: u64,
     /// When the caller started it, ISO-8601 UTC.
     pub started_at: String,
+    /// When the caller started it, as a monotonic reading.
+    ///
+    /// Beside `started_at` rather than derived from it: the ISO string is provenance a save
+    /// stores, and an elapsed figure subtracted from two wall-clock strings would go
+    /// backwards across a clock adjustment. The *caller* measuring elapsed time is the
+    /// division `SOLVER.md` §5 requires — the engine reads no clock at all.
+    started: std::time::Instant,
     /// Where in its lifecycle it is.
     ///
     /// Behind an `Arc` so the worker thread and the progress sink can hold it without
@@ -387,8 +500,19 @@ impl Session {
             constraints,
             epoch,
             started_at,
+            started: std::time::Instant::now(),
             life: Arc::new(Lifecycle::default()),
         }
+    }
+
+    /// Milliseconds since the session began, measured by the caller.
+    pub fn elapsed_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Why the run was asked to stop, or `None` if nobody asked.
+    pub fn stop_request(&self) -> Option<StopRequest> {
+        self.life.stop_request()
     }
 
     /// The lifecycle, for the worker thread and the progress sink.
@@ -649,6 +773,82 @@ impl CancelFlag {
 impl Cancel for CancelFlag {
     fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// A [`Cancel`] that is the session's flag **and** the caller's deadline.
+///
+/// # The clock stays outside the engine, and this is where "outside" is
+///
+/// `CLAUDE.md` and `SOLVER.md` §5 are categorical: every execution limit inside the solver is
+/// a count, so the same seed stops in the same place on every machine, and *"a wall clock
+/// reaches the engine only as the caller's `Cancel`"*. A time limit is therefore not a new
+/// kind of limit — it is the existing cancellation, asked by a clock instead of by a person.
+/// The engine is unchanged, [`Termination::Cancelled`] is still the one outcome this
+/// workspace documents as not reproducible, and nothing about a run without a deadline moves.
+///
+/// # Why the clock is not read on every call
+///
+/// [`Cancel::is_cancelled`] is called once per candidate evaluation — tens of millions of
+/// times in a long run — and `Instant::now()` is a syscall-shaped read of tens of nanoseconds.
+/// Paid every time it would be a measurable tax on every solve, including the overwhelming
+/// majority that never come near a deadline. So the atomic is read every time and the clock
+/// every [`Self::CLOCK_INTERVAL`] calls, which bounds how late a deadline can fire by *one
+/// candidate evaluation times the interval* — microseconds — and costs nothing the rest of
+/// the time.
+///
+/// This deliberately does **not** make the solve less deterministic than it already was: a
+/// run that reaches its deadline is a cancelled run, and a cancelled run is the one result
+/// that was never reproducible.
+pub struct StopSignal {
+    life: Arc<Lifecycle>,
+    /// When to give up, or `None` for no limit.
+    deadline: Option<std::time::Instant>,
+    /// Calls since the clock was last read. Not atomic: a `StopSignal` is built on the worker
+    /// thread, used by that thread alone, and never shared.
+    ticks: std::cell::Cell<u32>,
+}
+
+impl StopSignal {
+    /// How many calls pass between two clock reads.
+    pub const CLOCK_INTERVAL: u32 = 1024;
+
+    /// A signal that fires when the session is cancelled, or when `limit` has elapsed.
+    ///
+    /// `limit` of `None`, or of zero, is no deadline at all — which is what a caller asking
+    /// for *"no time limit"* means, and is spelled that way rather than as a very large one.
+    #[must_use]
+    pub fn new(life: Arc<Lifecycle>, limit: Option<std::time::Duration>) -> Self {
+        Self {
+            deadline: limit
+                .filter(|d| !d.is_zero())
+                .and_then(|d| std::time::Instant::now().checked_add(d)),
+            life,
+            ticks: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl Cancel for StopSignal {
+    fn is_cancelled(&self) -> bool {
+        if self.life.cancel_requested() {
+            return true;
+        }
+        let Some(deadline) = self.deadline else {
+            return false;
+        };
+        let ticks = self.ticks.get().wrapping_add(1);
+        self.ticks.set(ticks);
+        if !ticks.is_multiple_of(Self::CLOCK_INTERVAL) {
+            return false;
+        }
+        if std::time::Instant::now() < deadline {
+            return false;
+        }
+        // Recorded on the lifecycle rather than kept here, so `generate_status` can say *why*
+        // a run stopped without the worker having finished reporting yet.
+        self.life.request_stop(StopRequest::TimeLimitReached);
+        true
     }
 }
 

@@ -267,6 +267,7 @@ export type {
   SourceCell,
   SourceRow,
   SpanDefect,
+  StopRequest,
   Student,
   StudentEnrolment,
   StudentEnrolmentInput,

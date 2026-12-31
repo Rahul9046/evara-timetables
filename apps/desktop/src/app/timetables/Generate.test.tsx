@@ -17,11 +17,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import type { GenerateResult, ValidationView } from "@evara/domain";
+import type { GenerateResult, GenerateStatus, ValidationView } from "@evara/domain";
 
 const validateInputs = vi.fn<() => Promise<ValidationView>>();
 const startGeneration = vi.fn();
 const generationResult = vi.fn<() => Promise<GenerateResult>>();
+const generationStatus = vi.fn<() => Promise<GenerateStatus>>();
 const generationScope = vi.fn();
 const cancelGeneration = vi.fn();
 const discardGeneration = vi.fn();
@@ -33,13 +34,19 @@ vi.mock("../../ipc/timetables", () => ({
   validateInputs: () => validateInputs(),
   startGeneration: (selection: unknown) => startGeneration(selection),
   generationResult: () => generationResult(),
+  generationStatus: () => generationStatus(),
   generationScope: (...args: unknown[]) => generationScope(...args),
   cancelGeneration: (runId: unknown) => cancelGeneration(runId),
   discardGeneration: (runId: unknown) => discardGeneration(runId),
   saveGeneration: (runId: unknown, name: unknown) => saveGeneration(runId, name),
   onSolverProgress: (runId: unknown, handler: unknown) => onSolverProgress(runId, handler),
   onSolverFinished: (runId: unknown, handler: unknown) => onSolverFinished(runId, handler),
-  describeTimetableError: () => "Something went wrong. Please try again.",
+  describeTimetableError: (error: unknown) =>
+    typeof error === "object" && error !== null && typeof (error as { message?: string }).message === "string"
+      ? (error as { message: string }).message
+      : "Something went wrong. Please try again.",
+  isGenerationMissing: (error: unknown) =>
+    typeof error === "object" && error !== null && (error as { kind?: string }).kind === "notFound",
   isInputsChanged: (error: unknown) =>
     typeof error === "object" && error !== null && (error as { kind?: string }).kind === "inputsChanged",
   alreadySavedAs: (error: unknown) =>
@@ -111,6 +118,27 @@ function aResult(over: Partial<GenerateResult> = {}): GenerateResult {
       ],
       hasEnrolments: false,
     },
+    stopReason: null,
+    elapsedMs: 120,
+    notSaveable: null,
+    savedAs: null,
+    ...over,
+  };
+}
+
+/** A live run's status, as the poll reads it. */
+function aStatus(over: Partial<GenerateStatus> = {}): GenerateStatus {
+  return {
+    runId: "run-1",
+    phase: "running",
+    placed: 0,
+    total: 6,
+    steps: 0,
+    optimisation: null,
+    cancelRequested: false,
+    stopReason: null,
+    elapsedMs: 0,
+    unplaced: 6,
     notSaveable: null,
     savedAs: null,
     ...over,
@@ -133,6 +161,7 @@ beforeEach(() => {
     validateInputs,
     startGeneration,
     generationResult,
+    generationStatus,
     generationScope,
     cancelGeneration,
     discardGeneration,
@@ -143,7 +172,8 @@ beforeEach(() => {
     fn.mockReset();
   }
   validateInputs.mockResolvedValue(aValidation());
-  startGeneration.mockResolvedValue({ runId: "run-1", total: 6 });
+  startGeneration.mockResolvedValue({ runId: "run-1", total: 6, timeLimitMs: 300000 });
+  generationStatus.mockResolvedValue(aStatus());
   generationResult.mockResolvedValue(aResult());
   generationScope.mockResolvedValue({
     scope: {
@@ -165,10 +195,12 @@ beforeEach(() => {
 });
 
 function renderScreen(onOpenSaved = vi.fn()) {
-  render(
+  const rendered = render(
     <Generate selection={SELECTION} schoolName="Northgate" onOpenSaved={onOpenSaved} />,
   );
-  return { onOpenSaved };
+  // `rerender` is returned so a test can change the chosen grid under a start that is still
+  // in flight, which is how a stale response is reached without discarding.
+  return { onOpenSaved, rerender: rendered.rerender };
 }
 
 // ---------------------------------------------------------------- the gate
@@ -305,6 +337,106 @@ describe("while a run is going", () => {
     await user.click(stop);
     expect(cancelGeneration).toHaveBeenCalledWith("run-1");
     expect(await screen.findByText(/stopping after the current step/)).toBeTruthy();
+  });
+
+  it("shows elapsed time and the attempt count, not an invented percentage", async () => {
+    // The two figures that distinguish "working" from "stuck". Without them a run whose
+    // placement count has not moved is indistinguishable from a frozen window, which is
+    // exactly how the MVP freeze was experienced.
+    const user = userEvent.setup();
+    generationStatus.mockResolvedValue(
+      aStatus({ placed: 2, total: 6, steps: 9, elapsedMs: 2400 }),
+    );
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    expect(await screen.findByText(/2\.4 s elapsed/)).toBeTruthy();
+    expect(screen.getByText(/9 placement attempts/)).toBeTruthy();
+    expect(screen.getByText(/stops at 5 min 0 s/)).toBeTruthy();
+    expect(screen.getByText(/4 still to place/)).toBeTruthy();
+  });
+});
+
+// ------------------------------------------------- the run that finished before anyone looked
+
+/**
+ * The MVP regression, reproduced at the layer it actually lives in.
+ *
+ * A generation's worker thread starts before `timetable_generate_start` returns the `runId`
+ * this screen needs to filter that run's events, and subscribing is itself an IPC round trip.
+ * The test school generates in **six milliseconds**, so the whole run — `solver://finished`
+ * included — was over before any listener existed: no progress event, no completion event,
+ * and a screen that waited for one for ever. The symptom reported was a bar frozen at *"0 of
+ * 126 lessons placed"* and a Stop button stuck on *"Stopping…"*, which reads as a hung solver
+ * and is nothing of the kind.
+ *
+ * These tests deliver **no event at all**, which is the faithful reproduction.
+ */
+describe("a run that finished before its events could be heard", () => {
+  it("reaches the result from the status poll alone, with no event delivered", async () => {
+    const user = userEvent.setup();
+    // The run is already finished the first time anyone asks.
+    generationStatus.mockResolvedValue(
+      aStatus({ phase: "finished", placed: 6, total: 6, unplaced: 0, elapsedMs: 6 }),
+    );
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    expect(await screen.findByRole("heading", { name: "Result" })).toBeTruthy();
+    expect(screen.getByText(/Complete\./)).toBeTruthy();
+    // And not one event was needed to get there.
+    for (const handler of [...onSolverProgress.mock.calls, ...onSolverFinished.mock.calls]) {
+      expect(handler).toBeTruthy();
+    }
+    expect(generationStatus).toHaveBeenCalled();
+  });
+
+  it("subscribes before starting, so a fast run's events are not missed by construction", async () => {
+    // The listeners are registered on mount with a `null` run filter, not after
+    // `startGeneration` resolves. Asserted because re-introducing a `[runId]` dependency on
+    // that effect would silently restore the race.
+    renderScreen();
+    await waitFor(() => expect(onSolverFinished).toHaveBeenCalled());
+    expect(startGeneration).not.toHaveBeenCalled();
+    expect(onSolverProgress.mock.calls[0]?.[0]).toBeNull();
+    expect(onSolverFinished.mock.calls[0]?.[0]).toBeNull();
+  });
+
+  it("leaves Stopping… when the run had already finished, rather than waiting for ever", async () => {
+    const user = userEvent.setup();
+    // Nothing to stop: `timetable_generate_cancel` answers `false`, and the completion event
+    // it would otherwise wait for has already been emitted and missed.
+    cancelGeneration.mockResolvedValue(false);
+    generationStatus.mockResolvedValue(aStatus({ phase: "running" }));
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+    expect(await screen.findByRole("heading", { name: "Result" })).toBeTruthy();
+    expect(screen.queryByText(/stopping after the current step/)).toBeNull();
+    // And it is still **Complete**. A cancel that lost the race records no reason, so the
+    // run is not relabelled as stopped — the backend half of that is
+    // `a_cancel_that_arrived_too_late_records_no_reason_at_all`.
+    expect(screen.getByText(/Complete./)).toBeTruthy();
+    expect(screen.queryByText(/Stopped./)).toBeNull();
+  });
+
+  it("says a run was timed out rather than cancelled, and the two are different sentences", async () => {
+    const user = userEvent.setup();
+    generationStatus.mockResolvedValue(aStatus({ phase: "finished" }));
+    generationResult.mockResolvedValue(
+      aResult({
+        stopReason: "timeLimitReached",
+        outcome: { ...aResult().outcome, status: "PARTIAL", placed: 4, wasCancelled: true },
+      }),
+    );
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    expect(await screen.findByText(/Timed out\./)).toBeTruthy();
+    expect(screen.getByText(/it reached the time limit/)).toBeTruthy();
+    expect(screen.queryByText(/you stopped it/)).toBeNull();
+    expect(screen.getByText(/4 of 6 lessons placed, 2 unplaced/)).toBeTruthy();
   });
 });
 
@@ -466,5 +598,207 @@ describe("with no cycle chosen", () => {
       screen.getByRole("button", { name: /create one under Cycles and cycle days/ }),
     );
     expect(onOpenSection).toHaveBeenCalledWith("cycles");
+  });
+});
+
+// ------------------------------------------------------------------ a run that went away
+
+describe("a run the backend no longer has", () => {
+  it("returns the screen to idle rather than waiting for a completion that is not coming", async () => {
+    // Discarded, or begun against a campus file that has since been closed. Both make
+    // `timetable_generate_status` refuse, and neither is worth an error banner — but a screen
+    // that kept waiting would be the same freeze reached by a different route.
+    const user = userEvent.setup();
+    generationStatus.mockRejectedValue({ kind: "notFound" });
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull(),
+    );
+    expect(screen.queryByText(/of 6 lessons placed/)).toBeNull();
+    expect(await screen.findByRole("button", { name: "Generate" })).toBeTruthy();
+  });
+});
+
+describe("a run the backend no longer has", () => {
+  it("returns the screen to idle and says why, rather than waiting for a completion that is not coming", async () => {
+    // Discarded, or begun against a campus file that has since been closed. Both make
+    // `timetable_generate_status` answer `notFound`, and a screen that kept waiting would be
+    // the same freeze reached by a different route — but it goes idle **with the backend's
+    // own sentence**, because why the run vanished may be something to act on.
+    const user = userEvent.setup();
+    generationStatus.mockRejectedValue({
+      kind: "notFound",
+      message: "Evara has no record of this generation.",
+    });
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull(),
+    );
+    expect(screen.queryByText(/of 6 lessons placed/)).toBeNull();
+    expect(await screen.findByText("Evara has no record of this generation.")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Generate" })).toBeTruthy();
+  });
+
+  it("treats a campus file that has moved on the same way, with its own sentence", async () => {
+    const user = userEvent.setup();
+    generationStatus.mockRejectedValue({
+      kind: "inputsChanged",
+      message: "This timetable was generated against a campus file that is no longer open.",
+    });
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    expect(
+      await screen.findByText(/campus file that is no longer open/),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull(),
+    );
+  });
+});
+
+// ------------------------------------------------- when the screen loses sight of a run
+
+describe("an unexpected status failure", () => {
+  it("is reported and the run is kept, rather than being swallowed into idle", async () => {
+    // The review's third finding. An unexpected IPC or backend failure is **not** evidence
+    // that the run has gone: it may well still be placing lessons. Going quietly idle would
+    // both abandon it and look exactly like success.
+    const user = userEvent.setup();
+    generationStatus.mockRejectedValue({
+      kind: "failed",
+      message: "The workspace is busy.",
+    });
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    expect(await screen.findByText(/cannot read this run/)).toBeTruthy();
+    expect(screen.getByText(/The workspace is busy/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Stop" }),
+      "the run is still being followed, so Stop is still offered",
+    ).toBeTruthy();
+    expect(screen.getByText(/of 6 lessons placed/)).toBeTruthy();
+  });
+
+  it("clears the warning as soon as a poll succeeds again", async () => {
+    const user = userEvent.setup();
+    generationStatus
+      .mockRejectedValueOnce({ kind: "failed", message: "The workspace is busy." })
+      .mockResolvedValue(aStatus({ placed: 3 }));
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    expect(await screen.findByText(/cannot read this run/)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText(/cannot read this run/)).toBeNull());
+    expect(screen.getByText(/3 of 6 lessons placed/)).toBeTruthy();
+  });
+
+  it("keeps a thrown value that is not a backend error readable", async () => {
+    // A bug rather than a condition the user caused. It still must not vanish.
+    const user = userEvent.setup();
+    generationStatus.mockRejectedValue(new TypeError("boom"));
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    expect(await screen.findByText(/cannot read this run/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+  });
+});
+
+// ------------------------------------------------------------- two clicks, and a late reply
+
+describe("concurrent Generate requests", () => {
+  it("starts one run however many times Generate is clicked before it answers", async () => {
+    // `stage` does not become "running" until `startGeneration` resolves, so without a
+    // synchronous guard two clicks inside that window both start a run — and the second
+    // overwrites the first's identifier, leaving an orphaned worker nothing will collect.
+    const user = userEvent.setup();
+    let release: ((value: unknown) => void) | undefined;
+    startGeneration.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    renderScreen();
+
+    const button = await screen.findByRole("button", { name: "Generate" });
+    await user.click(button);
+    // The button is disabled the moment the first click is accepted, which is the visible
+    // half of the guard; `click` on a disabled button is a no-op, so fire the rest directly.
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(button.textContent).toBe("Generating…");
+    button.click();
+    button.click();
+
+    expect(startGeneration).toHaveBeenCalledTimes(1);
+
+    release?.({ runId: "run-1", total: 6, timeLimitMs: 300000 });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy());
+    expect(startGeneration).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases the guard and starts cleanly once a stale response has been dealt with", async () => {
+    // The guard must not latch. A superseded attempt leaves the flag to the attempt that
+    // replaced it, so the next click has to be accepted normally.
+    const user = userEvent.setup();
+    let release: ((value: unknown) => void) | undefined;
+    startGeneration.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const { rerender } = renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    rerender(
+      <Generate
+        selection={{ schoolId: "sc-1", cycleId: "cy-2", termId: null }}
+        schoolName="Northgate"
+        onOpenSaved={vi.fn()}
+      />,
+    );
+    release?.({ runId: "run-late", total: 6, timeLimitMs: 300000 });
+    await waitFor(() => expect(discardGeneration).toHaveBeenCalledWith("run-late"));
+
+    // And the screen is usable again: the button is live and a second start is accepted.
+    startGeneration.mockResolvedValue({ runId: "run-2", total: 6, timeLimitMs: 300000 });
+    const button = await screen.findByRole("button", { name: "Generate" });
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    await user.click(button);
+    expect(await screen.findByRole("button", { name: "Stop" })).toBeTruthy();
+  });
+  it("does not install a run started against a grid the user has since left", async () => {
+    // The same staleness, reached by changing the selection rather than by discarding.
+    const user = userEvent.setup();
+    let release: ((value: unknown) => void) | undefined;
+    startGeneration.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const { rerender } = renderScreen();
+    await user.click(await screen.findByRole("button", { name: "Generate" }));
+
+    rerender(
+      <Generate
+        selection={{ schoolId: "sc-1", cycleId: "cy-2", termId: null }}
+        schoolName="Northgate"
+        onOpenSaved={vi.fn()}
+      />,
+    );
+    release?.({ runId: "run-other-grid", total: 6, timeLimitMs: 300000 });
+
+    await waitFor(() =>
+      expect(discardGeneration).toHaveBeenCalledWith("run-other-grid"),
+    );
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 });

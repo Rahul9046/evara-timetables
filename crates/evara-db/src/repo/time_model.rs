@@ -1729,8 +1729,24 @@ pub struct GridPreview {
     pub period_structure_id: Uuid,
     /// The term, or `None` for a year-wide grid.
     pub term_id: Option<Uuid>,
-    /// The cycle's days, in `ordinal` order. The axis, and the only day identity there is.
+    /// The days this grid is materialised over, in `ordinal` order. The axis, and the only
+    /// day identity there is.
+    ///
+    /// For a **weekly** cycle this is the cycle's positions narrowed to the ones the school
+    /// teaches on. The positions it leaves out are in [`GridPreview::non_working_days`]
+    /// rather than silently absent, because a screen that showed five columns with no
+    /// explanation would read as a missing day rather than as a closed one.
+    ///
+    /// A day the request asked to preview **without** is still here, and deliberately: that
+    /// is where its Include action lives, and a proposal that cannot be undone is not a
+    /// proposal. `MaterialisationRequest::without_cycle_days` is what marks it excluded.
     pub days: Vec<CycleDay>,
+    /// Positions of a weekly cycle that this school does not teach on, in `ordinal` order.
+    ///
+    /// Always empty for a custom cycle, whose positions carry no weekday meaning at all.
+    /// **Never** a day the caller excluded for a preview — those two are different statements
+    /// and the screen says different things about them.
+    pub non_working_days: Vec<CycleDay>,
     /// The bell schedule's periods, in `ordinal` order.
     pub periods: Vec<Period>,
     /// Every `(day, period)` pair, in `(day.ordinal, period.ordinal)` order.
@@ -1778,9 +1794,26 @@ impl TimeModel<'_> {
     /// belong to different schools.
     pub fn grid_preview(&mut self, request: &MaterialisationRequest) -> Result<GridPreview> {
         let coverage = self.cycle_coverage(request.cycle_id)?;
-        let days = self.cycle_days(request.cycle_id)?;
+        let all_days = self.cycle_days(request.cycle_id)?;
         let periods = self.periods(request.period_structure_id)?;
         let plan = self.plan_materialisation(request)?;
+
+        // **Only the automatic narrowing leaves the axis.** A day the caller asked to preview
+        // *without* stays on it, because that row is where its Include action lives — a
+        // proposal that cannot be undone is not a proposal. The two exclusions look alike and
+        // are opposite in kind: one is a standing fact about the institution, the other is a
+        // question the user is asking, and only the first removes a row.
+        //
+        // Asked of [`non_working_cycle_days`] rather than diffed against the desired set,
+        // which subtracts both and therefore cannot tell them apart.
+        let closed: std::collections::HashSet<Uuid> = self
+            .db
+            .write(|tx| non_working_cycle_days(tx, request.cycle_id))?
+            .into_iter()
+            .collect();
+        let (non_working_days, days): (Vec<CycleDay>, Vec<CycleDay>) = all_days
+            .into_iter()
+            .partition(|day| closed.contains(&day.id));
 
         // Scoped to this bell schedule's periods, per ADR 0011 §2: a school with two
         // campuses on different schedules has two grids over the same cycle, and one must
@@ -1812,6 +1845,7 @@ impl TimeModel<'_> {
             period_structure_id: request.period_structure_id,
             term_id: request.term_id,
             days,
+            non_working_days,
             periods,
             coverage,
             counts: plan.counts(),
@@ -2195,12 +2229,91 @@ fn grid_context(tx: &Transaction<'_>, request: &MaterialisationRequest) -> Resul
 }
 
 /// The cycle days the proposal wants, in cycle order.
+///
+/// # The school's working week narrows this, and only for a weekly cycle
+///
+/// A weekly cycle holds all seven positions always — the definition is shareable and binding
+/// it to one school's week would make it wrong for the next school that used it — so *which*
+/// of them a grid is materialised over is a question about the school, answered here by
+/// `school.working_days`. A Monday-to-Friday school keeping a weekly cycle therefore gets a
+/// grid of five days rather than seven, without having to exclude Saturday and Sunday by hand
+/// on every rebuild.
+///
+/// A **custom** cycle is untouched: its positions are rotation positions with no weekday
+/// meaning, and a six-day rotation across a five-day working week is an ordinary school
+/// (`evara_core::calendar`'s header). Narrowing one by a weekday would be the inference that
+/// module forbids.
+///
+/// Slots already materialised on a position this now leaves out become **orphan candidates**:
+/// reported by the plan, never deleted by it, and releasable only through the separate
+/// [`TimeModel::release_orphans`] — which a timetable entry still refuses by foreign key.
+/// ADR 0011's "materialisation never deletes" is unchanged.
 fn desired_cycle_days(tx: &Transaction<'_>, request: &MaterialisationRequest) -> Result<Vec<Uuid>> {
+    let closed = non_working_cycle_days(tx, request.cycle_id)?;
     let mut stmt = tx.prepare("SELECT id FROM cycle_day WHERE cycle_id = ? ORDER BY ordinal")?;
     let ids = stmt
         .query_map([text(request.cycle_id)], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    keep_wanted(&ids, &request.without_cycle_days, "cycle_day.id")
+
+    let wanted = keep_wanted(&ids, &request.without_cycle_days, "cycle_day.id")?;
+    Ok(wanted
+        .into_iter()
+        .filter(|id| !closed.contains(id))
+        .collect())
+}
+
+/// The cycle days of a **weekly** cycle that the owning school does not teach on, in cycle
+/// order. Empty for a custom cycle.
+///
+/// # One implementation, two callers, and the second is why it exists
+///
+/// [`desired_cycle_days`] removes these from the grid a rebuild writes, and
+/// [`TimeModel::grid_preview`] removes them from the axis it draws. Those are two different
+/// questions and only one of them also removes a day the *caller* asked to preview without —
+/// so the preview cannot derive this set by diffing the desired days, which would make a
+/// manually excluded day indistinguishable from a closed one and lose the row that puts it
+/// back. Asking the same question twice from one function is what keeps the two answers from
+/// drifting.
+fn non_working_cycle_days(tx: &Transaction<'_>, cycle_id: Uuid) -> Result<Vec<Uuid>> {
+    let mut stmt = tx.prepare(
+        "SELECT cycle_day.id, cycle_day.ordinal, cycle.kind, school.working_days
+         FROM cycle_day
+         JOIN cycle  ON cycle.id  = cycle_day.cycle_id
+         JOIN school ON school.id = cycle.school_id
+         WHERE cycle_day.cycle_id = ? ORDER BY cycle_day.ordinal",
+    )?;
+    let rows = stmt
+        .query_map([text(cycle_id)], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut closed = Vec::new();
+    for (id, ordinal, kind, bits) in rows {
+        if kind != CycleKind::Weekly.as_str() {
+            continue;
+        }
+        // Corruption is reported, never replaced with a plausible-looking week: a grid
+        // silently built over the wrong days is the failure this check exists to prevent.
+        let week = WorkingDays::from_bits(bits).map_err(|_| DbError::CorruptIdentifier {
+            column: "school.working_days".to_owned(),
+            value: bits.to_string(),
+        })?;
+        let teaches = WeeklyPosition::for_ordinal(ordinal)
+            // A weekly cycle with a position outside 1..7 is damaged. Keeping the day is the
+            // conservative answer — it strands no slot and deletes nothing — and the
+            // cycle-day limit is what reports the shape.
+            .is_none_or(|position| position.applies_to(week));
+        if !teaches {
+            closed.push(super::row::parse_id_text("cycle_day.id", &id)?);
+        }
+    }
+    Ok(closed)
 }
 
 /// The periods the proposal wants, in bell order.

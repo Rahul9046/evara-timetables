@@ -384,7 +384,11 @@ mod send_assertions {
 fn assemble(conn: &Connection, selection: &SchedulingSelection) -> Result<Assembly> {
     let mut index = ProblemIndex::default();
 
-    let (context, timeslots) = context::load(conn, selection, &mut index)?;
+    let context::LoadedContext {
+        context,
+        timeslots,
+        slots_on_non_working_days,
+    } = context::load(conn, selection, &mut index)?;
     let room_types = facilities::room_types(conn, selection, &mut index)?;
     let rooms = facilities::rooms(conn, selection, &mut index)?;
 
@@ -453,6 +457,7 @@ fn assemble(conn: &Connection, selection: &SchedulingSelection) -> Result<Assemb
         &overlap.contradictions,
         &students,
         unimplemented_kinds,
+        slots_on_non_working_days,
     );
     let completeness = if compiled.unscheduled.is_empty() {
         Completeness::Complete

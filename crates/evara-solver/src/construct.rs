@@ -200,6 +200,7 @@ fn run_pass<'a, 'p>(
                 scorer,
                 statistics,
                 ctx.config,
+                ctx.cancel,
                 prepared,
                 ctx.policy,
             ) {
@@ -212,6 +213,9 @@ fn run_pass<'a, 'p>(
                     out.still_pending.push(prepared);
                 }
                 Attempt::OutOfBudget => out.stopped = Some(Termination::CandidateLimitReached),
+                // Nothing was committed, so this occurrence and the untouched tail go back
+                // into the pending list below exactly as a budget exhaustion's would.
+                Attempt::Stopped => out.stopped = Some(Termination::Cancelled),
             }
             ctx.progress.placed(
                 scorer.placed_count(),
@@ -415,6 +419,12 @@ enum Attempt {
     Refused(UnplacedCause),
     /// The candidate budget ran out before every candidate was tried.
     OutOfBudget,
+    /// The caller asked to stop part-way through the candidate walk.
+    ///
+    /// Distinct from [`Attempt::OutOfBudget`] because the two mean different things to a
+    /// reader: a budget was *spent* and a cancellation was *asked for*. Both leave the
+    /// occurrence and the tail of the queue untouched, and neither commits anything.
+    Stopped,
 }
 
 /// Tries the candidates for one occurrence and commits the best the engine allows.
@@ -463,12 +473,14 @@ enum Attempt {
 /// leave a lesson unplaced when a legal home had already been found and paid for.
 /// [`Attempt::OutOfBudget`] is reserved for running out with nothing in hand, which is what
 /// ends the run.
+#[allow(clippy::too_many_arguments)]
 fn place_one(
     problem: &Problem,
     cache: &mut RunCache,
     scorer: &mut IncrementalScorer<'_>,
     statistics: &mut SolveStatistics,
     config: &SolveConfig,
+    cancel: &dyn Cancel,
     prepared: &Prepared,
     policy: CandidatePolicy,
 ) -> Attempt {
@@ -547,6 +559,23 @@ fn place_one(
     let certificate = moves::certificate_available(scorer, prepared.activity);
 
     while let Some((run_at, room_at)) = walk.next() {
+        // Asked inside the walk, not only between occurrences. One occurrence's walk is
+        // `runs × rooms` pairs -- over a thousand for a large school on forty rooms -- and
+        // every one of them is a full probe when the occurrence is hard to place, which is
+        // exactly the case a user reaches for Stop in. `Cancel::is_cancelled` is contracted to
+        // be cheap, so this costs an atomic load per candidate.
+        if cancel.is_cancelled() {
+            return match best {
+                // Already found, already paid for, and committing it loses nothing: the
+                // occurrence is placed legally and the run stops after this step either way.
+                Some((placement, _)) => {
+                    scorer.place(prepared.activity, placement);
+                    Attempt::Placed
+                }
+                None => Attempt::Stopped,
+            };
+        }
+
         let run = &runs[run_at];
         let room = choices.at(room_at);
         // The availability pre-filter, from the same index `entity-unavailable` reads. Costs no

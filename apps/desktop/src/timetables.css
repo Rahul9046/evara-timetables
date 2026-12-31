@@ -616,6 +616,29 @@
   color: var(--text-faint);
 }
 
+/* The one-line verdict above the score: which of the five outcomes this run was, and the
+   figures a timetabler reads first. */
+.ttResultHeadline {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* "Stop after N minutes", beside Generate rather than behind a settings screen: it is part
+   of starting a run, not a preference. */
+.ttTimeLimit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ttTimeLimit input {
+  width: 64px;
+  font-variant-numeric: tabular-nums;
+}
+
 .ttOpenHead h2 {
   margin: 10px 0 2px;
 }

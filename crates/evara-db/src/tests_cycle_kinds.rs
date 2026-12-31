@@ -683,7 +683,11 @@ fn timeslots_and_calendar_mappings_survive_cycle_editing() {
         .apply_materialisation(&MaterialisationRequest::new(cycle, structure, Some(term)))
         .expect("materialise");
     let slots_before = project.slots_by_tuple(cycle, Some(term));
-    assert_eq!(slots_before.len(), 14, "seven days by two periods");
+    // Ten, not fourteen. A weekly cycle still holds all seven positions — the definition is
+    // the week and is shareable — but a grid is materialised over the days the *school*
+    // teaches on, and `Project::new` builds a Monday-to-Friday school. See
+    // `desired_cycle_days`, and `tests_working_days` for the behaviour on its own.
+    assert_eq!(slots_before.len(), 10, "five working days by two periods");
 
     let monday = days_of(&mut project, cycle)[0].id;
     let school = school_of(&mut project);

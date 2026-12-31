@@ -248,6 +248,7 @@ export type { SheetPlan } from "./SheetPlan";
 export type { SourceCell } from "./SourceCell";
 export type { SourceRow } from "./SourceRow";
 export type { SpanDefect } from "./SpanDefect";
+export type { StopRequest } from "./StopRequest";
 export type { Student } from "./Student";
 export type { StudentEnrolment } from "./StudentEnrolment";
 export type { StudentEnrolmentInput } from "./StudentEnrolmentInput";

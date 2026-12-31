@@ -27,7 +27,7 @@
 
 use uuid::Uuid;
 
-use super::seed::{LONG_DAY, Project, STANDARD_DAY, School};
+use super::seed::{LONG_DAY, Project, SIX_PERIOD_DAY, STANDARD_DAY, School};
 use crate::repo::availability::{AvailabilityEntity, AvailabilityStatus};
 
 /// A small, correctly configured school: one campus, one school-wide bell schedule.
@@ -635,3 +635,100 @@ pub fn ineligible_teacher() -> (Project, School) {
 // =======================================================================================
 // Helpers
 // =======================================================================================
+
+// =======================================================================================
+// The MVP regression school
+// =======================================================================================
+
+/// The school the MVP corrections were reported against, rebuilt synthetically.
+///
+/// # Why a fixture of its own
+///
+/// Three things were wrong at once in the reported run, and only this *shape* holds all
+/// three at the same time:
+///
+/// - **A weekly cycle.** Seven positions, always, because the definition is the week. A grid
+///   materialised without consulting the school's own working days therefore proposed **56
+///   slots across seven days** where the school teaches on five, and the solver was free to
+///   put lessons on a Saturday. [`medium`] and [`tiny`] both use a *custom* cycle and cannot
+///   reach that path at all.
+/// - **Six teaching periods broken by two breaks.** Neither `STANDARD_DAY` (five periods, one
+///   break) nor `LONG_DAY` (six periods, no break) is this, and the break positions are what
+///   make `runs_on` yield the runs a double period needs.
+/// - **A size that generates in single-digit milliseconds.** That is what made the interface's
+///   lost-event race certain rather than occasional: the run — completion event included — was
+///   over before the screen had subscribed to it. The desktop side of that is fixed in
+///   `Generate.tsx` and tested there; this fixture is what pins the *other* half, which is
+///   that there was never anything wrong with the engine.
+///
+/// # The figures, which are the regression's own
+///
+/// 20 courses, **54 class sections**, one teacher and one student group each, and **126
+/// occurrences occupying 144 teaching periods** — 108 singles and 18 doubles, which is the
+/// only split of 126 lessons over 144 periods. Over a Monday-to-Friday week that is **30
+/// teaching slots and 10 break slots**, which is what the grid must hold and what
+/// `tests_working_days` asserts it does.
+///
+/// Comfortable rather than tight, for `OPEN-DECISIONS.md` R9's reason: 18 teachers at three
+/// sections each and 9 class groups at six, so a failure to place is a defect in Evara and
+/// never an artefact of the fixture. The group-overlap warning is deliberately left
+/// unanswered — no group declares its membership — because the regression report requires that
+/// warning to **stay** honest.
+pub fn mvp_regression() -> (Project, School) {
+    let mut project = Project::new();
+    let mut school = School::weekly(&mut project, "Northgate Secondary", &["Northgate Main"]);
+    school
+        .with_term(&mut project)
+        .bells(&mut project, "Standard Day", None, SIX_PERIOD_DAY)
+        .materialise(&mut project);
+
+    for n in 0..12 {
+        school.room(&mut project, &format!("Room {n:02}"), 0, None, 32, &[]);
+    }
+    for n in 0..18 {
+        school.teacher(&mut project, &format!("Staff{n:02}"));
+    }
+    for n in 0..9 {
+        school.group(&mut project, &format!("Class {n:02}"), Some(28), None);
+    }
+
+    let subjects: Vec<Uuid> = (0..20)
+        .map(|n| school.subject(&mut project, &format!("Subject {n:02}")))
+        .collect();
+
+    for n in 0..54_usize {
+        let section = school.section(
+            &mut project,
+            subjects[n % subjects.len()],
+            &format!("Section {n:03}"),
+            None,
+            None,
+            None,
+            false,
+        );
+        school.teach(
+            &mut project,
+            section,
+            school.teachers[n % school.teachers.len()],
+        );
+        school.attend(
+            &mut project,
+            section,
+            school.groups[n % school.groups.len()],
+        );
+        // 18 sections of each shape. 18x(1 double + 1 single) + 18x2 singles + 18x3 singles
+        // = 126 occurrences; 18x3 + 18x2 + 18x3 = 144 periods. The doubles are what make the
+        // break positions matter.
+        match n % 3 {
+            0 => {
+                school.occurrences(&mut project, section, 2, 1);
+                school.occurrences(&mut project, section, 1, 1);
+            }
+            1 => school.occurrences(&mut project, section, 1, 2),
+            _ => school.occurrences(&mut project, section, 1, 3),
+        }
+    }
+
+    project.reopen();
+    (project, school)
+}

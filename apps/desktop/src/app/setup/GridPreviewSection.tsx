@@ -464,6 +464,20 @@ function StatusPanel(props: { grid: GridPreview; excluding: boolean }) {
         </Banner>
       )}
 
+      {grid.nonWorkingDays.length === 0 ? null : (
+        <Banner tone="info">
+          This grid covers{" "}
+          <strong>
+            {grid.days.length} of the cycle's {grid.days.length + grid.nonWorkingDays.length}{" "}
+            days
+          </strong>
+          : the school does not teach on{" "}
+          {grid.nonWorkingDays.map((day) => day.label).join(" or ")}, so no slot is created
+          there and no lesson can be placed there. Change the working week under School
+          details to alter this.
+        </Banner>
+      )}
+
       {grid.periods.length === 0 ? (
         <Banner tone="warning">
           This bell schedule has no periods, so the grid has no columns and nothing can be

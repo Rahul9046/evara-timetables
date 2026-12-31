@@ -106,6 +106,9 @@ function preview(overrides: Record<string, unknown> = {}) {
     periodStructureId: "bells-1",
     termId: null,
     days: [day("day-1", 1, "Day A"), day("day-2", 2, "Day B")],
+    // A custom cycle's positions carry no weekday meaning, so none of them can be closed.
+    // The weekly case has its own test below.
+    nonWorkingDays: [],
     periods: [period("period-1", 1, "P1")],
     cells: [
       {
@@ -583,5 +586,75 @@ describe("previewing a removal", () => {
 
     const notice = bannerAround(await screen.findByText(/You are previewing a/i));
     expect(notice.textContent).toMatch(/Nothing has been changed/i);
+  });
+
+  it("keeps the excluded day on the axis so the proposal can be undone", async () => {
+    // The review's second finding. The backend narrows a weekly grid to the school's
+    // working days, and an early form of that narrowing also removed a day the *caller*
+    // had asked to preview without — which took away the row the Include action lives on,
+    // so a proposed exclusion could not be reversed without reloading the screen.
+    //
+    // Only the automatic narrowing leaves the axis. A previewed exclusion marks its row.
+    route({
+      ...BASE,
+      setup_grid_preview: () =>
+        preview({
+          // What the backend returns once Day A is excluded: both days still on the axis,
+          // and Saturday still reported as closed rather than as a proposal.
+          nonWorkingDays: [day("day-6", 6, "Saturday")],
+          counts: { preserved: 0, created: 1, orphaned: 0, refreshed: 0 },
+        }),
+    });
+    await showGrid();
+
+    await screen.findByText("Day A");
+    const row = () => screen.getByText("Day A").closest("th") as HTMLElement;
+    await userEvent.click(within(row()).getByRole("button", { name: /Plan without/i }));
+
+    // The row survives, and its action has become the way back.
+    expect(screen.getByText("Day A")).toBeTruthy();
+    const toggle = within(row()).getByRole("button", { name: "Include" });
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+    await userEvent.click(toggle);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        "setup_grid_preview",
+        expect.objectContaining({
+          request: expect.objectContaining({ withoutCycleDays: [] }),
+        }),
+      ),
+    );
+    expect(within(row()).getByRole("button", { name: /Plan without/i })).toBeTruthy();
+  });
+});
+
+// ---------------------------------------------------------------- the working week
+
+describe("days the school does not teach on", () => {
+  it("says why a weekly grid has five columns and not seven", async () => {
+    // The MVP regression: a weekly cycle holds all seven positions, and a Monday-to-Friday
+    // school's grid is materialised over five of them. Five columns with no explanation would
+    // read as a missing day rather than as a closed one.
+    route({
+      ...BASE,
+      setup_grid_preview: () =>
+        preview({
+          nonWorkingDays: [day("day-6", 6, "Saturday"), day("day-7", 7, "Sunday")],
+        }),
+    });
+    await showGrid();
+
+    const notice = bannerAround(await screen.findByText(/This grid covers/i));
+    expect(notice.textContent).toMatch(/2 of the cycle's 4 days/);
+    expect(notice.textContent).toMatch(/does not teach on Saturday or Sunday/);
+    expect(notice.textContent).toMatch(/no lesson can be placed there/);
+  });
+
+  it("says nothing at all when every position is taught on", async () => {
+    route(BASE);
+    await showGrid();
+    await screen.findByText("Day A");
+    expect(screen.queryByText(/This grid covers/i)).toBeNull();
   });
 });

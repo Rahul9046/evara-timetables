@@ -41,6 +41,7 @@ pub(super) fn of(
     contradictions: &[Contradiction],
     students: &[Student],
     unknown_relationships: usize,
+    slots_on_non_working_days: usize,
 ) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
     findings.extend(ineligible_teachers(problem));
@@ -52,7 +53,40 @@ pub(super) fn of(
     );
     findings.extend(unscheduled.iter().map(|row| not_scheduled(problem, row)));
     findings.extend(unimplemented_relationships(problem, unknown_relationships));
+    findings.extend(non_working_days(problem, slots_on_non_working_days));
     findings
+}
+
+/// Slots the grid holds on positions the school does not teach on.
+///
+/// **The loader's and not the validator's**, for ADR 0037's reason: the narrowing happens
+/// while the problem is compiled, and by the time a `Problem` exists the slot is already an
+/// ordinary non-teaching one indistinguishable from a break. The count is the only thing that
+/// records the difference, and `Problem` is deliberately not widened to carry it.
+///
+/// One finding carrying a count, not one per slot: sixteen identical sentences about a weekend
+/// say nothing the arithmetic does not, and the remedy is one action on one screen.
+fn non_working_days(problem: &Problem, found: usize) -> Option<Diagnostic> {
+    (found > 0).then(|| {
+        Diagnostic::new(
+            DiagnosticCode::GridCoversNonWorkingDays,
+            EntityRef::new(
+                EntityKind::Cycle,
+                problem.context.cycle.id,
+                problem.context.cycle.name.clone(),
+            ),
+            format!(
+                "{found} teaching slot(s) of this grid fall on days {} does not teach on. \
+                 They are kept and hold no lesson, so nothing is timetabled on them.",
+                problem.context.school.name
+            ),
+        )
+        .with_remedy(String::from(
+            "Rebuild the grid under Timetable Grid Preview, which will offer to release the \
+             stranded slots. Nothing is deleted until you agree to it, and a slot a timetable \
+             already uses cannot be released at all.",
+        ))
+    })
 }
 
 /// Stored lesson relationships whose `kind` this build does not implement.
@@ -348,4 +382,9 @@ pub const PRODUCED: &[DiagnosticCode] = &[
     // is compiled**, so by the time a `Problem` exists there is nothing left for the validator
     // to report from. The same shape as an orphan availability rule.
     DiagnosticCode::RelationshipKindNotImplemented,
+    // Added by the MVP corrections, and ADR 0037's clearest case yet. The narrowing happens
+    // *while* the problem is compiled: by the time a `Problem` exists, a slot on a day the
+    // school does not teach on is an ordinary non-teaching slot indistinguishable from a
+    // break, so there is nothing here for the validator to tell them apart with.
+    DiagnosticCode::GridCoversNonWorkingDays,
 ];

@@ -573,10 +573,27 @@ what makes solver regressions debuggable and benchmark baselines meaningful.
 > `Termination::Cancelled` is the one termination this workspace documents as not reproducible.
 > Determinism is asserted as whole-outcome equality, which is possible only because
 > `SolveStatistics` carries counters and deliberately no elapsed time.
+>
+> **The MVP corrections made that caller's wall clock a configurable deadline, and changed
+> nothing here.** `GenerateSettings.timeLimitMs` — `null` for five minutes, `0` for no limit — is
+> enforced by `StopSignal`, a `Cancel` implementation that answers the session's flag **and** a
+> deadline. It is not a new kind of limit: it is this cancellation, asked by a clock instead of
+> by a person. The engine reads no clock, every limit inside it is still a count, a run without
+> a deadline is bit-for-bit what it was, and all fifty committed baselines are met unchanged.
+> The clock is read once per 1 024 questions rather than once per candidate, because
+> `Cancel::is_cancelled` is contracted to be cheap and is asked tens of millions of times.
+> [adr/0082](adr/0082-a-run-is-followed-by-polling-not-by-catching-an-event.md) §3.
 
 ### Threading
 
-One solve runs on a dedicated OS thread, so the UI never blocks. Progress is streamed to
+One solve runs on a dedicated OS thread, so the **engine** never blocks the UI — and since the
+MVP corrections every generation command is `#[tauri::command(async)]` as well, because a sync
+Tauri command runs inline on the event loop thread and the work *around* the engine (compiling
+the problem, reading the labels, projecting a preview) was doing so. Releasing the workspace
+lock unblocks other commands, never the window; the two are different properties. A client
+follows a run by **polling** `timetable_generate_status`, because the worker starts before the
+command returns the `runId` a listener needs and a fast run is over before any listener exists
+([adr/0082](adr/0082-a-run-is-followed-by-polling-not-by-catching-an-event.md)). Progress is streamed to
 the frontend as Tauri events (`solver://progress`) carrying best score, step count and
 elapsed time; cancellation flips an `AtomicBool` checked each step. Parallelism comes
 later as **multi-start**: N independent seeded solvers across cores, best result wins —

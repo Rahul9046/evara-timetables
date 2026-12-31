@@ -353,9 +353,12 @@ repository rules in `evara-db` rather than schema constraints.
 ```sql
 -- working_days is a seven-bit set: bit 0 Monday through bit 6 Sunday, so 31 is
 -- Monday-to-Friday and CHECK (BETWEEN 1 AND 127) is what makes "at least one working
--- day" a schema invariant. A CALENDAR default and an advisory only: nothing derives a
--- cycle day from it, nothing infers it from cycle.day_count, and an explicit calendar_day
--- row always outranks it. Carried over IPC as [1,2,3,4,5]. ADR 0015.
+-- day" a schema invariant. Nothing derives a cycle day from it, nothing infers it from
+-- cycle.day_count, and an explicit calendar_day row always outranks it. Since the MVP
+-- corrections it also decides which positions of a WEEKLY cycle a grid is materialised
+-- over, and whether an already-materialised slot on one of them admits a lesson -- it
+-- creates, deletes and rewrites nothing, and says nothing at all about a CUSTOM cycle.
+-- Carried over IPC as [1,2,3,4,5]. ADR 0015, ADR 0083.
 school (id, name, timezone, locale, working_days INTEGER DEFAULT 31,
         created_at, updated_at, rev)
 
@@ -499,7 +502,11 @@ Four more triggers hold the cycle kinds (V9, [adr/0017](adr/0017-weekly-and-cust
 a `WEEKLY` cycle is seven days long, a cycle's `kind` never changes, and a `WEEKLY` cycle's
 day carries the weekday of its position — so `weekday_hint` and `ordinal` cannot disagree
 there. `ordinal` is still the only scheduling identity; nothing in materialisation, ordering
-or the solver reads a weekday. On a `CUSTOM` cycle `weekday_hint` remains optional, free and
+or the solver reads a weekday — which, since the MVP corrections, is worth stating precisely:
+`evara-db` reads `school.working_days` against `WeeklyPosition` to decide which of a weekly
+cycle's positions a grid covers, and the answer leaves the loader as *"this slot admits no
+lesson"*, which is the same shape as a break. Nothing downstream of `evara-db` sees a weekday
+at all ([adr/0083](adr/0083-a-weekly-grid-is-materialised-over-the-schools-working-days.md)). On a `CUSTOM` cycle `weekday_hint` remains optional, free and
 display-only. These are triggers rather than table `CHECK`s because `ALTER TABLE` cannot add
 one and `cycle` cannot be rebuilt inside refinery's transaction.
 

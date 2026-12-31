@@ -256,7 +256,7 @@ mod tests {
     fn the_loader_claims_only_the_codes_adr_0037_gave_it() {
         // The ownership contract, asserted rather than trusted.
         //
-        // **Five since M15, four since M5, three in M4.** `group-overlap-contradiction` was
+        // **Six since the MVP corrections, five since M15, four since M5, three in M4.** `group-overlap-contradiction` was
         // the first addition, and ADR 0037's own table is why it belongs here rather than
         // being a fourth producer: the code was assigned to M5 because *"a `Problem` carries
         // a member count, so M3 could not detect it even if it owned the rule"*, and M5's
@@ -268,7 +268,11 @@ mod tests {
         // and not because M15 added it: the row is dropped while the problem is compiled, so
         // the validator has nothing left to report from. The other nine M15 codes are
         // properties of a compiled `Problem` and are the validator's.
-        assert_eq!(LOADER_DIAGNOSTICS.len(), 5);
+        //
+        // `grid-covers-non-working-days` is the sixth, and the criterion again: the narrowing
+        // happens while the problem is compiled, so a closed day's slot reaches the validator
+        // as an ordinary non-teaching one and there is nothing left to tell them apart with.
+        assert_eq!(LOADER_DIAGNOSTICS.len(), 6);
         for code in LOADER_DIAGNOSTICS {
             assert!(
                 matches!(
@@ -278,6 +282,7 @@ mod tests {
                         | DiagnosticCode::AvailabilityEntityKindNotScheduled
                         | DiagnosticCode::GroupOverlapContradiction
                         | DiagnosticCode::RelationshipKindNotImplemented
+                        | DiagnosticCode::GridCoversNonWorkingDays
                 ),
                 "{} is not a code the loader owns",
                 code.key()

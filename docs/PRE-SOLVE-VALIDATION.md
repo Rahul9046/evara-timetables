@@ -244,13 +244,15 @@ follow-up the mutation layer should take.
 | `availability-entity-kind-not-scheduled` | M4 — **implemented** | A rule naming a kind the engine does not read for a placement. Since M15 that is **`SUBJECT` alone**: `CAMPUS` and `RESOURCE` are enforced ([adr/0080](adr/0080-campus-availability-is-a-hard-refusal.md)), and a subject does not occupy a period. ADR 0037 |
 | `line-binds-nothing` | M15 — **implemented** | A line with fewer than two members that have lessons. `Info`, because a half-built line is ordinary: a school builds a line and then adds to it, and a half-built one must not be an error. It exists so a school that added one option and forgot the second is told, rather than getting a timetable that quietly honoured nothing |
 | `relationship-kind-not-implemented` | M15 loader — **implemented** | A stored relationship naming a kind this build does not implement. **The loader's**, by ADR 0037's criterion: the row is dropped while the problem is compiled, so there is nothing left for the validator to report from — the same shape as an orphan availability rule. One finding carrying a **count**, not one per row: the remedy is identical for all of them, and a school that imported forty does not need forty identical sentences |
+| `grid-covers-non-working-days` | MVP corrections, loader — **implemented** | A **weekly** grid holding slots on positions `school.working_days` does not name. **The loader's**, and ADR 0037's clearest case: the narrowing happens *while* the problem is compiled, so by the time a `Problem` exists the slot is an ordinary non-teaching one indistinguishable from a break and M3 has nothing left to tell them apart with. `Info`, because the grid works exactly as it stands — the stranded slots hold no lesson and are not in the way of one, and the remedy is tidying. One finding carrying a **count**: sixteen identical sentences about a weekend say nothing the arithmetic does not. [adr/0083](adr/0083-a-weekly-grid-is-materialised-over-the-schools-working-days.md) |
 
 A test asserts every declared code is **implemented or deferred with a named owner, never both
 and never neither**, and that no deferred code is ever produced by any fixture at any seed. So
 a code cannot drift into being quietly abandoned, nor be fabricated to reach full coverage.
 
-**After M5, all 23 codes had a producer. After M15 all 33 do.** The loader implements its
-five — `evara_db::scheduling::LOADER_DIAGNOSTICS` names them, so a test asserts the two
+**After M5, all 23 codes had a producer. After M15 all 33 did, and the MVP corrections took it
+to 34.** The loader implements its
+six — `evara_db::scheduling::LOADER_DIAGNOSTICS` names them, so a test asserts the two
 producers' sets are disjoint rather than trusting it. Two arrived after M4:
 `group-overlap-contradiction` with the overlap evaluator that can see a member row contradicting
 a declaration, and `relationship-kind-not-implemented` with M15's relationships.

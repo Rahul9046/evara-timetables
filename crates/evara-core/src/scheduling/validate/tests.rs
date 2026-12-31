@@ -75,6 +75,12 @@ const DEFERRED: &[(DiagnosticCode, &str)] = &[
     // relationship whose `kind` this build does not implement is not in `Problem`, so there
     // is nothing left here to report from.
     (DiagnosticCode::RelationshipKindNotImplemented, "M4"),
+    // ADR 0037 a third time, and the clearest case of it. The narrowing happens *while* the
+    // problem is compiled: by the time a `Problem` exists, a slot on a day the school does not
+    // teach on is an ordinary non-teaching slot indistinguishable from a break, so there is
+    // nothing here to tell them apart with. The count is the loader's, and `Problem` is
+    // deliberately not widened to carry it.
+    (DiagnosticCode::GridCoversNonWorkingDays, "M4"),
 ];
 
 fn codes_in(problem: &Problem) -> BTreeSet<DiagnosticCode> {
