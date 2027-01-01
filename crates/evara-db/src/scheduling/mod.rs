@@ -405,9 +405,11 @@ fn assemble(conn: &Connection, selection: &SchedulingSelection) -> Result<Assemb
     let (relationship_facts, unimplemented_kinds) =
         relationships::relationships(conn, selection, &mut index, &activities)?;
 
-    // ADR 0035 §3's seven rules, evaluated once per solve by the one implementation of them.
-    // Writes `effective_members` from the same sets rule 3 intersected.
-    let overlap = population::overlap(&mut groups, &mut members);
+    // ADR 0035 §3's rules, evaluated once per solve by the one implementation of them.
+    // Writes `effective_members` from the same sets rule 3 intersected. `V20`'s declared
+    // pairs are an input to those rules and never a short-circuit around them — ADR 0084.
+    let declared = population::declared_relationships(conn, selection, &index)?;
+    let overlap = population::overlap(&mut groups, &mut members, &declared);
     let compiled = rules::load(conn, selection, &index, &timeslots)?;
 
     // Assembled with no sections so that `MaterialisedGrid::of` can derive `G` from the

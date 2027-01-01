@@ -31,13 +31,47 @@
 //!   1. provably_empty(A) or provably_empty(B)                   -> Disjoint
 //!   2. A == B                                                   -> Overlaps
 //!   3. members(A) ∩ members(B) ≠ ∅                              -> Overlaps      [fact]
+//!   3b. ∃ a ∈ path(A), b ∈ path(B) : declared Overlaps(a, b)    -> Overlaps      [V20]
 //!   4. A ∈ subtree(B) or B ∈ subtree(A)                         -> Overlaps      [containment]
 //!   5. ∃ P : A,B ∈ subtree(P), A≠P, B≠P, sizes all declared,
 //!        and size(A) + size(B) > size(P)                        -> Overlaps      [pigeonhole]
+//!   5b. ∃ a ∈ path(A), b ∈ path(B) : declared Disjoint(a, b)    -> Disjoint      [V20]
 //!   6. ∃ a ∈ path(A), b ∈ path(B) : a ≠ b,
 //!        parent(a) = parent(b) = P, P declares children disjoint -> Disjoint     [§4]
 //!   7. otherwise                                                -> Indeterminate
 //! ```
+//!
+//! # The two V20 rules, and why they are not a second way to say rule 6
+//!
+//! [ADR 0084](../../../../docs/adr/0084-a-pair-of-groups-may-be-declared-directly.md). Rule 6
+//! is a statement about a **parent's children as a set**, and a group has one parent — so a
+//! cohort that is partitioned two ways at once, or an elective drawn from every form class in
+//! a year, has exactly one flag to answer two questions with. Not a hypothetical: an option
+//! block is the ordinary shape of an upper-school timetable, and the acceptance fixture in
+//! `evara-db` is built on one.
+//!
+//! The missing half is sharper than that. Rules 1 to 6 can **prove** an overlap only from a
+//! member row, from containment or from arithmetic; a school that knows its Art option draws
+//! from `10A`, `10B` and `10C` has no way to say so short of naming two hundred and fifty
+//! children, and until it does the solver is free to run Art against `10A`'s Mathematics. So
+//! a school could always narrow a question it had not answered, and could never answer one
+//! the hierarchy could not ask.
+//!
+//! **Propagation runs in opposite directions, and both are sound.** A declared overlap is a
+//! shared student, and a shared student is in every *ancestor* of both groups — so it
+//! propagates **up**. A declared disjointness is two sets with no common element, and subsets
+//! of disjoint sets are disjoint — so it propagates **down**. The two are **not** the same
+//! search and must not be written as one: a single `path(A) × path(B)` match expresses the
+//! downward half and silently drops the upward one, which is an elective that overlaps every
+//! form class and, by the hierarchy, nothing else. Both closures are taken once per solve in
+//! [`DeclaredClosure`].
+//!
+//! **A pairwise declaration is an exception to a parent's, not a contradiction of it.** Rule
+//! 3b precedes rule 6 for the same reason rule 3 does: the more specific statement is the one
+//! the school meant. *"My Year 10 form classes do not share students, and the Art option draws
+//! from all three"* is one coherent description of one school, and reporting it as a
+//! disagreement would make the feature unusable in the only shape anybody wants it. A
+//! **member row** still beats both, and that one *is* reported — see [`Contradiction`].
 //!
 //! Three orderings are load-bearing and a reader changing this file should know why.
 //!
@@ -45,10 +79,16 @@
 //! truth table row 3, *"emptiness precedes identity"*. An empty group competes for nobody,
 //! including itself.
 //!
-//! **3 before 6.** *"If a school declares a parent's children disjoint and then puts one
-//! student in two of them, the member row is what happened and the flag is what was
-//! intended."* The pair is `Overlaps` and the contradiction is reported — see
-//! [`Contradiction`].
+//! **3 before 6, and 3b before 6.** *"If a school declares a parent's children disjoint and
+//! then puts one student in two of them, the member row is what happened and the flag is what
+//! was intended."* The pair is `Overlaps` and the contradiction is reported — see
+//! [`Contradiction`]. V20's pairwise declaration sits in the same place for the same reason,
+//! with one difference: a declaration is not a fact about a child, so it is an exception and
+//! not a contradiction.
+//!
+//! **5b and 6 are interchangeable and deliberately both present.** They return the same
+//! verdict, so their order cannot change an answer; 5b is written first because a pairwise
+//! statement is the narrower one and a reader should meet the narrow case before the broad.
 //!
 //! **4 before 5 and 6.** A parent and a child always overlap, and no declaration about
 //! siblings reaches that pair.
@@ -62,6 +102,8 @@
 
 #[cfg(test)]
 mod tests;
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -279,9 +321,110 @@ pub struct Contradiction {
     /// The other.
     pub b: GroupIx,
     /// The ancestor whose declaration the member row breaks.
-    pub parent: GroupIx,
+    ///
+    /// `None` where what the member row breaks is the **pair's own** `V20` declaration, which
+    /// has no parent to name. The two are one finding and two sentences: *"Year 10 says its
+    /// child groups do not share students"* and *"you said 10A and 10 Drama do not share
+    /// students"* are the same error and a reader has to be told which statement they made.
+    pub parent: Option<GroupIx>,
     /// A student in both groups' subtrees. The lowest such index, for a stable message.
     pub student: StudentIx,
+}
+
+/// What a school has said about one pair of groups that no rule could work out.
+///
+/// Two values, and deliberately not three: *not stated* is the **absence** of a row, exactly
+/// as `DisjointnessDeclaration::NotStated` is the absence of an answer. A third variant here
+/// would be a stored row that says nothing, which is a state the repository would then have
+/// to keep apart from no row at all for no gain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DeclaredRelation {
+    /// These two groups share at least one student.
+    Overlaps,
+    /// These two groups share no student.
+    Disjoint,
+}
+
+impl DeclaredRelation {
+    /// The stored spelling, which is the wire value and the `CHECK` constraint's.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Overlaps => "OVERLAPS",
+            Self::Disjoint => "DISJOINT",
+        }
+    }
+}
+
+/// Every pair a school has answered directly — `V20`'s `student_group_overlap` rows.
+///
+/// # Unordered, and canonical
+///
+/// A pair is stored and looked up with the lower index first, so `(a, b)` and `(b, a)` are one
+/// entry and a caller cannot create two rows that disagree by swapping its arguments. The
+/// database holds the same invariant as a `CHECK`, which is what makes the `UNIQUE` index
+/// exact rather than approximately exact.
+///
+/// # A map, not a matrix
+///
+/// [`OverlapRelation`] is the dense `n²` answer and is the evaluator's **output**. This is the
+/// input, and it is sparse by construction: a school declares the handful of pairs its
+/// hierarchy cannot express and leaves the rest to rules 1 to 6. A `BTreeMap` also iterates in
+/// one order on every platform, which is what keeps the evaluation deterministic.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeclaredRelations {
+    pairs: BTreeMap<(GroupIx, GroupIx), DeclaredRelation>,
+}
+
+impl DeclaredRelations {
+    /// No declarations at all — every project before `V20`, and most after it.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records one pair's answer, replacing any previous answer for that pair.
+    ///
+    /// A self-pair is ignored rather than stored: rule 2 already answers it and the database
+    /// refuses the row, so accepting one here would let a test assert something the product
+    /// cannot produce.
+    pub fn declare(&mut self, a: GroupIx, b: GroupIx, relation: DeclaredRelation) {
+        if a == b {
+            return;
+        }
+        self.pairs.insert(Self::key(a, b), relation);
+    }
+
+    /// What the school said about this pair, in either argument order.
+    #[must_use]
+    pub fn get(&self, a: GroupIx, b: GroupIx) -> Option<DeclaredRelation> {
+        self.pairs.get(&Self::key(a, b)).copied()
+    }
+
+    /// How many pairs have been answered.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.pairs.len()
+    }
+
+    /// Whether the school has answered none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.pairs.is_empty()
+    }
+
+    /// Every declared pair, lower index first, in a stable order.
+    pub fn iter(&self) -> impl Iterator<Item = (GroupIx, GroupIx, DeclaredRelation)> + '_ {
+        self.pairs
+            .iter()
+            .map(|((a, b), relation)| (*a, *b, *relation))
+    }
+
+    /// The canonical key for an unordered pair.
+    const fn key(a: GroupIx, b: GroupIx) -> (GroupIx, GroupIx) {
+        if a.get() <= b.get() { (a, b) } else { (b, a) }
+    }
 }
 
 /// The compiled relation and everything the evaluation noticed.
@@ -313,12 +456,28 @@ pub struct OverlapOutcome {
 /// stated here.
 #[must_use]
 pub fn evaluate(groups: &[GroupFact], members: &mut GroupMembers) -> OverlapOutcome {
+    evaluate_declared(groups, members, &DeclaredRelations::new())
+}
+
+/// [`evaluate`], with the pairs the school answered directly.
+///
+/// Separate from [`evaluate`] rather than a widened signature, because the great majority of
+/// call sites — every fixture that declares nothing, every test about rules 1 to 6 — would
+/// otherwise pass an empty map to say nothing, and a reader would have to check each one to
+/// see that it really does say nothing.
+#[must_use]
+pub fn evaluate_declared(
+    groups: &[GroupFact],
+    members: &mut GroupMembers,
+    declared: &DeclaredRelations,
+) -> OverlapOutcome {
     let hierarchy = Hierarchy::of(groups);
     members.resolve(&hierarchy);
 
     let empty: Vec<bool> = (0..groups.len())
         .map(|at| provably_empty(groups, &hierarchy, members, index(at)))
         .collect();
+    let closure = DeclaredClosure::of(&hierarchy, declared, groups.len());
 
     let mut relation = OverlapRelation::unknown(groups.len());
     let mut contradictions = Vec::new();
@@ -331,6 +490,7 @@ pub fn evaluate(groups: &[GroupFact], members: &mut GroupMembers) -> OverlapOutc
                 &hierarchy,
                 members,
                 &empty,
+                &closure,
                 ia,
                 ib,
                 &mut contradictions,
@@ -349,11 +509,13 @@ pub fn evaluate(groups: &[GroupFact], members: &mut GroupMembers) -> OverlapOutc
 ///
 /// Split out so the ordering is one readable block rather than a nest of conditions, and so a
 /// reader comparing it against ADR 0035 §3 can do so line by line.
+#[allow(clippy::too_many_arguments)]
 fn decide(
     groups: &[GroupFact],
     hierarchy: &Hierarchy,
     members: &GroupMembers,
     empty: &[bool],
+    declared: &DeclaredClosure,
     a: GroupIx,
     b: GroupIx,
     contradictions: &mut Vec<Contradiction>,
@@ -372,14 +534,32 @@ fn decide(
     // Rule 3 — a shared member row is a fact, and it beats rule 6's declaration. Where it
     // does so, the disagreement is recorded rather than resolved.
     if let Some(student) = members.first_shared(a, b) {
-        if let Some(parent) = declared_disjoint_ancestor(groups, hierarchy, a, b) {
+        // Two statements a member row can break, and a reader has to be told which they
+        // made. The pair's own declaration is named first because it is the narrower one:
+        // a school that answered this pair directly and then enrolled a child in both has
+        // made a sharper mistake than one whose parent flag happens to cover the pair.
+        if declared.disjoint(a, b) {
             contradictions.push(Contradiction {
                 a,
                 b,
-                parent,
+                parent: None,
+                student,
+            });
+        } else if let Some(parent) = declared_disjoint_ancestor(groups, hierarchy, a, b) {
+            contradictions.push(Contradiction {
+                a,
+                b,
+                parent: Some(parent),
                 student,
             });
         }
+        return Overlap::Overlaps;
+    }
+
+    // Rule 3b — the school answered this pair directly, and said they share somebody. A
+    // declaration is evidence of an overlap in a way that the absence of a member row is
+    // never evidence of its absence, which is why only this half can fire here.
+    if declared.overlaps(a, b) {
         return Overlap::Overlaps;
     }
 
@@ -393,6 +573,11 @@ fn decide(
     // declared sizes sum past it they must intersect. Arithmetic, not a guess.
     if pigeonhole(groups, hierarchy, a, b) {
         return Overlap::Overlaps;
+    }
+
+    // Rule 5b — the school answered this pair directly, and said they share nobody.
+    if declared.disjoint(a, b) {
+        return Overlap::Disjoint;
     }
 
     // Rule 6 — the parent's declaration, matched on the ancestors so that it propagates to
@@ -449,6 +634,112 @@ fn pigeonhole(groups: &[GroupFact], hierarchy: &Hierarchy, a: GroupIx, b: GroupI
         .filter(|p| **p != a && **p != b && hierarchy.in_subtree(**p, b))
         .filter_map(|p| declared(groups, *p))
         .any(|room| size_a + size_b > room)
+}
+
+/// Rules 3b and 5b, closed over the hierarchy once rather than searched per pair.
+///
+/// # Two relations, two directions, two matrices
+///
+/// An `Overlaps` row between `x` and `y` says `subtree(x) ∩ subtree(y) ≠ ∅`. Every **ancestor**
+/// of `x` has a subtree containing `subtree(x)`, so the shared student is in it too — the
+/// statement holds for every pair in `path(x) × path(y)`, and `path` climbs.
+///
+/// A `Disjoint` row says `subtree(x) ∩ subtree(y) = ∅`. Every **descendant** of `x` has a
+/// subtree contained in `subtree(x)`, so it is disjoint from everything inside `y` — the
+/// statement holds for every pair in `subtree(x) × subtree(y)`, and `subtree` descends.
+///
+/// Writing both as one `path × path` match is the mistake to avoid and was made once here:
+/// it is exactly right for the disjoint half and drops the overlap half entirely, which
+/// shows up as an elective that overlaps its form classes and, inexplicably, not the year
+/// group they are in.
+///
+/// # Why a matrix
+///
+/// The verdict is needed for every pair, and a per-pair search over the declared rows is
+/// `O(n² · d)` where a closure is `O(d · s²)` taken once — with `s` a subtree and `d` the
+/// handful of rows a school actually declares. It also makes the two directions two loops a
+/// reader can compare, rather than one loop with a condition inside it.
+#[derive(Debug, Clone, Default)]
+struct DeclaredClosure {
+    /// How many groups the matrices are sized for.
+    groups: usize,
+    /// Pairs a declared overlap reaches, closed upwards.
+    overlaps: Vec<bool>,
+    /// Pairs a declared disjointness reaches, closed downwards.
+    disjoint: Vec<bool>,
+}
+
+impl DeclaredClosure {
+    /// Takes both closures over `declared`.
+    fn of(hierarchy: &Hierarchy, declared: &DeclaredRelations, groups: usize) -> Self {
+        let mut closure = Self {
+            groups,
+            overlaps: vec![false; groups * groups],
+            disjoint: vec![false; groups * groups],
+        };
+        if declared.is_empty() {
+            return closure;
+        }
+        for (x, y, relation) in declared.iter() {
+            match relation {
+                // Upwards: the shared student is in every ancestor of both.
+                DeclaredRelation::Overlaps => {
+                    for a in hierarchy.path_of(x) {
+                        for b in hierarchy.path_of(y) {
+                            closure.mark_overlaps(a, b);
+                        }
+                    }
+                }
+                // Downwards: subsets of disjoint sets are disjoint.
+                DeclaredRelation::Disjoint => {
+                    for a in hierarchy.subtree_of(x) {
+                        for b in hierarchy.subtree_of(y) {
+                            closure.mark_disjoint(a, b);
+                        }
+                    }
+                }
+            }
+        }
+        closure
+    }
+
+    /// Whether a declared overlap reaches this pair.
+    fn overlaps(&self, a: GroupIx, b: GroupIx) -> bool {
+        self.at(&self.overlaps, a, b)
+    }
+
+    /// Whether a declared disjointness reaches this pair.
+    fn disjoint(&self, a: GroupIx, b: GroupIx) -> bool {
+        self.at(&self.disjoint, a, b)
+    }
+
+    fn mark_overlaps(&mut self, a: GroupIx, b: GroupIx) {
+        self.set(true, a, b);
+    }
+
+    fn mark_disjoint(&mut self, a: GroupIx, b: GroupIx) {
+        self.set(false, a, b);
+    }
+
+    /// Writes both triangles, so a lookup never has to order its arguments.
+    fn set(&mut self, overlaps: bool, a: GroupIx, b: GroupIx) {
+        let (a, b) = (a.get(), b.get());
+        if a >= self.groups || b >= self.groups {
+            return;
+        }
+        let matrix = if overlaps {
+            &mut self.overlaps
+        } else {
+            &mut self.disjoint
+        };
+        matrix[a * self.groups + b] = true;
+        matrix[b * self.groups + a] = true;
+    }
+
+    fn at(&self, matrix: &[bool], a: GroupIx, b: GroupIx) -> bool {
+        let (a, b) = (a.get(), b.get());
+        a < self.groups && b < self.groups && matrix[a * self.groups + b]
+    }
 }
 
 /// Rule 6's search: an ancestor pair separated under a parent that declares its children
@@ -547,6 +838,12 @@ pub fn resolvable_by_declaration(groups: &[GroupFact], relation: &OverlapRelatio
             {
                 count += 1;
             }
+            // Deliberately **not** widened to count `V20`'s pairwise declarations. Every
+            // undecided pair can be settled by declaring that pair, so a figure that
+            // included them would always equal the undecided count and would tell a reader
+            // nothing. This number answers one question — *"how far would answering the
+            // parents get me?"* — and a pairwise answer is the remedy offered when it is
+            // nought.
         }
     }
     count

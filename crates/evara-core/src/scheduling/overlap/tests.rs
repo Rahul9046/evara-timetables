@@ -13,7 +13,10 @@
 
 use uuid::Uuid;
 
-use super::{Contradiction, GroupMembers, evaluate, resolvable_by_declaration};
+use super::{
+    Contradiction, DeclaredRelation, DeclaredRelations, GroupMembers, evaluate, evaluate_declared,
+    resolvable_by_declaration,
+};
 use crate::scheduling::index::{GroupIx, StudentIx};
 use crate::scheduling::population::{DisjointnessDeclaration, Overlap};
 use crate::scheduling::problem::{GroupFact, GroupKind};
@@ -186,7 +189,7 @@ fn row_9_a_shared_member_beats_a_disjoint_declaration_and_is_reported() {
         vec![Contradiction {
             a: g(1),
             b: g(2),
-            parent: g(0),
+            parent: Some(g(0)),
             student: student(0),
         }],
         "the contradiction names both groups, the declaring parent and the student"
@@ -474,7 +477,7 @@ fn contradictions_are_returned_in_pair_index_order() {
     let found = answer(&groups, &rows).contradictions;
     let pairs: Vec<(u32, u32)> = found.iter().map(|c| (c.a.raw(), c.b.raw())).collect();
     assert_eq!(pairs, vec![(1, 2), (1, 3), (2, 3)]);
-    assert!(found.iter().all(|c| c.parent == g(0)));
+    assert!(found.iter().all(|c| c.parent == Some(g(0))));
 }
 
 #[test]
@@ -699,4 +702,388 @@ fn the_prediction_is_exact_for_the_hypothesis_it_states() {
         predicted >= 4,
         "the four cross pairs at least, since disjointness propagates: {predicted}"
     );
+}
+
+// =======================================================================================
+// Nested, cross-cutting and elective shapes — ADR 0084
+// =======================================================================================
+//
+// The five shapes a school actually has, asked of the evaluator one at a time. Three of
+// them rules 1 to 6 already answer and two of them they cannot, and the point of writing
+// all five here is that the boundary between the two halves is asserted rather than
+// described: `a_cross_cutting_set_is_expressible_by_nesting_the_partitions` and
+// `an_elective_cannot_be_expressed_by_the_hierarchy_alone` are the two that say where it
+// falls, and the second of them would have been the whole finding if `V20` did not exist.
+
+/// Shorthand: a group that declares its children share nobody.
+fn partition(name: &str, parent: Option<u32>, size: Option<i64>) -> GroupFact {
+    group(name, parent, size, DisjointnessDeclaration::Disjoint)
+}
+
+/// Shorthand: a group that declares its children may share students.
+fn mixed(name: &str, parent: Option<u32>, size: Option<i64>) -> GroupFact {
+    group(name, parent, size, DisjointnessDeclaration::MayOverlap)
+}
+
+/// Evaluates with declarations, and with the given direct member rows applied first.
+fn answer_declared(
+    groups: &[GroupFact],
+    rows: &[(u32, u32)],
+    declared: &[(u32, u32, DeclaredRelation)],
+) -> super::OverlapOutcome {
+    let students = rows.iter().map(|(_, s)| *s + 1).max().unwrap_or(0);
+    let students = usize::try_from(students).expect("a small fixture");
+    let mut members = GroupMembers::new(groups.len(), students);
+    for (group, pupil) in rows {
+        members.add(g(*group), student(*pupil));
+    }
+    let mut pairs = DeclaredRelations::new();
+    for (a, b, relation) in declared {
+        pairs.declare(g(*a), g(*b), *relation);
+    }
+    evaluate_declared(groups, &mut members, &pairs)
+}
+
+/// **Nested.** A cohort, its three form classes, and a reading set inside one of them.
+///
+/// Entirely within rules 4 and 6, and the interesting half is the propagation: `9A-Reading`
+/// and `9B` are disjoint not because anybody said so about *them*, but because `9A` and `9B`
+/// are siblings under a parent that did — truth table row 12.
+#[test]
+fn a_nested_hierarchy_is_answered_by_containment_and_one_declaration() {
+    let groups = [
+        partition("Year 9", None, Some(84)), // 0
+        sized("9A", Some(0), 28),            // 1
+        sized("9B", Some(0), 28),            // 2
+        sized("9C", Some(0), 28),            // 3
+        sized("9A-Reading", Some(1), 12),    // 4
+    ];
+
+    // Rule 4 — a cohort and a class inside it always overlap, in both directions.
+    assert_eq!(verdict(&groups, &[], 0, 1), Overlap::Overlaps);
+    assert_eq!(verdict(&groups, &[], 0, 4), Overlap::Overlaps);
+    assert_eq!(verdict(&groups, &[], 1, 4), Overlap::Overlaps);
+
+    // Rule 6 — one declaration, three sibling pairs and the descendant pairs beneath them.
+    assert_eq!(verdict(&groups, &[], 1, 2), Overlap::Disjoint);
+    assert_eq!(verdict(&groups, &[], 2, 3), Overlap::Disjoint);
+    assert_eq!(
+        verdict(&groups, &[], 4, 2),
+        Overlap::Disjoint,
+        "a set inside 9A shares nobody with 9B, because 9A does not"
+    );
+}
+
+/// **Cross-cutting, two partitions of one cohort.** Form classes and ability sets.
+///
+/// This one rules 1 to 6 *can* express, and the shape that makes it work is worth pinning,
+/// because it is the first thing a school reaches for and it is not obvious: the two
+/// partitions go under **container groups**, not directly under the cohort.
+///
+/// Put both partitions directly under `Year 9` and there is one flag for two questions —
+/// answer it *disjoint* and `9A` is declared to share nobody with `9-Mat-1`, which is false
+/// and, worse, silently false. With a container each, `Year 9`'s own flag is about the two
+/// containers (which overlap completely, so it stays unanswered) and each container's flag
+/// is about its own partition.
+#[test]
+fn a_cross_cutting_set_is_expressible_by_nesting_the_partitions() {
+    let groups = [
+        mixed("Year 9", None, Some(84)), // 0 — two overlapping partitions
+        partition("Year 9 Forms", Some(0), None), // 1
+        partition("Year 9 Sets", Some(0), None), // 2
+        sized("9A", Some(1), 28),        // 3
+        sized("9B", Some(1), 28),        // 4
+        sized("9-Mat-1", Some(2), 24),   // 5
+        sized("9-Mat-2", Some(2), 30),   // 6
+    ];
+
+    // Within a partition: decided, by that partition's own declaration.
+    assert_eq!(verdict(&groups, &[], 3, 4), Overlap::Disjoint, "9A vs 9B");
+    assert_eq!(
+        verdict(&groups, &[], 5, 6),
+        Overlap::Disjoint,
+        "9-Mat-1 vs 9-Mat-2"
+    );
+
+    // Across the two partitions: **Indeterminate**, which is the honest answer and not a
+    // failure. A form class and a maths set really do share students, Evara cannot prove it,
+    // and the thing it must not do is claim they are disjoint.
+    assert_eq!(
+        verdict(&groups, &[], 3, 5),
+        Overlap::Indeterminate,
+        "9A and 9-Mat-1 share students; nothing in the hierarchy proves it either way"
+    );
+
+    // And the failure mode this shape exists to avoid: flatten the two partitions under one
+    // parent that declares them disjoint, and the same pair comes back **Disjoint** — a
+    // claim no school made and one the solver would act on.
+    let flattened = [
+        partition("Year 9", None, Some(84)), // 0
+        sized("9A", Some(0), 28),            // 1
+        sized("9-Mat-1", Some(0), 24),       // 2
+    ];
+    assert_eq!(
+        verdict(&flattened, &[], 1, 2),
+        Overlap::Disjoint,
+        "the shape the test above exists to steer a school away from"
+    );
+}
+
+/// **An elective drawn from several form classes** — the shape the hierarchy cannot express.
+///
+/// `10 Art` takes students from `10A`, `10B` and `10C`, and those three share nobody with
+/// each other. The elective is not *inside* any one of them, so rule 4 does not fire; the
+/// sizes fit comfortably inside the year, so rule 5 does not; and nobody is named, so rule 3
+/// does not. Every arrangement of parents gives one of two wrong answers or no answer:
+///
+/// * elective under `Year 10`, `Year 10` declares disjoint → `10 Art` is **Disjoint** from
+///   every form class, which is a fabricated disjointness the solver will act on;
+/// * elective under `Year 10`, `Year 10` declares nothing → the form classes lose their
+///   answer too, and six pairs become undecided to buy three honest ones;
+/// * elective outside the tree → **Indeterminate**, honest and unhelpful: the solver is free
+///   to run Art against 10A's Mathematics and the result reports no confirmed clash.
+///
+/// This test asserts all three, because the capability argument is only as good as the
+/// demonstration that the alternatives fail.
+#[test]
+fn an_elective_cannot_be_expressed_by_the_hierarchy_alone() {
+    // (1) Under a disjoint parent: a fabricated disjointness.
+    let fabricated = [
+        partition("Year 10", None, Some(78)), // 0
+        sized("10A", Some(0), 26),            // 1
+        sized("10B", Some(0), 26),            // 2
+        sized("10C", Some(0), 26),            // 3
+        sized("10 Art", Some(0), 26),         // 4
+    ];
+    assert_eq!(
+        verdict(&fabricated, &[], 4, 1),
+        Overlap::Disjoint,
+        "the hierarchy says Art shares nobody with 10A, and that is simply untrue"
+    );
+
+    // (2) Under an unanswered parent: the form classes lose their answer.
+    let unanswered = [
+        group(
+            "Year 10",
+            None,
+            Some(78),
+            DisjointnessDeclaration::NotStated,
+        ), // 0
+        sized("10A", Some(0), 26),    // 1
+        sized("10B", Some(0), 26),    // 2
+        sized("10C", Some(0), 26),    // 3
+        sized("10 Art", Some(0), 26), // 4
+    ];
+    assert_eq!(verdict(&unanswered, &[], 4, 1), Overlap::Indeterminate);
+    assert_eq!(
+        verdict(&unanswered, &[], 1, 2),
+        Overlap::Indeterminate,
+        "and the three form-class pairs are lost with it"
+    );
+
+    // (3) Outside the tree: honest, and the solver may still run Art against 10A.
+    let outside = [
+        partition("Year 10", None, Some(78)), // 0
+        sized("10A", Some(0), 26),            // 1
+        sized("10B", Some(0), 26),            // 2
+        sized("10C", Some(0), 26),            // 3
+        sized("10 Art", None, 26),            // 4
+    ];
+    assert_eq!(verdict(&outside, &[], 1, 2), Overlap::Disjoint);
+    assert_eq!(
+        verdict(&outside, &[], 4, 1),
+        Overlap::Indeterminate,
+        "undecided, so `clash_mask` admits nothing and Art may be run against 10A"
+    );
+}
+
+/// The same school, with `V20`'s declarations: every pair right, and nobody named.
+#[test]
+fn a_declared_pair_expresses_the_elective_the_hierarchy_could_not() {
+    let groups = [
+        partition("Year 10", None, Some(78)), // 0
+        sized("10A", Some(0), 26),            // 1
+        sized("10B", Some(0), 26),            // 2
+        sized("10C", Some(0), 26),            // 3
+        sized("10 Art", None, 26),            // 4
+    ];
+    let declared = [
+        (4, 1, DeclaredRelation::Overlaps),
+        (4, 2, DeclaredRelation::Overlaps),
+        (4, 3, DeclaredRelation::Overlaps),
+    ];
+    let outcome = answer_declared(&groups, &[], &declared);
+
+    for form in 1..=3 {
+        assert_eq!(
+            outcome.relation.get(g(4), g(form)),
+            Overlap::Overlaps,
+            "the option draws from form class {form}"
+        );
+    }
+    // The form classes keep the answer their parent gave them: a pairwise declaration is an
+    // exception, not a replacement.
+    assert_eq!(outcome.relation.get(g(1), g(2)), Overlap::Disjoint);
+    assert_eq!(outcome.relation.get(g(2), g(3)), Overlap::Disjoint);
+    // Rule 4 is untouched: the option overlaps the year it is drawn from, by propagation
+    // upwards from the three declarations.
+    assert_eq!(outcome.relation.get(g(4), g(0)), Overlap::Overlaps);
+    assert!(
+        outcome.contradictions.is_empty(),
+        "declaring an exception to a parent's answer is not a contradiction of it"
+    );
+}
+
+/// A pairwise declaration **overrides** a parent's, and a member row overrides both.
+#[test]
+fn the_narrower_statement_wins_and_a_member_row_wins_over_every_statement() {
+    let groups = [
+        partition("Year 10", None, Some(78)), // 0 — "my children share nobody"
+        sized("10A", Some(0), 26),            // 1
+        sized("10 Drama", Some(0), 26),       // 2 — but this one draws from the others
+    ];
+
+    // Without a declaration, the parent's blanket answer stands.
+    assert_eq!(verdict(&groups, &[], 1, 2), Overlap::Disjoint);
+
+    // With one, the narrower statement wins and nothing is reported as a disagreement.
+    let overridden = answer_declared(&groups, &[], &[(1, 2, DeclaredRelation::Overlaps)]);
+    assert_eq!(overridden.relation.get(g(1), g(2)), Overlap::Overlaps);
+    assert!(overridden.contradictions.is_empty());
+
+    // A declared *disjointness* broken by a member row is a different matter: that is a fact
+    // against a statement, it is reported, and the fact wins.
+    let broken = answer_declared(
+        &groups,
+        &[(1, 0), (2, 0)],
+        &[(1, 2, DeclaredRelation::Disjoint)],
+    );
+    assert_eq!(broken.relation.get(g(1), g(2)), Overlap::Overlaps);
+    assert_eq!(
+        broken.contradictions,
+        vec![Contradiction {
+            a: g(1),
+            b: g(2),
+            parent: None,
+            student: student(0),
+        }],
+        "the pair's own declaration is what was broken, so there is no parent to name"
+    );
+}
+
+/// Both propagation directions, asserted rather than argued.
+#[test]
+fn a_declaration_propagates_up_for_an_overlap_and_down_for_a_disjointness() {
+    let groups = [
+        group(
+            "Upper School",
+            None,
+            None,
+            DisjointnessDeclaration::NotStated,
+        ), // 0
+        sized("Year 10", Some(0), 78), // 1
+        sized("10A", Some(1), 26),     // 2
+        group(
+            "Year 11",
+            Some(0),
+            Some(75),
+            DisjointnessDeclaration::NotStated,
+        ), // 3
+        sized("11A", Some(3), 25),     // 4
+        sized("11-Art", Some(3), 20),  // 5
+    ];
+
+    // Overlap propagates **upwards**: a student shared by 10A and 11A is inside Year 10 and
+    // inside Year 11, so those two overlap as well.
+    let up = answer_declared(&groups, &[], &[(2, 4, DeclaredRelation::Overlaps)]);
+    assert_eq!(up.relation.get(g(2), g(4)), Overlap::Overlaps);
+    assert_eq!(
+        up.relation.get(g(1), g(3)),
+        Overlap::Overlaps,
+        "the two years share that student too"
+    );
+    assert_eq!(
+        up.relation.get(g(2), g(5)),
+        Overlap::Indeterminate,
+        "and nothing is concluded about 11-Art, which was not named"
+    );
+
+    // Disjointness propagates **downwards**: two years that share nobody have no pair of
+    // descendants that do.
+    let down = answer_declared(&groups, &[], &[(1, 3, DeclaredRelation::Disjoint)]);
+    assert_eq!(down.relation.get(g(1), g(3)), Overlap::Disjoint);
+    assert_eq!(
+        down.relation.get(g(2), g(4)),
+        Overlap::Disjoint,
+        "10A and 11A are inside them"
+    );
+    assert_eq!(
+        down.relation.get(g(2), g(5)),
+        Overlap::Disjoint,
+        "and so are 10A and 11-Art"
+    );
+}
+
+/// A declaration never beats rule 1, and never beats rule 2.
+///
+/// The two rules that are about the groups themselves rather than about their relationship.
+/// A school that declares a provably empty group to overlap another has said something about
+/// nobody, and honouring it would manufacture a clash between a lesson and an empty room.
+#[test]
+fn a_declaration_does_not_reach_past_emptiness_or_identity() {
+    let groups = [
+        sized("9A", None, 28), // 0
+        group(
+            "Withdrawn",
+            None,
+            Some(0),
+            DisjointnessDeclaration::NotStated,
+        ), // 1
+    ];
+    let outcome = answer_declared(&groups, &[], &[(0, 1, DeclaredRelation::Overlaps)]);
+    assert_eq!(
+        outcome.relation.get(g(0), g(1)),
+        Overlap::Disjoint,
+        "rule 1 precedes every declaration: an empty group competes for nobody"
+    );
+    assert_eq!(outcome.relation.get(g(0), g(0)), Overlap::Overlaps);
+}
+
+/// Declaring a group against itself is ignored, and either argument order is one pair.
+#[test]
+fn a_declaration_is_unordered_and_never_about_one_group() {
+    let mut pairs = DeclaredRelations::new();
+    pairs.declare(g(3), g(1), DeclaredRelation::Overlaps);
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs.get(g(1), g(3)), Some(DeclaredRelation::Overlaps));
+    assert_eq!(pairs.get(g(3), g(1)), Some(DeclaredRelation::Overlaps));
+
+    pairs.declare(g(1), g(3), DeclaredRelation::Disjoint);
+    assert_eq!(pairs.len(), 1, "one answer per pair, whichever way round");
+    assert_eq!(pairs.get(g(1), g(3)), Some(DeclaredRelation::Disjoint));
+
+    pairs.declare(g(2), g(2), DeclaredRelation::Disjoint);
+    assert_eq!(
+        pairs.len(),
+        1,
+        "a group against itself is rule 2's business"
+    );
+}
+
+/// No declarations at all is exactly the behaviour of every build before `V20`.
+#[test]
+fn no_declarations_changes_nothing() {
+    let groups = [
+        partition("Year 9", None, Some(84)),
+        sized("9A", Some(0), 28),
+        sized("9B", Some(0), 28),
+        sized("Unrelated", None, 10),
+    ];
+    for rows in [&[][..], &[(1, 0), (2, 0)][..]] {
+        assert_eq!(
+            answer(&groups, rows),
+            answer_declared(&groups, rows, &[]),
+            "an empty declaration set is the identity"
+        );
+    }
 }

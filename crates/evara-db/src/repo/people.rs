@@ -47,6 +47,7 @@ use super::row::{entity, opt_text, text};
 use super::{Expected, Stamp, delete, require_same_school, translate, update};
 use crate::Database;
 use crate::error::{DbError, Result};
+pub use evara_core::scheduling::DeclaredRelation;
 
 /// Handle for reading and writing People entities.
 ///
@@ -1128,6 +1129,30 @@ impl People<'_> {
             // does: it is a statement about this group and means nothing without it.
             clear_for_entity(tx, AvailabilityEntity::StudentGroup, id)?;
 
+            // `V20`'s declarations go the same way, and for the same reason: *"9A and 10
+            // Art share students"* is a sentence with a deleted subject. Through
+            // `repo::delete` per row rather than by a CASCADE, so each removal is its own
+            // change-log entry -- the rule the memberships below follow.
+            let declarations = {
+                let mut stmt = tx.prepare(
+                    "SELECT id FROM student_group_overlap
+                     WHERE first_group_id = ?1 OR second_group_id = ?1
+                     ORDER BY id",
+                )?;
+                let rows = stmt.query_map([text(id)], |row| row.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            for raw in declarations {
+                let declaration = super::row::parse_id_text("student_group_overlap.id", &raw)?;
+                delete(
+                    tx,
+                    "group relationship",
+                    "student_group_overlap",
+                    declaration,
+                    Expected::Any,
+                )?;
+            }
+
             // Through repo::delete per row, so each removal is its own change-log entry.
             // A CASCADE would not fire the trigger at all.
             let members = {
@@ -1538,4 +1563,207 @@ pub(crate) fn update_student_group_row(
         ],
     )?;
     Ok(())
+}
+
+// ------------------------------------------------------- declared group relationships (V20)
+
+entity! {
+    /// What a school has said about one pair of its student groups.
+    ///
+    /// `V20`, and [ADR 0084](../../../docs/adr/0084-a-pair-of-groups-may-be-declared-directly.md).
+    /// A first-class row with its own identity and revision, not a bare junction, for the
+    /// reason `student_group_member` is one: it is a decision a school made and a future
+    /// synchronisation has to reconcile it.
+    ///
+    /// The pair is **unordered**. `first_group_id` is always the lower identifier, which the
+    /// repository arranges and a `CHECK` enforces, so `(A, B)` and `(B, A)` cannot become two
+    /// answers to one question.
+    StudentGroupOverlap,
+    /// Values for declaring a relationship. Either argument order is accepted.
+    StudentGroupOverlapInput,
+    {
+        /// One of the two groups.
+        first_group_id: Uuid,
+        /// The other.
+        second_group_id: Uuid,
+        /// What the school said about them.
+        relation: String,
+        /// Why, for a report explaining a refusal to somebody who did not enter it.
+        note: Option<String>,
+    }
+}
+
+const OVERLAP_COLUMNS: &str =
+    "id, first_group_id, second_group_id, relation, note, created_at, updated_at, rev";
+
+impl People<'_> {
+    /// Declares what is true of one pair of groups, or replaces what was declared before.
+    ///
+    /// # Why this is an upsert and the other creates are not
+    ///
+    /// There is exactly one answer per pair, and the thing a user does on the screen is
+    /// *choose* one — the same gesture whether or not a row exists. A `create` that failed
+    /// with `DuplicateValue` would push the read-then-branch into every caller, and a caller
+    /// that reads and then writes is the check-then-act this repository refuses elsewhere.
+    /// The replacement path still goes through [`super::update`], so the revision moves and
+    /// the change feed sees it.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Invalid`] if the two groups are the same one or the relation is not a
+    /// value this build knows, [`DbError::NotFound`] if either group does not exist,
+    /// [`DbError::WrongSchool`] if either belongs to another school.
+    pub fn declare_group_relationship(
+        &mut self,
+        school_id: Uuid,
+        first: Uuid,
+        second: Uuid,
+        relation: DeclaredRelation,
+        note: Option<&str>,
+    ) -> Result<StudentGroupOverlap> {
+        if first == second {
+            return Err(DbError::Invalid {
+                message: "A group always shares students with itself; there is nothing to \
+                          declare."
+                    .to_owned(),
+            });
+        }
+        // Canonical order, so the pair is one row however the caller spelled it.
+        let (first, second) = if first < second {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let note = note.map(str::trim).filter(|note| !note.is_empty());
+        let stamp = Stamp::new();
+
+        let id = self.db.write(|tx| {
+            for group in [first, second] {
+                require_same_school(tx, "student group", "student_group", group, school_id)?;
+            }
+
+            let existing: Option<(String, i64)> = tx
+                .query_row(
+                    "SELECT id, rev FROM student_group_overlap
+                     WHERE first_group_id = ? AND second_group_id = ?",
+                    [text(first), text(second)],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+
+            if let Some((raw, rev)) = existing {
+                let id = super::row::parse_id_text("student_group_overlap.id", &raw)?;
+                update(
+                    tx,
+                    "group relationship",
+                    "student_group_overlap",
+                    id,
+                    Expected::Rev(rev),
+                    "relation = ?, note = ?",
+                    &[&relation.key(), &note],
+                )?;
+                return Ok(id);
+            }
+
+            tx.execute(
+                "INSERT INTO student_group_overlap
+                     (id, first_group_id, second_group_id, relation, note,
+                      created_at, updated_at, rev)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    text(stamp.id),
+                    text(first),
+                    text(second),
+                    relation.key(),
+                    note,
+                    &stamp.created_at,
+                    &stamp.updated_at,
+                    stamp.rev,
+                ),
+            )
+            .map_err(|error| translate(error, "group relationship"))?;
+            Ok(stamp.id)
+        })?;
+
+        self.db
+            .read(|conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {OVERLAP_COLUMNS} FROM student_group_overlap WHERE id = ?"
+                ))?;
+                let mut rows = stmt.query_map([text(id)], StudentGroupOverlap::from_row)?;
+                rows.next().transpose().map_err(DbError::from)
+            })?
+            .ok_or(DbError::NotFound {
+                entity: "group relationship",
+            })
+    }
+
+    /// Every pair one school has answered, in a stable order.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any database failure.
+    pub fn group_relationships(&self, school_id: Uuid) -> Result<Vec<StudentGroupOverlap>> {
+        self.db.read(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {} FROM student_group_overlap o
+                 JOIN student_group g ON g.id = o.first_group_id
+                 WHERE g.school_id = ?
+                 ORDER BY o.first_group_id, o.second_group_id",
+                OVERLAP_COLUMNS
+                    .split(", ")
+                    .map(|column| format!("o.{column}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))?;
+            let rows = stmt.query_map([text(school_id)], StudentGroupOverlap::from_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(DbError::from)
+        })
+    }
+
+    /// Withdraws a declaration, returning the pair to *not stated*.
+    ///
+    /// **Not** the same as declaring them able to overlap. Removing the row says the school
+    /// has no opinion, which is rule 7's `Indeterminate` — the honest third state — whereas
+    /// `OVERLAPS` is a positive claim that keeps their lessons apart. Collapsing the two
+    /// would make *"I withdrew what I said"* mean *"I asserted the opposite"*.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] if there is no such row, [`DbError::WrongSchool`] if it belongs
+    /// to another school, [`DbError::Conflict`] if the revision has moved.
+    pub fn withdraw_group_relationship(
+        &mut self,
+        school_id: Uuid,
+        id: Uuid,
+        expected: Expected,
+    ) -> Result<()> {
+        self.db.write(|tx| {
+            let owner: Option<String> = tx
+                .query_row(
+                    "SELECT g.school_id FROM student_group_overlap o
+                     JOIN student_group g ON g.id = o.first_group_id
+                     WHERE o.id = ?",
+                    [text(id)],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let owner = owner.ok_or(DbError::NotFound {
+                entity: "group relationship",
+            })?;
+            if super::row::parse_id_text("student_group.school_id", &owner)? != school_id {
+                return Err(DbError::WrongSchool {
+                    entity: "group relationship",
+                });
+            }
+            delete(
+                tx,
+                "group relationship",
+                "student_group_overlap",
+                id,
+                expected,
+            )
+        })
+    }
 }

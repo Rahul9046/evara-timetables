@@ -584,7 +584,8 @@ fn a_project_at_the_previous_schema_keeps_every_row_and_revision() {
             // order to the migrations. `class_section.expected_attendance` goes with them --
             // V15 recreates the table without it.
             tx.execute_batch(
-                "DROP TABLE IF EXISTS class_section_resource;
+                "DROP TABLE IF EXISTS student_group_overlap;
+                 DROP TABLE IF EXISTS class_section_resource;
                  DROP TABLE IF EXISTS class_section_room;
                  DROP TABLE IF EXISTS activity_link;
                  DROP TABLE IF EXISTS line_member;
@@ -601,7 +602,7 @@ fn a_project_at_the_previous_schema_keeps_every_row_and_revision() {
                  ALTER TABLE student_group DROP COLUMN children_are_disjoint",
             )?;
             tx.execute(
-                "DELETE FROM refinery_schema_history WHERE version IN (15, 16, 17, 18, 19)",
+                "DELETE FROM refinery_schema_history WHERE version IN (15, 16, 17, 18, 19, 20)",
                 [],
             )?;
             Ok(())

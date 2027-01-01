@@ -229,6 +229,11 @@ pub const TRACKED_TABLES: &[&str] = &[
     "activity_link",
     "class_section_room",
     "class_section_resource",
+    // V20 -- a pair of student groups, answered directly. An entity table carrying a
+    // school's own statement about its own population, which is ADR 0040's test exactly.
+    // A future synchronisation has to reconcile it for the same reason it reconciles
+    // `student_group` itself.
+    "student_group_overlap",
 ];
 
 /// Where the project's history stood at a moment in time.

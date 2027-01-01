@@ -147,25 +147,55 @@ fn contradiction(
 ) -> Option<Diagnostic> {
     let a = problem.groups.get(found.a.get())?;
     let b = problem.groups.get(found.b.get())?;
-    let parent = problem.groups.get(found.parent.get())?;
+    // `None` is `V20`'s case: what the member row breaks is the pair's own declaration, which
+    // has no parent to name. The finding is the same finding — one statement, one member row,
+    // membership wins — and the only thing that differs is which statement to quote back.
+    let parent = found
+        .parent
+        .and_then(|parent| problem.groups.get(parent.get()));
     let student = student_at(students, found.student);
     let named = student.map_or_else(|| String::from("A student"), |student| student.name.clone());
 
+    let subject = parent.unwrap_or(a);
+    let (said, remedy) = parent.map_or_else(
+        || {
+            (
+                format!(
+                    "{} and {} are recorded as not sharing students, and {named} is in both. \
+                     Evara has used the membership: the two groups overlap, so their lessons \
+                     will not be timetabled at the same time.",
+                    a.name, b.name
+                ),
+                format!(
+                    "Either remove {named} from {} or from {}, or change the recorded \
+                     relationship between those two groups to \"they share students\".",
+                    a.name, b.name
+                ),
+            )
+        },
+        |parent| {
+            (
+                format!(
+                    "{} says its child groups do not share students, and {named} is in both {} \
+                     and {}. Evara has used the membership: the two groups overlap, so their \
+                     lessons will not be timetabled at the same time.",
+                    parent.name, a.name, b.name
+                ),
+                format!(
+                    "Either remove {named} from {} or from {}, or change {}'s answer to \"these \
+                     groups may share students\".",
+                    a.name, b.name, parent.name
+                ),
+            )
+        },
+    );
+
     let mut finding = Diagnostic::new(
         DiagnosticCode::GroupOverlapContradiction,
-        EntityRef::new(EntityKind::StudentGroup, parent.id, parent.name.clone()),
-        format!(
-            "{} says its child groups do not share students, and {named} is in both {} and \
-             {}. Evara has used the membership: the two groups overlap, so their lessons \
-             will not be timetabled at the same time.",
-            parent.name, a.name, b.name
-        ),
+        EntityRef::new(EntityKind::StudentGroup, subject.id, subject.name.clone()),
+        said,
     )
-    .with_remedy(format!(
-        "Either remove {named} from {} or from {}, or change {}'s answer to \"these groups \
-         may share students\".",
-        a.name, b.name, parent.name
-    ))
+    .with_remedy(remedy)
     .with_related(EntityRef::new(
         EntityKind::StudentGroup,
         a.id,
