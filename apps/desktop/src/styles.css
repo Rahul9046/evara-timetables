@@ -106,9 +106,15 @@ button {
   cursor: pointer;
 }
 
+/*
+ * `not-allowed`, not `default`. A dimmed control under an ordinary arrow reads as "this
+ * did not respond"; under the refusal cursor it reads as "this is off", which is what it
+ * is — and that is the difference between a user trying again and a user looking for what
+ * to fill in first.
+ */
 button:disabled {
   opacity: 0.5;
-  cursor: default;
+  cursor: not-allowed;
 }
 
 .panel {
@@ -209,20 +215,21 @@ button.linkish:hover:not(:disabled) {
   line-height: 1.45;
 }
 
+/*
+ * The tokens, not the literals. These two rules carried their own copy of the error and
+ * warning colours — the same values `--bad` and `--warn` hold below, with their own
+ * dark-scheme block — so the palette was decided twice and one of the two would have been
+ * the one a later change missed.
+ */
 .error {
-  background: color-mix(in srgb, #c0392b 12%, transparent);
-  color: #c0392b;
+  background: var(--bad-bg);
+  color: var(--bad);
 }
 
 /* Advisory, not an error: the project opened fine. Styled to inform, not alarm. */
 .warning {
-  background: color-mix(in srgb, #b7791f 14%, transparent);
-  color: #8a5a00;
-}
-
-@media (prefers-color-scheme: dark) {
-  .error { color: #ff8b7d; }
-  .warning { color: #f0c479; }
+  background: var(--warn-bg);
+  color: var(--warn);
 }
 
 .recents {
@@ -295,6 +302,27 @@ button.linkish:hover:not(:disabled) {
   --nav-width: 268px;
 
   /*
+   * The four the design audit found missing.
+   *
+   * `--surface-hover` and `--surface-selected` were **read and never defined**, so the
+   * hover background on `.ttRepairScope` painted nothing at all -- a hover state that did
+   * not exist, on the list a user picks a repair scope out of.
+   * `--border-faint` and `--surface-muted` were read with an inline fallback, which works
+   * and is a second definition of the same decision in the rule that reads it.
+   *
+   * `--on-accent` is the text on a filled accent control, which was `#fff` in four places
+   * and therefore fixed even if the accent ever moves; `--accent-strong` is the pressed
+   * state, which mixed towards black in both schemes and so went *darker* on a dark page
+   * where it should go lighter.
+   */
+  --surface-hover: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  --surface-selected: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  --surface-muted: color-mix(in srgb, var(--text) 3%, transparent);
+  --border-faint: var(--border-subtle);
+  --on-accent: #ffffff;
+  --accent-strong: color-mix(in srgb, var(--accent) 86%, #000000);
+
+  /*
    * `--line` was used by three rules and defined by none, so every border drawn with it
    * resolved to nothing and the school picker and the download field had an invisible edge.
    * It is a separator rather than a container edge — the same value `--border` carries,
@@ -308,6 +336,8 @@ button.linkish:hover:not(:disabled) {
   :root {
     --warn: #f0c479;
     --bad: #ff8b7d;
+    /* Towards white, not towards black: a pressed control on a dark page gets brighter. */
+    --accent-strong: color-mix(in srgb, var(--accent) 86%, #ffffff);
   }
 }
 
@@ -380,7 +410,7 @@ button.linkish:hover:not(:disabled) {
 .appShell select:where(:disabled),
 .appShell textarea:where(:disabled) {
   opacity: 0.55;
-  cursor: default;
+  cursor: not-allowed;
 }
 
 .appShell textarea {
@@ -1028,7 +1058,7 @@ dialog.confirm * {
 
 .chip--on {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   box-shadow: none;
 }
 
@@ -1105,7 +1135,15 @@ dialog.confirm * {
   width: 100%;
 }
 
+/*
+ * `summary` is in this list because a `<details>` is a control: it is focusable, it is
+ * operated from the keyboard, and the diagnostics disclosure on an open timetable and the
+ * bulk-data block in School Setup are both one. Neither had a focus ring, so a keyboard
+ * user tabbing through either screen lost the caret at exactly the point where the next
+ * key press does something.
+ */
 button:focus-visible,
+summary:focus-visible,
 .navItem:focus-visible,
 .chip:focus-visible {
   outline: 2px solid var(--accent);
@@ -1256,7 +1294,7 @@ button:focus-visible,
    nothing else, in both states. See ui/WeekdayPicker.test.tsx. */
 .weekdayToggle:has(input:checked) {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   box-shadow: none;
 }
 
@@ -1462,7 +1500,7 @@ button:focus-visible,
 .calendarDay--on,
 .calendarDay--on:hover {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 700;
 }
 
@@ -1836,16 +1874,16 @@ button:focus-visible,
  */
 button.primary {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 button.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 86%, #000);
+  background: var(--accent-strong);
 }
 
 button.danger {
   background: var(--bad);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 button.linkish.danger {
@@ -2361,29 +2399,24 @@ dialog.confirm h3 {
   background: var(--surface);
 }
 
+/*
+ * A third copy of the error and warning colours, now the tokens. `--bad` and `--warn`
+ * already carry both schemes, so the dark-scheme block these rules used to need is gone
+ * with the literals it corrected.
+ */
 .availCell--unavailable {
-  background: color-mix(in srgb, #c0392b 18%, var(--surface));
-  color: #8e2a1f;
+  background: color-mix(in srgb, var(--bad) 18%, var(--surface));
+  color: var(--bad);
 }
 
 .availCell--discouraged {
-  background: color-mix(in srgb, #d99100 18%, var(--surface));
-  color: #8a5d00;
+  background: color-mix(in srgb, var(--warn) 18%, var(--surface));
+  color: var(--warn);
 }
 
 .availCell--preferred {
   background: color-mix(in srgb, var(--ok) 18%, var(--surface));
   color: var(--ok);
-}
-
-@media (prefers-color-scheme: dark) {
-  .availCell--unavailable {
-    color: #f0a398;
-  }
-
-  .availCell--discouraged {
-    color: #e8c070;
-  }
 }
 
 .availabilityKey {
@@ -2653,7 +2686,7 @@ dialog.confirm h3 {
 .bulkData {
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--surface-muted, transparent);
+  background: var(--surface-muted);
   margin-bottom: 16px;
 }
 

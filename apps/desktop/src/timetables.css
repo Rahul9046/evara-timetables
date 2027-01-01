@@ -396,7 +396,7 @@
     rgba(200, 60, 60, 0.12) 0 6px,
     transparent 6px 12px
   );
-  box-shadow: inset 2px 0 0 #c83c3c;
+  box-shadow: inset 2px 0 0 var(--bad);
 }
 
 .ttCell--broken {
@@ -449,7 +449,7 @@
 
 .ttLessonDefect {
   font-size: 11px;
-  color: #c83c3c;
+  color: var(--bad);
 }
 
 .ttLessonFlag {
@@ -563,7 +563,7 @@
 }
 
 .ttVerdict--hard {
-  color: #c83c3c;
+  color: var(--bad);
   font-weight: 600;
 }
 
@@ -604,7 +604,7 @@
 }
 
 .ttFinding--hard .ttFindingLevel {
-  color: #c83c3c;
+  color: var(--bad);
 }
 
 .ttFindingBody {
@@ -676,14 +676,14 @@
 .ttNotSaveable,
 .ttBlocking {
   margin-top: 12px;
-  border-left: 2px solid #c83c3c;
+  border-left: 2px solid var(--bad);
   padding-left: 12px;
 }
 
 .ttNotSaveable h4,
 .ttBlocking h4 {
   margin: 0 0 4px;
-  color: #c83c3c;
+  color: var(--bad);
 }
 
 .ttRemedy {
@@ -1029,7 +1029,7 @@
 /* The selected row, driven by the input rather than by a class: a keyboard arrow-key move
  * changes :checked, and styling off the class would have left the highlight behind. */
 .ttRepairScope:has(input:checked) {
-  background: var(--surface-selected, var(--surface-hover));
+  background: var(--surface-selected);
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -1115,7 +1115,7 @@
 .ttRepairChanges th,
 .ttRepairChanges td {
   padding: 5px 10px;
-  border-bottom: 1px solid var(--border-faint, var(--border));
+  border-bottom: 1px solid var(--border-faint);
   text-align: left;
   vertical-align: baseline;
 }
