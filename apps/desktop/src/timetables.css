@@ -1498,3 +1498,19 @@ dialog.confirm.ttDownload {
   color: var(--text-faint);
   white-space: nowrap;
 }
+
+/*
+ * Back navigation, left-aligned.
+ *
+ * `.ttScreen` is a flex column, so a bare button stretches to the column width and its own
+ * centred label ends up in the middle of the screen — which is what the MVP acceptance
+ * walkthrough reported as *“All timetables and Back to this timetable appear awkwardly
+ * positioned toward the middle of the content area”*. It was never a margin: it was a
+ * full-width button with a centred label, and the fix is to stop it being full-width.
+ *
+ * `align-self` rather than `margin-right: auto`, because the latter leaves the button a
+ * stretched box whose focus ring still spans the screen.
+ */
+.ttScreen > button.linkish {
+  align-self: flex-start;
+}

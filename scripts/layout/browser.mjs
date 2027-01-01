@@ -173,6 +173,18 @@ export async function launch(binary) {
       return result.result.value;
     },
 
+    /**
+     * A PNG of the current viewport, base64-encoded.
+     *
+     * Here so that a layout failure can be *looked at* rather than only read as numbers, and
+     * so the before/after of a layout fix is evidence rather than a claim. Nothing in the
+     * check itself calls it; the evidence script beside it does.
+     */
+    async screenshot() {
+      const { data } = await call("Page.captureScreenshot", { format: "png" });
+      return data;
+    },
+
     async close() {
       try {
         socket.close();
