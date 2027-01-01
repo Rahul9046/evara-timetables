@@ -34,6 +34,8 @@ export type { CellContent } from "./CellContent";
 export type { CellDetail } from "./CellDetail";
 export type { CellLesson } from "./CellLesson";
 export type { CellLines } from "./CellLines";
+export type { CellPart } from "./CellPart";
+export type { CellPartKind } from "./CellPartKind";
 export type { ChangeCounts } from "./ChangeCounts";
 export type { ChangeKind } from "./ChangeKind";
 export type { Choice } from "./Choice";

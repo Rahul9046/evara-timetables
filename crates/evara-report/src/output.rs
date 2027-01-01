@@ -71,8 +71,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::projection::{
-    CellDetail, CellLines, LessonFlags, PinReason, ProjectedDay, ProjectedPeriod, ProjectionScope,
-    ScopeKind,
+    CellDetail, CellLines, CellPart, CellPartKind, LessonFlags, PinReason, ProjectedDay,
+    ProjectedPeriod, ProjectionScope, ScopeKind,
 };
 
 pub use compose::{CompositionInput, DocumentIdentity, UnscheduledOccurrence, compose};
@@ -257,6 +257,23 @@ pub struct OutputSheet {
     /// needs to see which teachers have nothing, and an absent sheet would read as *"this
     /// teacher was not exported"* (§8.4).
     pub panels: Vec<OutputPanel>,
+    /// The parts of a lesson this sheet's own axes already state.
+    ///
+    /// # What a page should not say twice
+    ///
+    /// Every grid carries a period axis, and that axis prints the period's name and its
+    /// times in the row header. A lesson block that also prints *"09:35-10:30"* says it a
+    /// second time -- once per lesson, which on the acceptance school's master grid is a
+    /// hundred and twenty-six extra lines and several pages of paper. A teacher's own sheet
+    /// printing that teacher's name in every block is the same error with a different
+    /// subject.
+    ///
+    /// Decided in `compose`, once, from the scope and from nothing else, because it is a
+    /// judgement about the document and ADR 0060's rule is that a renderer makes none. A
+    /// renderer reads it and skips those parts; it is free to ignore it where the reader
+    /// cannot see the axis -- which is why the CSV does not, since a CSV row is read on its
+    /// own.
+    pub implied: Vec<CellPartKind>,
     /// True when the scope holds no placed occurrence in this timetable at all.
     ///
     /// A state, not an absence. False with empty `panels` means the caller's filters removed
@@ -407,6 +424,28 @@ pub struct CellLesson {
     pub section_id: Uuid,
     /// The already-composed lines, in reading order. The one implementation (§5.2).
     pub lines: CellLines,
+    /// The lines a **printed** block carries, already selected, in order.
+    ///
+    /// # Decided here, so no renderer decides it
+    ///
+    /// Two selections, composed into one. `CellLines::parts` says which parts this
+    /// document's detail level shows — the same rule `CellLines::one_line` joins for a CSV
+    /// field and a narrow workbook cell. [`OutputSheet::implied`] then removes the parts the
+    /// sheet's own axes already state.
+    ///
+    /// Before this existed the printed page showed **every** line always, so the acceptance
+    /// school's master grid carried *"09:35-10:30"* inside each of its 126 blocks under a row
+    /// header that already said so. That is not a rendering bug to be fixed in the renderer:
+    /// *which lines a cell shows* is a judgement about the document, and ADR 0060's rule is
+    /// that the composer makes every judgement once.
+    ///
+    /// [`CellLesson::lines`] is kept beside it, whole: the on-screen grid reads it, a caller
+    /// that wants the unabridged text has it, and nothing here is a substitute for the
+    /// composition itself.
+    ///
+    /// Named `shown` and not `parts` because `CellLesson::parts` is already *how many parts
+    /// of a multi-period run this cell is*, which is a different thing entirely.
+    pub shown: Vec<CellPart>,
     /// The section's label, where the set holds it.
     ///
     /// Carried **beside** the composed lines, not instead of them: the CSV column contract

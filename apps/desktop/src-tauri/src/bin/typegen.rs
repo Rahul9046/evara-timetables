@@ -748,9 +748,9 @@ fn timetables() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
     use evara_report::breakdown::{BreakdownTotal, FamilyScore};
     use evara_report::findings::{FindingCounts, FindingEntity, FindingSource, FindingView};
     use evara_report::projection::{
-        CellContent, CellLines, GridConflict, GridPanel, LessonFlags, PinReason, ProjectedCellRef,
-        ProjectedDay, ProjectedLesson, ProjectedPeriod, ProjectionScope, ScheduleAxis, ScopeGrid,
-        ScopeKind, TimetableCell, TimetableProjection,
+        CellContent, CellLines, CellPart, CellPartKind, GridConflict, GridPanel, LessonFlags,
+        PinReason, ProjectedCellRef, ProjectedDay, ProjectedLesson, ProjectedPeriod,
+        ProjectionScope, ScheduleAxis, ScopeGrid, ScopeKind, TimetableCell, TimetableProjection,
     };
 
     contract![
@@ -769,6 +769,10 @@ fn timetables() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
         // The cell caption, composed in Rust so the screen and every output format read one
         // text rather than each joining its own. M11 Stage 1, and §5.6 of the output proposal.
         CellLines,
+        // One line of a cell, and which part of a lesson it is. `CellLesson::shown` is a
+        // list of these: the selection a printed block renders, decided in `compose`.
+        CellPart,
+        CellPartKind,
         LessonFlags,
         SpanDefect,
         ProjectionScope,

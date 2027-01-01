@@ -571,13 +571,11 @@
 }
 
 /*
- * A room's grid is read for what is in the room, so the room line in each cell is noise —
- * it is the same room in every cell. The component still renders it; this only de-emphasises
- * it, because removing it would be the renderer deciding what a cell says.
+ * A room's grid used to carry the room's name in every cell, de-emphasised here because
+ * removing it would have been the renderer deciding what a cell says. It is now **absent**:
+ * `OutputSheet::implied` is the composer saying which parts a sheet's own axes already
+ * state, and a room's sheet states its room. The rule is gone with the line it styled.
  */
-.pvRoot--room .pvLine--room {
-  color: var(--pv-rule-strong);
-}
 
 /*
  * A student's grid is derived from the roster and from nothing else, so its caveat is the

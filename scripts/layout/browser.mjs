@@ -185,6 +185,31 @@ export async function launch(binary) {
       return data;
     },
 
+    /**
+     * The current page as a PDF, with Evara's own `@page` size and **no** header or footer.
+     *
+     * `preferCSSPageSize` is what makes the literal `@page { size: A4 landscape }` the
+     * paper rather than a suggestion, so what is measured is the pagination the product
+     * asks for. The two templates are a single empty `<span>` because Chromium's default
+     * for them is the URL and the date — which is where `tauri.localhost` comes from on a
+     * printed page, and it is the WebView's and not Evara's.
+     *
+     * This is a **measurement** of Evara's pagination and not a substitute for verifying
+     * the native print dialogue, which applies its own margins and headers and is the
+     * platform's.
+     */
+    async printToPdf(options = {}) {
+      const { data } = await call("Page.printToPDF", {
+        printBackground: true,
+        preferCSSPageSize: true,
+        displayHeaderFooter: true,
+        headerTemplate: "<span></span>",
+        footerTemplate: "<span></span>",
+        ...options,
+      });
+      return Buffer.from(data, "base64");
+    },
+
     async close() {
       try {
         socket.close();

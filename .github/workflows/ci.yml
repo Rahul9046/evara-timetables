@@ -173,6 +173,17 @@ jobs:
       - name: Rendered layout
         run: npm run layout:check:ci
 
+      # The printed page, paginated by a real engine and measured as a PDF.
+      #
+      # Tauri's print hands the page to the platform, and on Windows that platform is
+      # WebView2, which is Chromium -- so Chromium will paginate the same CSS and hand back
+      # a PDF over the DevTools Protocol. That is not verification of the native dialogue,
+      # whose margins and headers are the platform's, and nothing here claims it is. What it
+      # catches is the thing nobody could see before: the acceptance school's master grid
+      # growing back past eight pages.
+      - name: Printed pagination
+        run: npm run pdf:check:ci
+
       - name: Frontend production build
         run: npm run build:vite --workspace=@evara/desktop
 

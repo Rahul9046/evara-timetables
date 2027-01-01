@@ -22,6 +22,8 @@
 import type {
   CellLesson,
   CellLines,
+  CellPart,
+  CellPartKind,
   Disclosure,
   DocumentFinding,
   OutputCell,
@@ -94,12 +96,31 @@ export function lines(over: Partial<CellLines> = {}): CellLines {
   };
 }
 
+/**
+ * The lines a printed block shows, from the lines a cell holds.
+ *
+ * A **copy of the Rust selection for fixture purposes only**, which is safe exactly because
+ * nothing in the product reads it: the product reads `CellLesson.shown`, which `compose`
+ * fills. A fixture has to produce one too, and producing it by hand at every call site would
+ * be far worse — it is what a test would get subtly wrong and then assert about.
+ *
+ * Standard detail, which is the default, with no part implied.
+ */
+export function shown(from: CellLines): CellPart[] {
+  const out: CellPart[] = [{ kind: "caption", text: from.caption }];
+  if (from.teachers.length > 0) out.push({ kind: "teachers", text: from.teachers.join(", ") });
+  if (from.room !== null) out.push({ kind: "room", text: from.room });
+  return out;
+}
+
 /** One occurrence as a cell carries it. */
 export function lesson(over: Partial<CellLesson> = {}): CellLesson {
+  const held = over.lines ?? lines();
   return {
     activityId: id("activity", 1),
     sectionId: id("section", 1),
-    lines: lines(),
+    lines: held,
+    shown: shown(held),
     label: null,
     teacherIds: [id("teacher", 1)],
     groupIds: [id("group", 1)],
@@ -121,7 +142,7 @@ export function lesson(over: Partial<CellLesson> = {}): CellLesson {
 
 const EMPTY: OutputCellKind = { state: "empty" };
 const NON_TEACHING: OutputCellKind = { state: "nonTeaching" };
-const LESSON: OutputCellKind = { state: "lesson" };
+export const LESSON: OutputCellKind = { state: "lesson" };
 const CONTINUATION: OutputCellKind = { state: "continuation" };
 
 export const kinds = {
@@ -197,8 +218,37 @@ export function panel(over: Partial<OutputPanel> = {}): OutputPanel {
 }
 
 export function sheet(over: Partial<OutputSheet> = {}): OutputSheet {
-  const panels = over.panels ?? [panel()];
+  // What the sheet's own axes already state. Every grid has a period axis, so the time is
+  // always implied; a teacher's sheet implies the teacher too, which is what the default
+  // scope below is.
+  const implied: CellPartKind[] = over.implied ?? ["time", "teachers"];
+  // **The sheet filters its own cells**, exactly as `compose` does: `CellLesson.shown` is
+  // the selection *after* the sheet's implied parts are removed, so a fixture that set one
+  // without the other would describe a document the composer cannot produce — and a test
+  // written against it would be a test of the fixture.
+  const panels = (over.panels ?? [panel()]).map((held) => ({
+    ...held,
+    cells: held.cells.map((one) => ({
+      ...one,
+      lessons: one.lessons.map((each) => ({
+        ...each,
+        shown: shown(each.lines).filter((part) => !implied.includes(part.kind)),
+      })),
+    })),
+  }));
   return {
+    isEmpty: false,
+    conflicts: [],
+    defective: [],
+    lessonCount: 1,
+    omittedLessonCount: 0,
+    disclosures: [],
+    ...over,
+    // After the spread, both of them: `panels` is the caller's own panels with every cell
+    // re-filtered against `implied`, so a caller that passes panels still gets the sheet's
+    // decision applied to them. `...over` last would hand back the unfiltered ones.
+    implied,
+    panels,
     scope: {
       kind: "teacher",
       id: id("teacher", 1),
@@ -208,14 +258,6 @@ export function sheet(over: Partial<OutputSheet> = {}): OutputSheet {
       rosterDerived: false,
       ...over.scope,
     },
-    panels,
-    isEmpty: false,
-    conflicts: [],
-    defective: [],
-    lessonCount: 1,
-    omittedLessonCount: 0,
-    disclosures: [],
-    ...over,
   };
 }
 
@@ -654,6 +696,7 @@ export function studentRoster(): OutputDocument {
   return document({
     sheets: [
       sheet({
+        implied: ["time"],
         scope: {
           kind: "student",
           id: id("student", 1),
@@ -685,6 +728,7 @@ export function longDay(): OutputDocument {
   return document({
     sheets: [
       sheet({
+        implied: ["time"],
         scope: {
           kind: "section",
           id: id("section", 2),
@@ -721,6 +765,7 @@ export function roomGrid(): OutputDocument {
   return document({
     sheets: [
       sheet({
+        implied: ["time", "room"],
         scope: {
           kind: "room",
           id: id("room", 12),
@@ -757,6 +802,7 @@ export function masterGrid(): OutputDocument {
   return document({
     sheets: [
       sheet({
+        implied: ["time"],
         scope: {
           kind: "master",
           id: null,

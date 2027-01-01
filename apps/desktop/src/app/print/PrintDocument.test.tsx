@@ -24,16 +24,26 @@ import type { OutputDocument } from "@evara/domain";
 
 import { PrintDocument } from "./PrintDocument";
 import {
+  LESSON,
   SCENARIOS,
+  cell,
+  days,
   disclosed,
+  document as composedDocument,
   doublePeriod,
   emptyAndFiltered,
   id,
+  lesson,
+  lines,
   longDay,
   masterGrid,
   missingSlot,
+  panel,
+  periods,
   pinnedCells,
+  rectangle,
   roomGrid,
+  sheet,
   studentRoster,
   teacherSingle,
   teachersBulk,
@@ -850,80 +860,87 @@ describe("a cell's text", () => {
     // `CellLines` is composed once in Rust and read by the screen, the CSV, the workbook and
     // this page, so "the screen says one thing and the printout says another" is not
     // expressible. §5.2 and §5.6 of the proposal.
+    //
+    // **Which** of those lines a block carries is also the composer's, as `CellLesson.shown`
+    // — so this renders what it is given, in the order it is given, and nothing else.
     render(<PrintDocument document={teacherSingle()} />);
     const block = document.querySelector<HTMLElement>("[data-activity]");
     expect(block?.querySelector(".pvCaption")?.textContent).toBe("Y9 Mathematics B");
-    expect(block?.querySelector(".pvLine--teachers")?.textContent).toBe("A. Okafor");
     expect(block?.querySelector(".pvLine--room")?.textContent).toBe("Room 12");
-    expect(block?.querySelector(".pvLine--time")?.textContent).toBe("09:00–09:50");
+  });
+
+  it("says nothing the sheet's own axes already say", () => {
+    // A teacher's sheet on a period axis. The row header gives the period and its times and
+    // the page is headed with the teacher's name, so a block repeating either would be
+    // saying it once per lesson — which on a master grid of 126 lessons is pages of paper.
+    render(<PrintDocument document={teacherSingle()} />);
+    const block = document.querySelector<HTMLElement>("[data-activity]");
+    expect(block?.querySelector(".pvLine--time")).toBeNull();
+    expect(block?.querySelector(".pvLine--teachers")).toBeNull();
+  });
+
+  it("keeps the teacher line where the sheet is not one teacher's", () => {
+    // The other half, and the reason the first is safe: on a master grid the teacher is not
+    // implied by anything, so it is there.
+    render(<PrintDocument document={masterGrid()} />);
+    const block = document.querySelector<HTMLElement>("[data-activity]");
+    expect(block?.querySelector(".pvLine--teachers")).not.toBeNull();
   });
 
   it("renders every teacher of a lesson, not only the first", () => {
-    const base = teacherSingle();
-    const panel = base.sheets[0]!.panels[0]!;
-    const held = panel.cells.find((one) => one.kind.state === "lesson")!;
-    const multiple = {
-      ...held,
-      lessons: [
-        {
-          ...held.lessons[0]!,
-          lines: { ...held.lessons[0]!.lines, teachers: ["A. Okafor", "B. Nakamura"] },
-        },
-      ],
-    };
+    // Built through the fixture's own `sheet`, which filters `shown` against `implied`
+    // exactly as `compose` does — a document hand-assembled around it would be a document
+    // the composer cannot produce. A **master** sheet, because a teacher's own sheet
+    // implies the teacher and a test of the teacher line must not be run on one.
     render(
       <PrintDocument
-        document={{
-          ...base,
+        document={composedDocument({
           sheets: [
-            {
-              ...base.sheets[0]!,
+            sheet({
+              implied: ["time"],
+              scope: {
+                kind: "master",
+                id: null,
+                name: "Every lesson",
+                secondary: null,
+                lessonCount: 1,
+                rosterDerived: false,
+              },
               panels: [
-                {
-                  ...panel,
-                  cells: panel.cells.map((one) => (one === held ? multiple : one)),
-                },
+                panel({
+                  cells: rectangle(days(5), periods(5, [3]), {
+                    "1:1": cell(1, 1, LESSON, [
+                      lesson({
+                        lines: lines({ teachers: ["A. Okafor", "B. Nakamura"] }),
+                      }),
+                    ]),
+                  }),
+                }),
               ],
-            },
+            }),
           ],
-        }}
+        })}
       />,
     );
     expect(screen.getByText("A. Okafor, B. Nakamura")).toBeTruthy();
   });
 
   it("shows no room line where no room was booked, which is not the same as an unnamed one", () => {
-    const base = teacherSingle();
-    const panel = base.sheets[0]!.panels[0]!;
-    const held = panel.cells.find((one) => one.kind.state === "lesson")!;
     render(
       <PrintDocument
-        document={{
-          ...base,
+        document={composedDocument({
           sheets: [
-            {
-              ...base.sheets[0]!,
+            sheet({
               panels: [
-                {
-                  ...panel,
-                  cells: panel.cells.map((one) =>
-                    one === held
-                      ? {
-                          ...one,
-                          lessons: [
-                            {
-                              ...one.lessons[0]!,
-                              lines: { ...one.lessons[0]!.lines, room: null },
-                            },
-                          ],
-                        }
-                      : one,
-                  ),
-                },
+                panel({
+                  cells: rectangle(days(5), periods(5, [3]), {
+                    "1:1": cell(1, 1, LESSON, [lesson({ lines: lines({ room: null }) })]),
+                  }),
+                }),
               ],
-            },
+            }),
           ],
-        }}
+        })}
       />,
     );
     expect(document.querySelector(".pvLine--room")).toBeNull();

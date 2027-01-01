@@ -97,24 +97,30 @@ function lessons(n: number): string {
  */
 function Lesson(props: { lesson: CellLesson }) {
   const { lesson } = props;
-  const { lines } = lesson;
 
   return (
     <span className="pvLesson" data-activity={lesson.activityId}>
-      <span className="pvCaption">{lines.caption}</span>
-      {lines.activityName === null ? null : (
-        <span className="pvLine">{lines.activityName}</span>
+      {/*
+        `shown` is the lines this block carries, already selected: `CellLines::parts` for
+        the document's detail level — the same rule `one_line` joins for a CSV field and a
+        narrow workbook cell — with the parts the sheet's own axes already state removed.
+        Both decisions are `compose`'s, which is why this reads a list and chooses nothing.
+
+        Before it existed this component printed every line always, so the acceptance
+        school's master grid carried "09:35-10:30" inside each of its 126 blocks, under a
+        row header that already gave the period and its times.
+      */}
+      {lesson.shown.map((part) =>
+        part.kind === "caption" ? (
+          <span key={part.kind} className="pvCaption">
+            {part.text}
+          </span>
+        ) : (
+          <span key={part.kind} className={`pvLine pvLine--${part.kind}`}>
+            {part.text}
+          </span>
+        ),
       )}
-      {lines.teachers.length === 0 ? null : (
-        <span className="pvLine pvLine--teachers">{lines.teachers.join(", ")}</span>
-      )}
-      {lines.groups.length === 0 ? null : (
-        <span className="pvLine pvLine--groups">{lines.groups.join(", ")}</span>
-      )}
-      {lines.room === null ? null : (
-        <span className="pvLine pvLine--room">{lines.room}</span>
-      )}
-      <span className="pvLine pvLine--time">{lines.time}</span>
       {lesson.parts > 1 ? (
         <span className="pvLine pvLine--part">
           Part {lesson.part} of {lesson.parts}

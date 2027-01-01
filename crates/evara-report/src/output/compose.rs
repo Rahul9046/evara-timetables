@@ -34,8 +34,8 @@ use uuid::Uuid;
 
 use crate::findings::FindingView;
 use crate::projection::{
-    CellContent, GridPanel, ProjectedDay, ProjectedLesson, ProjectedPeriod, ProjectionScope,
-    ScopeGrid, ScopeKind, TimetableProjection, lay_out_many,
+    CellContent, CellDetail, CellPartKind, GridPanel, ProjectedDay, ProjectedLesson,
+    ProjectedPeriod, ProjectionScope, ScopeGrid, ScopeKind, TimetableProjection, lay_out_many,
 };
 
 use super::{
@@ -415,6 +415,9 @@ fn compose_sheet(
         }
     }
 
+    // What this sheet's own axes already state, decided once before any cell is built.
+    let implied = implied_parts(grid.scope.kind);
+
     let mut panels = Vec::new();
     let mut panels_dropped = 0_usize;
     let mut rows_dropped = 0_usize;
@@ -438,7 +441,15 @@ fn compose_sheet(
             continue;
         }
 
-        let cells = compose_cells(projection, panel, &kept_days, &periods, &mut present);
+        let cells = compose_cells(
+            projection,
+            panel,
+            &kept_days,
+            &periods,
+            options.detail,
+            &implied,
+            &mut present,
+        );
         panels.push(OutputPanel {
             schedule_id: panel.schedule_id,
             schedule_name: panel.schedule_name.clone(),
@@ -459,9 +470,37 @@ fn compose_sheet(
         defective: defect_lines(projection, grid, &kept_schedules, &day_ordinals, days),
         lesson_count: present.len(),
         omitted_lesson_count: held.len().saturating_sub(present.len()),
+        implied,
         panels,
     };
     (sheet, panels_dropped, rows_dropped)
+}
+
+/// Which parts of a lesson one sheet's own axes already state.
+///
+/// [`CellPartKind::Time`] for **every** sheet: a grid has a period axis and the row header
+/// carries the period's name and its times, so a block that repeats them is saying the same
+/// thing once per lesson.
+///
+/// And the scope's own entity, where the scope is one: a teacher's sheet is already
+/// *"A. Goodliffe"* at the top of every page, a room's sheet is already *"Laboratory 1"*. A
+/// **group's** sheet is deliberately not in that list -- a lesson reaches 9A's week because
+/// its audience names 9A *or an ancestor of 9A* (ADR 0035), so the groups line is what
+/// distinguishes a lesson taught to 9A from one taught to the whole of Year 9, and dropping
+/// it would hide a real difference to save a line.
+///
+/// `Master`, `Section` and `Student` add nothing: a master grid's whole content is which
+/// entities are involved, a section's sheet is one section and what repeats there is the
+/// caption rather than a line, and a student's roster names no single entity the blocks
+/// repeat.
+fn implied_parts(kind: ScopeKind) -> Vec<CellPartKind> {
+    let mut out = vec![CellPartKind::Time];
+    match kind {
+        ScopeKind::Teacher => out.push(CellPartKind::Teachers),
+        ScopeKind::Room => out.push(CellPartKind::Room),
+        ScopeKind::Master | ScopeKind::Section | ScopeKind::Group | ScopeKind::Student => {}
+    }
+    out
 }
 
 /// One sheet's clashes, by stored identifier, narrowed to the positions the document holds.
@@ -568,6 +607,8 @@ fn compose_cells(
     panel: &GridPanel,
     days: &[ProjectedDay],
     periods: &[ProjectedPeriod],
+    detail: CellDetail,
+    implied: &[CellPartKind],
     present: &mut BTreeSet<Uuid>,
 ) -> Vec<OutputCell> {
     let mut cells = Vec::with_capacity(periods.len() * days.len());
@@ -610,7 +651,7 @@ fn compose_cells(
                 .filter_map(|ix| projection.lessons.get(*ix))
                 .map(|lesson| {
                     present.insert(lesson.activity_id);
-                    cell_lesson(lesson, day.ordinal, period.ordinal)
+                    cell_lesson(lesson, day.ordinal, period.ordinal, detail, implied)
                 })
                 .collect();
 
@@ -658,7 +699,13 @@ fn covering_lesson(panel: &GridPanel, day_ordinal: u16, period_ordinal: u16) -> 
 }
 
 /// One occurrence as this cell carries it.
-fn cell_lesson(lesson: &ProjectedLesson, day_ordinal: u16, period_ordinal: u16) -> CellLesson {
+fn cell_lesson(
+    lesson: &ProjectedLesson,
+    day_ordinal: u16,
+    period_ordinal: u16,
+    detail: CellDetail,
+    implied: &[CellPartKind],
+) -> CellLesson {
     let parts = u16::try_from(lesson.occupies.len()).unwrap_or(u16::MAX);
     // One search of the run, answering both questions it can answer about this position: which
     // part of the run this cell is, and which stored slot it is. Two searches could disagree.
@@ -673,6 +720,12 @@ fn cell_lesson(lesson: &ProjectedLesson, day_ordinal: u16, period_ordinal: u16) 
     CellLesson {
         activity_id: lesson.activity_id,
         section_id: lesson.section_id,
+        shown: lesson
+            .lines
+            .parts(detail)
+            .into_iter()
+            .filter(|part| !implied.contains(&part.kind))
+            .collect(),
         lines: lesson.lines.clone(),
         label: lesson.label.clone(),
         teacher_ids: lesson.teacher_ids.clone(),

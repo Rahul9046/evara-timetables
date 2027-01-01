@@ -28,7 +28,9 @@
     "artifacts:self-test": "node scripts/validate-artifacts.mjs --self-test",
     "layout:check": "node scripts/layout-check.mjs",
     "layout:check:ci": "node scripts/layout-check.mjs --require-browser --self-test",
-    "check": "npm run version:check && npm run notices:check && npm run artifacts:self-test && npm run layout:check && npm run rust:fmt && npm run rust:lint && npm run rust:test && npm run types:check && npm run typecheck && npm run test:web",
+    "pdf:check": "node scripts/pdf-check.mjs",
+    "pdf:check:ci": "node scripts/pdf-check.mjs --require-browser --max-pages 8",
+    "check": "npm run version:check && npm run notices:check && npm run artifacts:self-test && npm run layout:check && npm run pdf:check && npm run rust:fmt && npm run rust:lint && npm run rust:test && npm run types:check && npm run typecheck && npm run test:web",
     "review:package": "node scripts/prompt-report.mjs"
   },
   "engines": {

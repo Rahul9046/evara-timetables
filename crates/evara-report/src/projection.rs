@@ -260,38 +260,110 @@ pub struct CellLines {
     pub time: String,
 }
 
+/// Which part of a lesson one line of a cell is.
+///
+/// # Why the parts are named rather than merely ordered
+///
+/// [`CellLines::one_line`] joins them and a printed block stacks them, and until M11 those
+/// were two selections of which parts to show: the joined form honoured
+/// [`CellDetail`](CellDetail) and the stacked one showed everything, always. The printed
+/// master grid of the acceptance school therefore carried *"09:35–10:30"* inside every one
+/// of its 126 blocks, under a row header that already said so — a hundred and twenty-six
+/// lines of pure repetition, which is several pages of paper.
+///
+/// Naming the parts is what lets one selection serve both, and what lets a **sheet** say
+/// which of them its own axis already states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum CellPartKind {
+    /// What the lesson is called.
+    Caption,
+    /// The occurrence's own name, where it has one.
+    ActivityName,
+    /// Who teaches it.
+    Teachers,
+    /// Which groups attend.
+    Groups,
+    /// Where it is.
+    Room,
+    /// When it runs.
+    Time,
+}
+
+/// One line of a cell: which part it is, and what it says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CellPart {
+    /// Which part of the lesson this is.
+    pub kind: CellPartKind,
+    /// The text, already joined where the part is a list.
+    pub text: String,
+}
+
 impl CellLines {
+    /// The parts a cell shows at one detail level, in the order they are shown.
+    ///
+    /// **The one selection rule.** [`CellLines::one_line`] is this joined with a middle dot,
+    /// and a printed block is this stacked, so the narrow workbook column and the printed
+    /// page cannot come to show different things at one detail level.
+    ///
+    /// An empty part is dropped here rather than by each caller: a lesson with no teacher
+    /// recorded produces no teacher line, which is not the same as a line that is blank.
+    #[must_use]
+    pub fn parts(&self, detail: CellDetail) -> Vec<CellPart> {
+        let mut out = vec![CellPart {
+            kind: CellPartKind::Caption,
+            text: self.caption.clone(),
+        }];
+        if detail == CellDetail::Full
+            && let Some(name) = self.activity_name.as_deref()
+        {
+            out.push(CellPart {
+                kind: CellPartKind::ActivityName,
+                text: name.to_owned(),
+            });
+        }
+        if detail != CellDetail::Compact {
+            out.push(CellPart {
+                kind: CellPartKind::Teachers,
+                text: self.teachers.join(", "),
+            });
+        }
+        if detail == CellDetail::Full {
+            out.push(CellPart {
+                kind: CellPartKind::Groups,
+                text: self.groups.join(", "),
+            });
+        }
+        if detail != CellDetail::Compact
+            && let Some(room) = self.room.as_deref()
+        {
+            out.push(CellPart {
+                kind: CellPartKind::Room,
+                text: room.to_owned(),
+            });
+        }
+        if detail == CellDetail::Full {
+            out.push(CellPart {
+                kind: CellPartKind::Time,
+                text: self.time.clone(),
+            });
+        }
+        out.retain(|part| !part.text.is_empty());
+        out
+    }
+
     /// The whole caption on one line, at the detail asked for.
     ///
     /// What a CSV field and a narrow workbook column use; the structured fields are what the
     /// printed page and a wide cell use. One implementation, four consumers.
     #[must_use]
     pub fn one_line(&self, detail: CellDetail) -> String {
-        let teachers = self.teachers.join(", ");
-        let groups = self.groups.join(", ");
-        let mut parts: Vec<&str> = vec![self.caption.as_str()];
-        if detail == CellDetail::Full
-            && let Some(name) = self.activity_name.as_deref()
-        {
-            parts.push(name);
-        }
-        if detail != CellDetail::Compact {
-            parts.push(teachers.as_str());
-        }
-        if detail == CellDetail::Full {
-            parts.push(groups.as_str());
-        }
-        if detail != CellDetail::Compact
-            && let Some(room) = self.room.as_deref()
-        {
-            parts.push(room);
-        }
-        if detail == CellDetail::Full {
-            parts.push(self.time.as_str());
-        }
-        parts
+        self.parts(detail)
             .into_iter()
-            .filter(|part| !part.is_empty())
+            .map(|part| part.text)
             .collect::<Vec<_>>()
             .join(" \u{b7} ")
     }

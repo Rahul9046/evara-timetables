@@ -248,9 +248,14 @@ fn collect(at: &Path, into: &mut Vec<PathBuf>) {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
+            // `examples` is verification, exactly as `tests` and `fixtures` are: an
+            // `examples/` target is never part of `cargo build --release`, never reaches
+            // the bundle, and exists here so a check script can compose a document to
+            // measure. A path no shipped binary can take is not a production entry point
+            // into scoring, and gating one would be gating something nobody runs.
             if matches!(
                 name.as_str(),
-                "target" | "tests" | "fixtures" | "node_modules"
+                "target" | "tests" | "fixtures" | "examples" | "node_modules"
             ) {
                 continue;
             }
