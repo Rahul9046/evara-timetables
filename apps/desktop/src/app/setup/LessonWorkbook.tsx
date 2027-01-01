@@ -463,10 +463,20 @@ function PlanTotals(props: { plan: WorkbookPlan }) {
         <p className="muted">
           Those {counts.create} {counts.create === 1 ? "row" : "rows"} become{" "}
           <strong>
-            {counts.records} {counts.records === 1 ? "record" : "records"}
+            {counts.records} {counts.records === 1 ? "lesson" : "lessons"}
           </strong>
-          : Evara stores one record per lesson, so a row asking for four lessons a cycle is
-          four of them.
+          {counts.periods > 0 && (
+            <>
+              {" covering "}
+              <strong>
+                {counts.periods} teaching {counts.periods === 1 ? "period" : "periods"}
+              </strong>
+            </>
+          )}
+          {": "}
+          Evara stores one record per lesson, so a row asking for four lessons a cycle is
+          four of them — and a double period is one lesson occupying two periods, which is
+          why the two figures differ.
         </p>
       )}
     </>

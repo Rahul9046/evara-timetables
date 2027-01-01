@@ -838,3 +838,72 @@ describe("a run that finishes before anybody is listening", () => {
     }
   });
 });
+
+describe("finding one scope among many", () => {
+  /** `n` class sections plus a teacher and a room, which is the acceptance campus in shape. */
+  function manyScopes() {
+    const sections = Array.from({ length: 54 }, (_, at) =>
+      option({
+        scope: { kind: "classSection", sectionId: `cs-${at}` },
+        key: "classSection",
+        label: at === 9 ? "Year 10 Art 10-ART" : `Year 9 Subject ${at}`,
+        movable: 1,
+        frozen: 125,
+      }),
+    );
+    return scopes([
+      option(),
+      ...sections,
+      option({ scope: { kind: "teacher", teacherId: "t1" }, key: "teacher", label: "T. Ahmed" }),
+      option({ scope: { kind: "room", roomId: "r1" }, key: "room", label: "Laboratory 2" }),
+    ]);
+  }
+
+  it("offers no filter for a short list", async () => {
+    repairScopes.mockResolvedValue(scopes([option()]));
+    mount();
+    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+    // A control in the way of a two-row list is worse than no control.
+    expect(screen.queryByRole("searchbox")).toBeNull();
+  });
+
+  it("narrows a long list by name, and says how much it is hiding", async () => {
+    repairScopes.mockResolvedValue(manyScopes());
+    mount();
+    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+    expect(screen.getAllByRole("radio").length).toBe(57);
+
+    await userEvent.type(screen.getByRole("searchbox"), "10-ART");
+    await waitFor(() => {
+      // The match, and the whole-timetable scope which is never filtered away.
+      expect(screen.getAllByRole("radio").length).toBe(2);
+    });
+    expect(screen.getByRole("radio", { name: /Year 10 Art 10-ART/ })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("2 of 57");
+  });
+
+  it("narrows by the kind as well as the name", async () => {
+    // Somebody looking for one scope out of eighty knows the name or the kind, and should
+    // not have to know which.
+    repairScopes.mockResolvedValue(manyScopes());
+    mount();
+    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+
+    await userEvent.type(screen.getByRole("searchbox"), "room");
+    await waitFor(() => expect(screen.getAllByRole("radio").length).toBe(2));
+    expect(screen.getByRole("radio", { name: /Laboratory 2/ })).toBeTruthy();
+  });
+
+  it("keeps the whole-timetable scope reachable whatever is typed", async () => {
+    // It is what somebody reaches for when a search has failed, so hiding it behind a
+    // cleared box is the one way this control could make the screen worse.
+    repairScopes.mockResolvedValue(manyScopes());
+    mount();
+    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+
+    await userEvent.type(screen.getByRole("searchbox"), "zzzz no such thing");
+    await waitFor(() =>
+      expect(screen.getByRole("radio", { name: /Whole timetable/ })).toBeTruthy(),
+    );
+  });
+});

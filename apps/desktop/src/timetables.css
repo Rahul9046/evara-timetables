@@ -1463,3 +1463,38 @@ dialog.confirm.ttDownload {
   color: var(--text-muted);
   max-width: 78ch;
 }
+
+
+/*
+ * The repair scope filter.
+ *
+ * Appears above twelve choices. The acceptance campus offers eighty-odd scopes — 54 class
+ * sections, 12 teachers, 11 rooms, 5 days and the whole timetable — and finding
+ * *Year 10 Art 10-ART* among them by scrolling is the interaction section 13 asks to be
+ * improved.
+ */
+.ttRepairFilter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ttRepairFilter input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/*
+ * How many rows the filter is hiding. A count rather than nothing: an empty list with no
+ * count reads as *there is nothing to repair*, which is a different state this screen
+ * already renders differently.
+ */
+.ttRepairFilterCount {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+  white-space: nowrap;
+}

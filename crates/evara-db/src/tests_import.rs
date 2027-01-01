@@ -1786,6 +1786,87 @@ fn a_plan_counts_the_records_its_rows_write_as_well_as_the_rows() {
 }
 
 #[test]
+fn a_lesson_sheet_reports_rows_lessons_and_teaching_periods_as_three_figures() {
+    // Section 9 of the MVP stabilisation brief. The acceptance import reported a count a
+    // school could not reconcile against anything it knew: 54 lesson rows, 126 lessons, and
+    // **144 teaching periods**, because a double period is one lesson occupying two. All
+    // three are true statements about one import, and the screen has to be able to say each.
+    let mut fixture = Fixture::new();
+    let north = fixture.north;
+    let maths = fixture.subject(north, "Mathematics", "MAT");
+    let course = fixture.course(north, maths, "Year 9 Mathematics", "9MAT");
+    fixture.section(north, course, "A", "9MAT-A");
+    fixture.section(north, course, "B", "9MAT-B");
+
+    let fields = [
+        "courseCode",
+        "sectionCode",
+        "durationPeriods",
+        "occurrences",
+    ];
+    let map = mapping(&fields);
+    // One single-period lesson four times a cycle, and one double twice: 2 rows, 6 lessons,
+    // 4 + 4 = 8 periods.
+    let file = table(
+        &fields,
+        &[&["9MAT", "9MAT-A", "1", "4"], &["9MAT", "9MAT-B", "2", "2"]],
+    );
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::Activities, &file, &map, &[])
+        .expect("plan");
+    assert_eq!(plan.counts.create, 2, "two rows in the file");
+    assert_eq!(plan.counts.records, 6, "which ask for six lessons");
+    assert_eq!(
+        plan.counts.periods, 8,
+        "occupying eight teaching periods, because one of them is a double"
+    );
+
+    // And the third figure is the truth about the database rather than a second guess at it:
+    // six `activity` rows, whose durations sum to eight.
+    fixture
+        .db()
+        .import()
+        .apply(
+            north,
+            ImportKind::Activities,
+            &file,
+            &map,
+            &[],
+            &plan.fingerprint,
+        )
+        .expect("apply");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM activity"), 6);
+    assert_eq!(
+        fixture.count("SELECT COALESCE(SUM(duration_periods), 0) FROM activity"),
+        8
+    );
+}
+
+#[test]
+fn a_kind_that_occupies_no_period_reports_none_rather_than_its_record_count() {
+    // Zero is the honest figure for a department or a teacher: they occupy no period at all,
+    // and copying the record count across would make the screen say something false about
+    // every sheet but one.
+    let mut fixture = Fixture::new();
+    let north = fixture.north;
+
+    let fields = ["code", "givenName", "familyName"];
+    let map = mapping(&fields);
+    let file = table(&fields, &[&["T-1", "Ada", "Lovelace"]]);
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::Teachers, &file, &map, &[])
+        .expect("plan");
+    assert_eq!(plan.counts.records, 1);
+    assert_eq!(plan.counts.periods, 0);
+}
+
+#[test]
 fn for_every_other_kind_a_row_is_a_record_and_the_two_figures_agree() {
     // The distinction above exists for one kind. Everywhere else a second figure would be
     // noise, and the screen asks `rows_differ_from_records` before showing one.

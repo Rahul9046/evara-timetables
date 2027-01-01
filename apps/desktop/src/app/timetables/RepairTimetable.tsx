@@ -84,14 +84,33 @@ import { UsabilityLine } from "./Disclosure";
 type Stage = "choosing" | "running" | "finished" | "applied";
 
 /** The kinds, in the order the picker offers them. */
+/**
+ * What each repair scope is, in the words the rest of the application uses.
+ *
+ * `classSection` is *One class section* and not *One class*: since the Timetables area began
+ * offering a student group's whole week, **class** on its own is the ambiguous word — a
+ * school hearing "repair one class" means 9A's day, and this scope moves the lessons of one
+ * course taught to one audience. `ScopeView`'s `KINDS` makes the same distinction for the
+ * same reason; the two lists must keep agreeing.
+ */
 const KIND_LABELS: Readonly<Record<string, string>> = {
   whole: "Whole timetable",
-  classSection: "One class",
+  classSection: "One class section",
   teacher: "One teacher",
   room: "One room",
   cycleDay: "One day",
   occurrences: "Selected lessons",
 };
+
+/**
+ * Above this many choices, the list gets a filter box.
+ *
+ * The acceptance campus offers 54 class sections plus 12 teachers plus 11 rooms plus the
+ * days and the whole timetable: eighty-odd radio rows to scroll for the one named *Year 10
+ * Art 10-ART*. Below the threshold a filter is a control in the way of a short list, which
+ * is why it appears rather than being always present.
+ */
+const FILTER_FROM = 12;
 
 /**
  * How often a live repair is reconciled against the backend.
@@ -517,12 +536,37 @@ function ScopeRadioGroup(props: {
 }) {
   const { scopes, chosen, onChoose } = props;
   const options = scopes?.options ?? [];
+  const [filter, setFilter] = useState("");
+
+  /**
+   * The rows actually offered.
+   *
+   * Matched against the kind word as well as the name, so typing *room* narrows to the rooms
+   * and typing *10-ART* narrows to the section — a school looking for one scope out of eighty
+   * knows one of the two and should not have to know which.
+   *
+   * The whole-timetable scope is **never filtered out**. It is the scope somebody reaches for
+   * when a search has failed, and hiding it behind a cleared box is the one way this control
+   * could make the screen harder to use than the unfiltered list it replaces.
+   */
+  const shown = useMemo(() => {
+    const needle = filter.trim().toLowerCase();
+    if (needle === "") return options;
+    return options.filter(
+      (option) =>
+        option.key === "whole" ||
+        option.label.toLowerCase().includes(needle) ||
+        (KIND_LABELS[option.key] ?? option.key).toLowerCase().includes(needle),
+    );
+  }, [options, filter]);
 
   const move = useCallback(
     (from: number, delta: number) => {
-      if (options.length === 0) return;
-      const next = (from + delta + options.length) % options.length;
-      const option = options[next];
+      // Over the **shown** rows, so arrow keys walk what the reader can see rather than
+      // stepping through filtered-out choices invisibly.
+      if (shown.length === 0) return;
+      const next = (from + delta + shown.length) % shown.length;
+      const option = shown[next];
       if (option === undefined) return;
       onChoose(option);
       // The newly selected radio is the only tab stop, so focus follows selection — which is
@@ -530,7 +574,7 @@ function ScopeRadioGroup(props: {
       const node = document.getElementById(`ttRepairScope-${next}`);
       node?.focus();
     },
-    [options, onChoose],
+    [shown, onChoose],
   );
 
   if (scopes === null) return null;
@@ -544,7 +588,7 @@ function ScopeRadioGroup(props: {
     );
   }
 
-  const selectedAt = options.findIndex((option) => sameScope(option.scope, chosen?.scope));
+  const selectedAt = shown.findIndex((option) => sameScope(option.scope, chosen?.scope));
 
   return (
     <fieldset className="ttRepairScopes">
@@ -553,8 +597,37 @@ function ScopeRadioGroup(props: {
         Nothing is chosen for you. {scopes.total} lessons in total,{" "}
         {scopes.unplaced} unscheduled.
       </p>
+      {options.length < FILTER_FROM ? null : (
+        <label className="ttRepairFilter">
+          <span>Find</span>
+          <input
+            type="search"
+            value={filter}
+            placeholder="A class section, a teacher, a room…"
+            onChange={(event) => setFilter(event.target.value)}
+          />
+          {/*
+            The count is what tells a reader that a filter is hiding things, which an empty
+            list does not: *no matches* and *nothing to repair* look the same otherwise, and
+            this screen already has a real "there is nothing to repair" state above.
+          */}
+          <span className="ttRepairFilterCount" role="status">
+            {shown.length === options.length
+              ? `${options.length} to choose from`
+              : `${shown.length} of ${options.length}`}
+          </span>
+        </label>
+      )}
+
+      {shown.length === 0 ? (
+        <p className="ttRepairHint">
+          Nothing matches “{filter}”. The timetable still has {options.length} scopes you
+          could repair.
+        </p>
+      ) : null}
+
       <div role="radiogroup" aria-labelledby="ttRepairScopeHint" className="ttRepairScopeList">
-        {options.map((option, at) => {
+        {shown.map((option, at) => {
           const selected = at === selectedAt;
           return (
             <label

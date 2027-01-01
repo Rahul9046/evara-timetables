@@ -21,6 +21,20 @@ create: number,
  */
 records: number, 
 /**
+ * **Teaching periods** those records would occupy, which is a third number again.
+ *
+ * One `activity` row is one *occurrence*, and an occurrence is one or more consecutive
+ * periods: a double is one row and two periods. So the MVP acceptance workbook's lesson
+ * sheet is 54 rows, 126 occurrences and **144 periods**, and all three are true
+ * statements about the same import that a school checking its data will want to
+ * reconcile against its own figures.
+ *
+ * Zero for every kind that writes no occurrence, which is all but
+ * [`ImportKind::Activities`] — and zero is the honest value there rather than a copy of
+ * [`Self::records`], because a department row occupies no period at all.
+ */
+periods: number, 
+/**
  * Rows that would change one.
  */
 update: number, 

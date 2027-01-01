@@ -556,6 +556,18 @@ fn assemble(request: &Request<'_>, built: Vec<Built>) -> ImportPlan {
             Some(Intent::AddOccurrences { count, .. }) => *count,
             _ => 1,
         };
+        // And the periods those occurrences occupy. Read off the intent's own
+        // `duration_periods` rather than multiplied back out of anything, for the same
+        // reason the record count is: the executor writes from this intent, so a figure
+        // taken from it cannot drift from what is actually created.
+        if let Some(Intent::AddOccurrences {
+            count,
+            duration_periods,
+            ..
+        }) = &item.intent
+        {
+            counts.periods += count.saturating_mul(*duration_periods);
+        }
     }
 
     let rows: Vec<PlannedRow> = built.into_iter().map(|item| item.row).collect();
@@ -1707,6 +1719,7 @@ fn assemble_workbook(school_id: Uuid, sheets: Vec<SheetPlan>) -> WorkbookPlan {
     for plan in sheets.iter().filter_map(|sheet| sheet.plan.as_ref()) {
         counts.create += plan.counts.create;
         counts.records += plan.counts.records;
+        counts.periods += plan.counts.periods;
         counts.update += plan.counts.update;
         counts.unchanged += plan.counts.unchanged;
         counts.skipped += plan.counts.skipped;
