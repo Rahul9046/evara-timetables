@@ -29,6 +29,7 @@ import type {
   ConstraintInstance,
   ConstraintInstanceState,
   ConstraintOverview,
+  ConstraintRecommendationView,
   ConstraintRuleView,
   ConstraintScopeEntry,
   ConstraintTypeView,
@@ -45,6 +46,10 @@ const updateConstraint =
 const deleteConstraint =
   vi.fn<(schoolId: string, id: string, rev: number) => Promise<void>>();
 const validateConstraint = vi.fn<(input: unknown) => Promise<ConstraintCheckView>>();
+const constraintRecommendation =
+  vi.fn<(schoolId: string) => Promise<ConstraintRecommendationView>>();
+const applyConstraintRecommendation =
+  vi.fn<(schoolId: string, termId: string | null) => Promise<ConstraintRecommendationView>>();
 
 vi.mock("../../ipc/constraints", () => ({
   constraintOverview: (schoolId: string, termId: string | null) =>
@@ -59,6 +64,9 @@ vi.mock("../../ipc/constraints", () => ({
   deleteConstraint: (schoolId: string, id: string, rev: number) =>
     deleteConstraint(schoolId, id, rev),
   validateConstraint: (input: unknown) => validateConstraint(input),
+  constraintRecommendation: (schoolId: string) => constraintRecommendation(schoolId),
+  applyConstraintRecommendation: (schoolId: string, termId: string | null) =>
+    applyConstraintRecommendation(schoolId, termId),
   constraintRefusal: (error: unknown) =>
     typeof error === "object" &&
     error !== null &&
@@ -241,6 +249,27 @@ function overview(overrides: Partial<ConstraintOverview> = {}): ConstraintOvervi
   };
 }
 
+/** The recommendation, with every suggested rule still unconfigured. */
+function recommendation(
+  rules: readonly { typeKey: string; alreadyConfigured: boolean }[] = [
+    { typeKey: "spread-across-days", alreadyConfigured: false },
+    { typeKey: "preferred-time", alreadyConfigured: false },
+    { typeKey: "teacher-room-stability", alreadyConfigured: false },
+  ],
+): ConstraintRecommendationView {
+  return {
+    rules: rules.map((rule) => ({
+      typeKey: rule.typeKey,
+      name: `Rule ${rule.typeKey}`,
+      level: "SOFT",
+      weight: 10,
+      why: `Why ${rule.typeKey}.`,
+      alreadyConfigured: rule.alreadyConfigured,
+    })),
+    wouldAdd: rules.filter((rule) => !rule.alreadyConfigured).length,
+  };
+}
+
 /** A promise a test resolves when it chooses. */
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve!: (value: T) => void;
@@ -256,6 +285,15 @@ beforeEach(() => {
   listAcademicYears.mockResolvedValue([]);
   listTerms.mockResolvedValue([]);
   constraintOverview.mockResolvedValue(overview());
+  constraintRecommendation.mockResolvedValue(recommendation());
+  // What applying it returns: the same three rules, now every one of them held.
+  applyConstraintRecommendation.mockResolvedValue(
+    recommendation([
+      { typeKey: "spread-across-days", alreadyConfigured: true },
+      { typeKey: "preferred-time", alreadyConfigured: true },
+      { typeKey: "teacher-room-stability", alreadyConfigured: true },
+    ]),
+  );
   constraintScopeOrphans.mockResolvedValue([]);
   listSubjects.mockResolvedValue([
     { id: SCIENCE, name: "Science" },
@@ -296,7 +334,11 @@ describe("the constraint listing", () => {
     const headings = screen
       .getAllByRole("heading", { level: 3 })
       .map((node) => node.textContent);
+    // The recommendation panel comes first, deliberately: a school arriving here for the
+    // first time needs to meet "what most schools switch on" before it meets thirty-one
+    // rules. The families follow, in the registry's order.
     expect(headings).toEqual([
+      "What most schools switch on",
       "Clashes and capacity",
       "Availability and time windows",
       "Frequency, duration and distribution",
@@ -1258,5 +1300,75 @@ describe("a rule whose parameters are lists", () => {
       periodOrdinals: [1],
       sense: "AVOID",
     });
+  });
+});
+
+describe("the recommendation", () => {
+  it("names each suggested rule, its level, its weight and why", async () => {
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("What most schools switch on");
+
+    expect(screen.getByText("Rule spread-across-days")).toBeTruthy();
+    expect(screen.getByText("Why spread-across-days.")).toBeTruthy();
+    // The level and the weight are shown because applying it writes them, and a button
+    // that does not say what it writes is the hidden switch this panel exists to avoid.
+    expect(screen.getAllByText("SOFT · weight 10").length).toBe(3);
+    expect(screen.getByRole("button", { name: "Switch on 3 rules" })).toBeTruthy();
+  });
+
+  it("applies the suggestion and re-reads rather than guessing", async () => {
+    const user = userEvent.setup();
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("What most schools switch on");
+
+    await user.click(screen.getByRole("button", { name: "Switch on 3 rules" }));
+
+    await waitFor(() =>
+      expect(applyConstraintRecommendation).toHaveBeenCalledWith("school-1", null),
+    );
+    // And the screen **re-reads** rather than showing what it hoped for: no local edit, no
+    // use of the value the write returned, one source of truth for what is configured.
+    await waitFor(() => expect(constraintRecommendation).toHaveBeenCalledTimes(2));
+    expect(constraintOverview).toHaveBeenCalledTimes(2);
+  });
+
+  it("says a rule is left alone when the school already configured it", async () => {
+    constraintRecommendation.mockResolvedValue(
+      recommendation([
+        { typeKey: "spread-across-days", alreadyConfigured: true },
+        { typeKey: "preferred-time", alreadyConfigured: false },
+      ]),
+    );
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("What most schools switch on");
+
+    expect(
+      screen.getByText("Already configured for this school. Applying leaves it as it is."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Switch on 1 rule" })).toBeTruthy();
+  });
+
+  it("offers no button when there is nothing left to switch on", async () => {
+    constraintRecommendation.mockResolvedValue(
+      recommendation([{ typeKey: "spread-across-days", alreadyConfigured: true }]),
+    );
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("What most schools switch on");
+
+    expect(screen.queryByRole("button", { name: /Switch on/ })).toBeNull();
+    expect(
+      screen.getByText("Every suggested rule is already configured for this school."),
+    ).toBeTruthy();
+  });
+
+  it("stays out of the way when the recommendation cannot be read", async () => {
+    constraintRecommendation.mockRejectedValue(new Error("no"));
+    render(<ConstraintArea schoolId="school-1" />);
+    await screen.findByText("Teacher double-booking");
+
+    // No panel, and no banner: everything else on the screen still works, and a
+    // suggestion that failed to load is not an error a school has to act on.
+    expect(screen.queryByText("What most schools switch on")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

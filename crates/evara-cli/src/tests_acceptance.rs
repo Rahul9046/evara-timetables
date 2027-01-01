@@ -1170,3 +1170,201 @@ fn master_grid(held: &mut Repairable, timetable_id: Uuid) -> BTreeSet<(u16, Stri
         })
         .collect()
 }
+
+// ========================================= 5. distribution quality (section 7)
+
+/// A stored constraint row, as the Constraints screen would write one.
+fn row(type_key: &str, level: &str, weight: i64) -> evara_core::scheduling::StoredConstraint {
+    evara_core::scheduling::StoredConstraint {
+        id: Uuid::now_v7(),
+        type_key: type_key.to_owned(),
+        level: level.to_owned(),
+        weight,
+        enabled: true,
+        params: String::from("{}"),
+        term: None,
+        applies_to: Vec::new(),
+    }
+}
+
+/// How many pairs of lessons of one class section land on the same cycle day.
+///
+/// The acceptance brief's figure, counted the way `spread-across-days` counts it: one unit
+/// per unordered pair, so a section meeting three times on one day is three repetitions and
+/// not one. Counted here from the arrangement rather than read off the rule, because the
+/// rule is what is being evaluated and a measurement taken from it could not show it failing.
+fn same_day_repeats(problem: &evara_core::scheduling::Problem, outcome: &SolveOutcome) -> usize {
+    let mut by_section_day: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for (activity, placement) in outcome.assignment.iter() {
+        let section = problem.activities[activity.get()].section.get();
+        let day = problem.timeslots[placement.timeslot.get()].cycle_day.get();
+        *by_section_day.entry((section, day)).or_default() += 1;
+    }
+    by_section_day
+        .values()
+        .map(|count| count * count.saturating_sub(1) / 2)
+        .sum()
+}
+
+/// Solves the acceptance school with a chosen constraint configuration.
+fn solved_configured(
+    stored: &[evara_core::scheduling::StoredConstraint],
+) -> (
+    Assembly,
+    Vec<evara_core::scheduling::CompiledConstraint>,
+    SolveOutcome,
+) {
+    let (project, school) = acceptance();
+    let assembly = project.load(&school.selection()).expect("assembles");
+    let rules = Registry::compile(stored, school.term).expect("the configuration compiles");
+    let outcome = solve_assembly(
+        &assembly,
+        &rules,
+        &NeverCancel,
+        SolveConfig::seeded(ACCEPTANCE_SEED),
+    );
+    (assembly, rules, outcome)
+}
+
+/// The acceptance brief's figure, as it stands with nothing switched on.
+///
+/// Fourteen of the thirty-one types ship off (`CLAUDE.md`), so an unconfigured school runs the
+/// seventeen mandatory ones and nothing distributes its lessons at all. This pins what that
+/// costs, so the recommendation below is measured against a number and not against a memory.
+#[test]
+fn the_unconfigured_school_repeats_subjects_within_a_day() {
+    let (assembly, _, outcome) = solved_configured(&[]);
+    let repeats = same_day_repeats(&assembly.problem, &outcome);
+
+    assert_eq!(
+        outcome.status,
+        SolveStatus::Complete,
+        "the unconfigured baseline places everything"
+    );
+    // The figure itself is not asserted to a constant: it is a property of this seed and this
+    // engine, and a solver improvement that changed it must not fail the suite. What **is**
+    // asserted is that it is not already nought, because a recommendation that improves
+    // nothing would look like an improvement if the baseline were zero.
+    assert!(
+        repeats > 0,
+        "with nothing switched on there is no rule that would avoid a same-day repeat"
+    );
+    println!("unconfigured: {repeats} same-day pairs");
+}
+
+/// Switching `spread-across-days` on reduces the repeats, and costs no hard violation.
+///
+/// The brief: *"Improve this result where feasible without introducing hard-constraint
+/// violations."* Both halves are asserted — strictly fewer repeats, and a timetable that is
+/// still complete and still feasible.
+#[test]
+fn spread_across_days_reduces_the_repeats_and_breaks_no_hard_rule() {
+    let (baseline_assembly, _, baseline) = solved_configured(&[]);
+    let before = same_day_repeats(&baseline_assembly.problem, &baseline);
+
+    let (assembly, _, outcome) = solved_configured(&[row("spread-across-days", "SOFT", 10)]);
+    let after = same_day_repeats(&assembly.problem, &outcome);
+
+    println!("spread-across-days at SOFT 10: {before} -> {after} same-day pairs");
+    assert_eq!(
+        outcome.status,
+        SolveStatus::Complete,
+        "every lesson is still placed: {:?}",
+        outcome.unscheduled
+    );
+    assert!(
+        outcome.score.is_feasible(),
+        "and no hard rule is broken: {:?}",
+        outcome.hard_violations
+    );
+    assert!(
+        after < before,
+        "the rule is supposed to reduce same-day repeats: {before} -> {after}"
+    );
+}
+
+/// The recommended configuration, measured as a whole.
+///
+/// [`evara_constraints::RECOMMENDED`] is what the Constraints screen offers as *"the
+/// configuration most schools want"*. It is asserted here rather than described: every rule
+/// in it compiles, the school still solves completely, nothing hard is broken, and the
+/// distribution is better than with nothing switched on.
+#[test]
+fn the_recommended_configuration_solves_completely_and_distributes_better() {
+    let (baseline_assembly, _, baseline) = solved_configured(&[]);
+    let before = same_day_repeats(&baseline_assembly.problem, &baseline);
+
+    let stored: Vec<evara_core::scheduling::StoredConstraint> = evara_constraints::RECOMMENDED
+        .iter()
+        .map(|recommended| {
+            row(
+                recommended.constraint_type.key(),
+                recommended.level.stored(),
+                recommended.weight,
+            )
+        })
+        .collect();
+    assert!(
+        !stored.is_empty(),
+        "a recommendation with nothing in it is not a recommendation"
+    );
+
+    let (assembly, rules, outcome) = solved_configured(&stored);
+    let after = same_day_repeats(&assembly.problem, &outcome);
+    println!(
+        "recommended ({} rules): {before} -> {after} same-day pairs, score {:?}",
+        stored.len(),
+        outcome.score
+    );
+
+    assert_eq!(
+        rules.len(),
+        evara_constraints::Registry::mandatory().len() + stored.len(),
+        "every recommended rule is an addition to the mandatory set, never a replacement"
+    );
+    assert_eq!(
+        outcome.status,
+        SolveStatus::Complete,
+        "the recommendation must not cost a school its timetable: {:?}",
+        outcome.unscheduled
+    );
+    assert!(
+        outcome.score.is_feasible(),
+        "nor a hard violation: {:?}",
+        outcome.hard_violations
+    );
+    assert!(after < before, "{before} -> {after}");
+}
+
+/// Every rule in the recommendation is one a school could have switched on itself.
+///
+/// The recommendation is a **list of rows**, not a second defaults mechanism: nothing is
+/// seeded, nothing is enabled by installing this build, and applying it writes exactly the
+/// rows a person could have written by hand. Asserted, because the alternative — a
+/// recommendation that reached into `Registry::defaults()` — is the thing `CLAUDE.md` calls
+/// "a hidden scheduling assumption behind a control most schools would never find".
+#[test]
+fn the_recommendation_is_optional_rules_only_and_changes_no_default() {
+    for recommended in evara_constraints::RECOMMENDED {
+        assert!(
+            !recommended.constraint_type.is_mandatory(),
+            "{} is mandatory; recommending it would be recommending what already runs",
+            recommended.constraint_type.key()
+        );
+        assert!(
+            recommended.weight > 0,
+            "{} is recommended at weight nought, which is the same as not recommending it",
+            recommended.constraint_type.key()
+        );
+        assert!(
+            !recommended.why.trim().is_empty(),
+            "{} is recommended with no reason a school could read",
+            recommended.constraint_type.key()
+        );
+    }
+
+    // And the defaults are untouched: an unconfigured project runs the mandatory set and
+    // nothing else, exactly as it did before this round.
+    let defaults = Registry::compile(&[], None).expect("the shipped rules");
+    assert_eq!(defaults.len(), Registry::mandatory().len());
+}

@@ -3251,6 +3251,65 @@ dialog.confirm.xfer h4 {
   padding: 2px 6px;
 }
 
+/* --- what most schools switch on ----------------------------------------------------
+ *
+ * A list of suggestions, not of rows: the reader has to be able to tell at a glance that
+ * nothing here is in force yet, which is why the weight sits beside the name as a quiet
+ * caption rather than as a value in a field.
+ */
+.constraintRecommendation {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.constraintRecommendation > li {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 14px;
+}
+
+.constraintRecommendation > li:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.constraintRecommendation p {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+.recommendedRule {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.recommendedName {
+  font-weight: 600;
+}
+
+/* The level and the weight. Secondary, because the sentence under it is what a reader
+ * decides on — but present, because applying this writes them and a button that does not
+ * say what it writes is the hidden switch this panel exists to avoid. */
+.recommendedWeight {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.recommendedHeld {
+  font-size: 13px;
+  color: var(--text-muted);
+  font-style: italic;
+}
+
 .constraintEditor {
   border: 1px solid var(--border);
   border-radius: var(--radius);

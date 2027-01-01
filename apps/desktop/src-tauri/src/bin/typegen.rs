@@ -545,6 +545,9 @@ fn constraint_configuration() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf
         cmd::EffectiveConstraintView,
         cmd::ConstraintRefusalView,
         cmd::ConstraintCheckView,
+        // What Evara suggests a school switch on, and what applying it would change.
+        cmd::RecommendedRuleView,
+        cmd::ConstraintRecommendationView,
         // The half of the error contract that is the registry's rather than the project's.
         evara_desktop_lib::commands::error::ConstraintRefusedPart,
     ]

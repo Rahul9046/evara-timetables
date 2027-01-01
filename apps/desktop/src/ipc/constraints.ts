@@ -27,6 +27,7 @@ import type {
   ConstraintInstance,
   ConstraintInstanceInput,
   ConstraintOverview,
+  ConstraintRecommendationView,
   ConstraintScopeEntry,
   ConstraintTypeView,
   SetupError,
@@ -135,4 +136,35 @@ export function deleteConstraint(
  */
 export function constraintScopeOrphans(): Promise<ConstraintScopeEntry[]> {
   return invoke<ConstraintScopeEntry[]>("constraint_scope_orphans");
+}
+
+/**
+ * What Evara suggests this school switch on, and what applying it would change.
+ *
+ * Reads only. The list, the levels, the weights and the sentences are all the registry's,
+ * projected in Rust — there is no recommendation in this file for the same reason there is no
+ * registry in it.
+ */
+export function constraintRecommendation(
+  schoolId: string,
+): Promise<ConstraintRecommendationView> {
+  return invoke<ConstraintRecommendationView>("constraint_recommendation", { schoolId });
+}
+
+/**
+ * Switches on the suggested rules, leaving anything the school has already configured.
+ *
+ * Writes ordinary rows — exactly what a person could type on this screen — and **skips** a
+ * rule the school already holds a row for, because a weight somebody chose is a decision.
+ * Returns the recommendation as it stands afterwards, so the screen re-renders from one
+ * answer rather than from an optimistic guess.
+ */
+export function applyConstraintRecommendation(
+  schoolId: string,
+  termId: string | null,
+): Promise<ConstraintRecommendationView> {
+  return invoke<ConstraintRecommendationView>("constraint_apply_recommendation", {
+    schoolId,
+    termId,
+  });
 }

@@ -526,6 +526,158 @@ pub(crate) fn registered_types() -> Vec<ConstraintTypeView> {
         .collect()
 }
 
+/// One rule Evara suggests a school switch on, and whether it already has.
+///
+/// # Why the screen is told what would happen rather than being asked to work it out
+///
+/// `CLAUDE.md`: *"Every fact a Constraints screen shows … is a `ConstraintType` method or
+/// `Registry`'s, projected by `ConstraintTypeView` and **never restated in TypeScript**."* A
+/// recommendation is four more such facts — the rule, the level, the weight and the sentence —
+/// and `already_configured` is the fifth, because *"what applying this would change"* is a
+/// question about the stored rows and not about the suggestion.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RecommendedRuleView {
+    /// The rule's stable key.
+    pub type_key: String,
+    /// What a school calls it.
+    pub name: String,
+    /// The level the row would be written at.
+    pub level: String,
+    /// The weight it would be written at.
+    pub weight: i64,
+    /// Why Evara suggests it, in a sentence.
+    pub why: String,
+    /// Whether this school already holds a row for the rule.
+    ///
+    /// `true` means applying the recommendation will **leave it alone**: a school that has
+    /// already chosen a weight has said something, and a button labelled "recommended" must
+    /// not overwrite it.
+    pub already_configured: bool,
+}
+
+/// The recommendation, and what applying it would do to this school.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ConstraintRecommendationView {
+    /// Every suggested rule, strongest first.
+    pub rules: Vec<RecommendedRuleView>,
+    /// How many rows applying it would write.
+    ///
+    /// Nought when the school already holds a row for every one of them, which is the state
+    /// the screen reports as *already applied* rather than offering a button that does
+    /// nothing.
+    pub would_add: usize,
+}
+
+/// What Evara suggests this school switch on, and what applying it would change.
+///
+/// Reads the registry and this school's stored rows; **writes nothing**.
+#[tauri::command]
+pub fn constraint_recommendation(
+    state: State<'_, AppState>,
+    school_id: Uuid,
+) -> SetupResult<ConstraintRecommendationView> {
+    recommendation(&state, school_id)
+}
+
+/// The body of [`constraint_recommendation`], against the state rather than Tauri's wrapper.
+pub(crate) fn recommendation(
+    state: &AppState,
+    school_id: Uuid,
+) -> SetupResult<ConstraintRecommendationView> {
+    let mut ws = workspace(state)?;
+    let held = ws.constraints()?.list(school_id)?;
+    drop(ws);
+    Ok(project_recommendation(&held))
+}
+
+/// The projection, over the rows a school holds. Pure, so it is testable without a project.
+pub(crate) fn project_recommendation(
+    held: &[evara_db::ConstraintInstance],
+) -> ConstraintRecommendationView {
+    let rules: Vec<RecommendedRuleView> = evara_constraints::RECOMMENDED
+        .iter()
+        .map(|recommended| {
+            let key = recommended.constraint_type.key();
+            RecommendedRuleView {
+                type_key: key.to_owned(),
+                name: recommended.constraint_type.display_name().to_owned(),
+                level: recommended.level.stored().to_owned(),
+                weight: recommended.weight,
+                why: recommended.why.to_owned(),
+                already_configured: held.iter().any(|row| row.type_key == key),
+            }
+        })
+        .collect();
+    let would_add = rules.iter().filter(|rule| !rule.already_configured).count();
+    ConstraintRecommendationView { rules, would_add }
+}
+
+/// Switches on the rules Evara suggests, leaving anything the school has already set.
+///
+/// # One decision, and it is the user's
+///
+/// This writes ordinary `constraint_instance` rows through [`create`], so every refusal the
+/// Constraints screen can give applies here too and nothing reaches the database that a
+/// person could not have typed. A type the school already holds a row for is **skipped**, not
+/// retuned: *"do not silently change existing saved school preferences"* is the brief's rule
+/// and it is the only sound one — a weight somebody chose is a decision, and a recommendation
+/// that overwrote it would make the button destructive.
+///
+/// Returns the recommendation as it stands **after** the write, so the screen re-renders from
+/// one answer rather than from an optimistic guess.
+///
+/// # Errors
+///
+/// Anything [`create`] refuses. The write is not atomic across the three rows and does not
+/// need to be: each is independently valid and a partial application leaves a school with
+/// fewer rules switched on than it asked for, which the returned view then states exactly.
+#[tauri::command]
+pub fn constraint_apply_recommendation(
+    state: State<'_, AppState>,
+    school_id: Uuid,
+    term_id: Option<Uuid>,
+) -> SetupResult<ConstraintRecommendationView> {
+    apply_recommendation(&state, school_id, term_id)
+}
+
+/// The body of [`constraint_apply_recommendation`].
+pub(crate) fn apply_recommendation(
+    state: &AppState,
+    school_id: Uuid,
+    term_id: Option<Uuid>,
+) -> SetupResult<ConstraintRecommendationView> {
+    let existing = recommendation(state, school_id)?;
+    for (rule, recommended) in existing
+        .rules
+        .iter()
+        .zip(evara_constraints::RECOMMENDED.iter())
+    {
+        if rule.already_configured {
+            continue;
+        }
+        create(
+            state,
+            &evara_db::ConstraintInstanceInput {
+                school_id,
+                type_key: recommended.constraint_type.key().to_owned(),
+                level: recommended.level.stored().to_owned(),
+                weight: recommended.weight,
+                enabled: true,
+                // Every recommended type accepts an empty object, which is what makes the
+                // recommendation a decision rather than a form. Asserted in
+                // `evara-constraints`' own `the_recommendation_is_applicable_as_written`.
+                params: String::from("{}"),
+                term_id,
+            },
+        )?;
+    }
+    recommendation(state, school_id)
+}
+
 /// Every rule, every stored row configuring one, and what the engine runs.
 #[tauri::command]
 pub fn constraint_overview(

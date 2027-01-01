@@ -301,6 +301,8 @@ pub fn run() {
             // configuration tunes one and a delete returns it to the shipped level.
             commands::constraints::constraint_types,
             commands::constraints::constraint_overview,
+            commands::constraints::constraint_recommendation,
+            commands::constraints::constraint_apply_recommendation,
             commands::constraints::constraint_list,
             commands::constraints::constraint_get,
             commands::constraints::constraint_validate,
