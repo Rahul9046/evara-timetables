@@ -49,6 +49,11 @@ export function days(n: number, from = 1): ProjectedDay[] {
     cycleDayId: id("day", from + at),
     ordinal: from + at,
     label: `Day ${from + at}`,
+    // A fixture day is a teaching day that holds lessons. `applicable_days` is what narrows a
+    // real cycle to the days a school works; a fixture that declared otherwise would be
+    // describing a grid the projection would have dropped.
+    isTeaching: true,
+    hasPlacements: true,
   }));
 }
 

@@ -130,8 +130,20 @@ function aView(over: {
             cycleName: "Standard week",
             termName: "Term 1",
             days: [
-              { cycleDayId: "d-1", ordinal: 1, label: "Day 1" },
-              { cycleDayId: "d-2", ordinal: 2, label: "Day 2" },
+              {
+    cycleDayId: "d-1",
+    ordinal: 1,
+    label: "Day 1",
+    isTeaching: true,
+    hasPlacements: true,
+  },
+              {
+    cycleDayId: "d-2",
+    ordinal: 2,
+    label: "Day 2",
+    isTeaching: true,
+    hasPlacements: true,
+  },
             ],
             axes: [],
             lessons: [],
@@ -815,7 +827,11 @@ describe("A13 — busy, duplicate-proof, and honest about cancellation", () => {
 // ---------------------------------------------------------------- scopes
 
 describe("the five scopes", () => {
-  it("calls a section a Class, as the rest of the application does", async () => {
+  it("calls a section a Class section, as the rest of the application does", async () => {
+    // Renamed from *Classes* in the MVP stabilisation round. The acceptance walkthrough chose
+    // *Classes* expecting 9A's week and got 54 worksheets, one per subject-section. Both
+    // projections are wanted, so both are offered, and neither name may be the other's.
+
     openTimetable.mockResolvedValue(
       aView({
         scopes: [
@@ -832,7 +848,8 @@ describe("the five scopes", () => {
     );
     await open();
     const view = screen.getByLabelText("View") as HTMLSelectElement;
-    expect(Array.from(view.options).map((one) => one.textContent)).toContain("Classes");
+    expect(Array.from(view.options).map((one) => one.textContent)).toContain("Class sections");
+    expect(Array.from(view.options).map((one) => one.textContent)).not.toContain("Classes");
   });
 
   it("offers only the kinds this timetable holds something of", async () => {
@@ -1137,10 +1154,25 @@ describe("the Print configuration mode", () => {
   });
 
   /** A timetable holding something of all five kinds, so every view is offered. */
+  /**
+   * One scope of every kind the projection offers.
+   *
+   * Named for the five it held when the print mode was built; *student group* is the sixth,
+   * added in the MVP stabilisation round. The name is kept because every assertion about it
+   * is about *"one of each"* rather than about the number.
+   */
   function allFiveKinds() {
     return aView({
       scopes: [
         ...teacherScopes(2),
+        {
+          kind: "group",
+          id: "sg-1",
+          name: "9A",
+          secondary: "Year 9 Classes",
+          lessonCount: 26,
+          rosterDerived: false,
+        },
         {
           kind: "section",
           id: "cs-1",
@@ -1169,23 +1201,27 @@ describe("the Print configuration mode", () => {
     });
   }
 
-  it("offers all five views, in the application's own words", async () => {
-    // ADR 0062's print shape is declared over all five, and before this mode existed four of
-    // them were unreachable: the viewer printed the one entity on screen and a list row
-    // printed the master grid.
+  it("offers every view this timetable holds, in the application's own words", async () => {
+    // ADR 0062's print shape is declared over all of them, and before this mode existed four
+    // were unreachable: the viewer printed the one entity on screen and a list row printed the
+    // master grid. *Student groups* joined them in the MVP stabilisation round, which is the
+    // one projection a school asked for and could not get.
     openTimetable.mockResolvedValue(allFiveKinds());
     await openPrint();
     const view = screen.getByLabelText("View") as HTMLSelectElement;
     expect(Array.from(view.options).map((one) => one.value)).toEqual([
       "master",
+      "group",
       "section",
       "teacher",
       "room",
       "student",
     ]);
-    // A class section is a **Class** here, from `ScopeView`'s own list rather than a second
-    // vocabulary for one concept.
-    expect(Array.from(view.options).map((one) => one.textContent)).toContain("Classes");
+    // The two that are easily confused are spelled out, from `ScopeView`'s own list rather
+    // than from a second vocabulary for one concept.
+    const words = Array.from(view.options).map((one) => one.textContent);
+    expect(words).toContain("Student groups");
+    expect(words).toContain("Class sections");
   });
 
   it.each(["section", "teacher", "room", "student"] as const)(

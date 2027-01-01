@@ -217,6 +217,7 @@ const fn kind_word(kind: ScopeKind) -> &'static str {
     match kind {
         ScopeKind::Master => "master",
         ScopeKind::Section => "section",
+        ScopeKind::Group => "group",
         ScopeKind::Teacher => "teacher",
         ScopeKind::Room => "room",
         ScopeKind::Student => "student",

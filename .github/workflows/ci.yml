@@ -161,6 +161,18 @@ jobs:
       - name: Frontend tests
         run: npm run test:web
 
+      # Rendered layout, in a real engine, at six viewports.
+      #
+      # `npm run test:web` runs in jsdom, which performs no layout: the MVP acceptance
+      # walkthrough found three controls that could not be reached in the shipped build while
+      # every one of those tests passed. `--require-browser` is what stops this degrading into
+      # a no-op on a runner without Chrome, and `--self-test` re-measures with the original
+      # defect restored so a run that asserts nothing fails loudly rather than passing.
+      # windows-latest and macos-latest both ship a Chromium-family browser; on Windows that
+      # is Edge, which is the engine the product's WebView2 actually runs on.
+      - name: Rendered layout
+        run: npm run layout:check:ci
+
       - name: Frontend production build
         run: npm run build:vite --workspace=@evara/desktop
 

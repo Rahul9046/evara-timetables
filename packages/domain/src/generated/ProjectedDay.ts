@@ -15,4 +15,25 @@ ordinal: number,
 /**
  * What it is called — display only.
  */
-label: string, };
+label: string, 
+/**
+ * Whether any teaching slot exists on this position.
+ *
+ * `false` is a day the grid covers and the school does not teach on — the Saturday and
+ * Sunday of a school whose `working_days` are Monday to Friday, whose slots
+ * [`DiagnosticCode::GridCoversNonWorkingDays`] discloses and whose compiled slots are
+ * non-teaching. Such a day is **dropped from [`applicable_days`]** unless something is
+ * actually placed on it, in which case it is kept and marked so that a reader is told
+ * rather than shown a short timetable.
+ */
+isTeaching: boolean, 
+/**
+ * Whether the arrangement places anything on this position.
+ *
+ * The only thing that keeps a non-teaching day in the column axis. A saved timetable
+ * written before the school's week was corrected may hold placements on a day the grid
+ * no longer teaches on; deleting the column would hide them, which §8 of the MVP
+ * stabilisation brief forbids — *"surface them as an explicit issue rather than
+ * silently hiding or deleting them"*.
+ */
+hasPlacements: boolean, };

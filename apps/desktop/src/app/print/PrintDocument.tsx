@@ -69,6 +69,9 @@ import {
 /** What one sheet is a grid *of*, for the sentences that have to name it. */
 const SCOPE_NOUN: Record<ScopeKind, string> = {
   section: "class section",
+  // "student group", never "class": a printed sheet headed *Class 9A* beside 54 sheets headed
+  // *Year 9 Mathematics 9A* is the confusion section 5 of the stabilisation brief is about.
+  group: "student group",
   teacher: "teacher",
   room: "room",
   student: "student",

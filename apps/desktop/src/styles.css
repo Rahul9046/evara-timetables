@@ -448,10 +448,43 @@ dialog.confirm * {
   scrollbar-color: var(--border) transparent;
 }
 
+/*
+ * ## The application layout contract
+ *
+ * The shell has **three** bands and the track list must name all three. It previously said
+ * `auto 1fr` over three children, which is the defect manual acceptance testing reported
+ * twice and in two opposite-looking shapes:
+ *
+ *   - the rail landed in the `1fr` track, so on a screen whose content was *shorter* than
+ *     the viewport the three area tabs were handed every leftover pixel — the "navigation
+ *     band expands and consumes hundreds of pixels" report, measured at **569px** on a
+ *     1366x768 window;
+ *   - `.appMain` landed in an *implicit* `auto` track under a `100vh` container with
+ *     `overflow: hidden`, so on a screen whose content was *taller* than the viewport the
+ *     track collapsed to the leftover and everything past it was clipped with no scrolling
+ *     owner — the unreachable timetable grid, the unreachable editor grid, and the
+ *     unreachable Repair and Cancel buttons.
+ *
+ * Both are the same missing track, which is why they alternated with the content height and
+ * read as intermittent. The rule the rest of this file holds to:
+ *
+ *   1. the title bar and the area rail are `auto` — as tall as their content and no taller;
+ *   2. the remaining viewport is one `minmax(0, 1fr)` track, and the open area gets it;
+ *   3. `.appMain` clips, and never scrolls — the *area* owns its scrolling, because each
+ *      one wants a different thing (a scrolling body beside a fixed nav; a scrolling page;
+ *      a fixed page around a scrolling grid);
+ *   4. every area root is `height: 100%` with `min-height: 0`, so the track actually bounds
+ *      it rather than being a floor it grows past.
+ *
+ * `minmax(0, 1fr)` rather than `1fr`: a `1fr` track's automatic minimum is min-content, so a
+ * grid or a table wider or taller than the viewport pushes the track open and re-creates the
+ * clipped overflow from the inside. This is the same reason every area root below carries
+ * `min-height: 0`.
+ */
 .appShell {
   height: 100vh;
   display: grid;
-  grid-template-rows: auto 1fr;
+  grid-template-rows: auto auto minmax(0, 1fr);
   overflow: hidden;
 }
 
@@ -520,17 +553,52 @@ dialog.confirm * {
   flex: 1;
 }
 
+/*
+ * Clips, never scrolls. Rule 3 of the layout contract above: the open area owns its
+ * scrolling, because School Setup wants a scrolling body beside a fixed nav, Constraints
+ * wants a scrolling page, and an open timetable wants a fixed page around a scrolling grid.
+ * A scrollbar here as well would nest two of them for no gain and break every sticky header
+ * inside, which stick to the nearest scrolling ancestor rather than to the one that looks
+ * right.
+ */
 .appMain {
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
+}
+
+/*
+ * Rule 4. Each area root is handed the track rather than merely fitting inside it, so a
+ * short screen leaves the area's own background filling the window and a long one is bounded
+ * by something that can scroll. `min-height: 0` is what stops a tall table pushing the root
+ * past the track it was given.
+ */
+.appMain > .setup,
+.appMain > .constraintArea,
+.appMain > .ttArea,
+.appMain > .ttScreen {
+  height: 100%;
+  min-height: 0;
 }
 
 /* ---- the setup shell ---------------------------------------------------- */
 
+/*
+ * Two columns in **one bounded row**.
+ *
+ * `grid-template-rows: minmax(0, 1fr)` rather than letting the single row be implicit: an
+ * implicit `auto` row is sized to the taller column's max-content, so a Teachers table of
+ * sixty rows made the row 3 000px tall inside a container of 645px, `.setupBody` never
+ * scrolled because it was already as tall as its content, and the rows past the fold were
+ * clipped by the shell with no way to reach their Edit and Delete buttons. That is the same
+ * missing-track defect as the shell's, one level down, and it is why "long setup tables lose
+ * their row actions" and "the timetable grid is unreachable" were one bug.
+ */
 .setup {
   height: 100%;
   display: grid;
   grid-template-columns: var(--nav-width) 1fr;
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
 }
 
@@ -538,6 +606,7 @@ dialog.confirm * {
   border-right: 1px solid var(--border);
   background: var(--bg);
   overflow-y: auto;
+  min-height: 0;
   padding: 16px 12px 24px;
 }
 
@@ -655,10 +724,12 @@ dialog.confirm * {
   line-height: 1.3;
 }
 
+/* School Setup's scroll owner. `min-height: 0` is what lets the bounded row above bind it. */
 .setupBody {
   overflow-y: auto;
   padding: 18px 28px 64px;
   min-width: 0;
+  min-height: 0;
 }
 
 /* ---- a section ---------------------------------------------------------- */
@@ -2048,6 +2119,19 @@ button.linkish.danger {
 
 /* ---- confirmation dialogue --------------------------------------------- */
 
+/*
+ * A dialogue is a heading, a body and a footer, and the **body** is the only part that
+ * scrolls.
+ *
+ * Rule 9 of the layout contract. Letting the whole element scroll — which is what the
+ * download dialogue used to do, and what every other one did by overflowing the viewport —
+ * puts Cancel and the confirm button below the fold on a short window, which is the same
+ * class of defect as the unreachable Repair button and has the same remedy: the actions are
+ * outside the scrolling box, so no amount of content can push them off.
+ *
+ * `max-height: 88svh` rather than `vh`: on a WebView the two agree, but `svh` is the honest
+ * one where a browser chrome can retract, and nothing here depends on the larger value.
+ */
 dialog.confirm {
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -2056,7 +2140,27 @@ dialog.confirm {
   padding: 20px 22px;
   max-width: 540px;
   width: calc(100vw - 48px);
+  max-height: 88svh;
   box-shadow: 0 24px 60px rgb(0 0 0 / 28%);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+dialog.confirm > h3 {
+  flex: 0 0 auto;
+}
+
+dialog.confirm > .confirmBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* The footer. Never inside the scrolling body, and never below the fold. */
+dialog.confirm > .actions {
+  flex: 0 0 auto;
+  margin-top: 14px;
 }
 
 dialog.confirm::backdrop {
@@ -2839,10 +2943,10 @@ dialog.confirm h3 {
  * the kept copy; and scrollable, because the import's details, identity warnings and
  * integrity notice together can exceed a short window.
  */
+/* Wider, and scrolling its body rather than itself — see `dialog.confirm` above. */
 dialog.confirm.xfer {
   max-width: 680px;
-  max-height: min(86vh, 920px);
-  overflow-y: auto;
+  max-height: min(86svh, 920px);
 }
 
 dialog.confirm.xfer .facts {

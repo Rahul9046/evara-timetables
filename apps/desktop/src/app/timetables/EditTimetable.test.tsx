@@ -71,8 +71,20 @@ const { EditTimetable } = await import("./EditTimetable");
 // ---------------------------------------------------------------- fixtures
 
 const DAYS: ProjectedDay[] = [
-  { cycleDayId: "d1", ordinal: 1, label: "Day A" },
-  { cycleDayId: "d2", ordinal: 2, label: "Day B" },
+  {
+    cycleDayId: "d1",
+    ordinal: 1,
+    label: "Day A",
+    isTeaching: true,
+    hasPlacements: true,
+  },
+  {
+    cycleDayId: "d2",
+    ordinal: 2,
+    label: "Day B",
+    isTeaching: true,
+    hasPlacements: true,
+  },
 ];
 
 const PERIODS: ProjectedPeriod[] = [
@@ -96,6 +108,7 @@ const LESSON: ProjectedLesson = {
   teacherIds: ["t1"],
   teachers: ["A. Okafor"],
   groupIds: ["g1"],
+  audienceIds: ["g1"],
   groups: ["9B"],
   roomId: "r1",
   room: { roomId: "r1", name: "Room B12", building: "Main" },

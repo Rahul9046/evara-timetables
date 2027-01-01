@@ -366,6 +366,7 @@ fn select_schedules(
 const fn kind_word(kind: ScopeKind) -> &'static str {
     match kind {
         ScopeKind::Section => "class sections",
+        ScopeKind::Group => "student groups",
         ScopeKind::Teacher => "teachers",
         ScopeKind::Room => "rooms",
         ScopeKind::Student => "students",

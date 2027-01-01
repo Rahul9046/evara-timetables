@@ -255,6 +255,7 @@ describe("the scope lookup", () => {
       teacherIds: ["t1"],
       teachers: [],
       groupIds: [],
+      audienceIds: [],
       groups: [],
       roomId: "r1",
       room: null,
