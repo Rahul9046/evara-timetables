@@ -28,6 +28,9 @@
 //! `time_model` and `grid`, which together are the `crud` row above for the Structure and
 //! Time Model groups.
 
+/// The acceptance brief's end-to-end workflow, through the real command handlers.
+#[cfg(test)]
+mod acceptance_workflow;
 pub mod availability;
 pub mod constraints;
 pub mod curriculum;

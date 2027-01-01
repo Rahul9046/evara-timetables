@@ -456,7 +456,15 @@ pub fn timetable_validate(
     state: State<'_, AppState>,
     selection: SchedulingSelection,
 ) -> SetupResult<ValidationView> {
-    let mut ws = workspace(&state)?;
+    validate(&state, selection)
+}
+
+/// The body of [`timetable_validate`], over a plain `&AppState`.
+pub(crate) fn validate(
+    state: &AppState,
+    selection: SchedulingSelection,
+) -> SetupResult<ValidationView> {
+    let mut ws = workspace(state)?;
     // One load, not two. `Scheduling::validate` is `load` followed by `AssemblyReport::of`,
     // and this screen needs the assembly as well — for the occurrence count and the
     // unenforced-restriction figure — so it does the two halves itself rather than loading
@@ -510,8 +518,42 @@ fn unenforced(assembly: &Assembly) -> u32 {
 }
 
 // =======================================================================================
-// Generation
+// Generation — the host seam
 // =======================================================================================
+
+/// What a generation worker needs from the application around it.
+///
+/// A trait rather than a `tauri::AppHandle`, for the reason
+/// [`TransferHost`](super::transfer::TransferHost) is one: the whole of a run can then be
+/// driven in a test with no window, no event loop and no managed state. Until this existed
+/// the single most important workflow in the product — load, validate, generate, poll, save
+/// — had no test above the engine, which is exactly where the MVP freeze lived: the engine
+/// was right and the lifecycle around it was not.
+///
+/// Both methods are *fire and forget*. Nothing may depend on receiving an event (ADR 0082):
+/// a run that finishes before a client has subscribed is the ordinary case, and
+/// [`timetable_generate_status`] is the mechanism.
+pub trait SolveHost: Send + Sync + 'static {
+    /// Emits a progress event. Smoothness only.
+    fn emit_progress(&self, event: ProgressEvent);
+    /// Emits the one terminal event. Smoothness only; the status poll is authoritative.
+    fn emit_finished(&self, event: FinishedEvent);
+}
+
+/// The shipped host: a Tauri handle.
+pub struct DesktopSolveHost(pub tauri::AppHandle);
+
+impl SolveHost for DesktopSolveHost {
+    fn emit_progress(&self, event: ProgressEvent) {
+        // Ignored deliberately: an event that cannot be delivered means the window has gone,
+        // and a solve must not fail because nobody is listening to it.
+        let _ = self.0.emit(PROGRESS_EVENT, event);
+    }
+
+    fn emit_finished(&self, event: FinishedEvent) {
+        let _ = self.0.emit(FINISHED_EVENT, event);
+    }
+}
 
 /// Starts a generation on its own thread and returns immediately.
 ///
@@ -544,13 +586,23 @@ pub fn timetable_generate_start(
     selection: SchedulingSelection,
     settings: Option<GenerateSettings>,
 ) -> SetupResult<GenerateStarted> {
+    start(Arc::new(DesktopSolveHost(app)), &state, selection, settings)
+}
+
+/// The body of [`timetable_generate_start`], over the host seam and a plain `&AppState`.
+pub(crate) fn start(
+    host: Arc<dyn SolveHost>,
+    state: &AppState,
+    selection: SchedulingSelection,
+    settings: Option<GenerateSettings>,
+) -> SetupResult<GenerateStarted> {
     let settings = settings.unwrap_or_default();
     let config = settings.config();
     let epoch = state.epoch.get();
 
     // --- under the lock -------------------------------------------------------------
     let (assembly, labels, rules, report) = {
-        let mut ws = workspace(&state)?;
+        let mut ws = workspace(state)?;
         let assembly = ws.scheduling()?.load(&selection)?;
         let labels = ws.scheduling()?.labels(&selection)?;
         let stored = ws.constraints()?.stored_for(selection.school_id)?;
@@ -589,7 +641,6 @@ pub fn timetable_generate_start(
 
     let life = session.lifecycle();
     let worker = Arc::clone(&session);
-    let handle = app.clone();
     let started = std::time::Instant::now();
     let limit = settings.time_limit();
     let time_limit_ms = limit.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -597,7 +648,7 @@ pub fn timetable_generate_start(
     let work = WorkerSetup {
         session: worker,
         life,
-        app: handle,
+        host,
         run_id,
         epoch,
         identity,
@@ -635,7 +686,7 @@ struct WorkerSetup {
     /// The same session's lifecycle, which the sink and the stop signal share.
     life: Arc<super::session::Lifecycle>,
     /// Where the two events are emitted.
-    app: tauri::AppHandle,
+    host: Arc<dyn SolveHost>,
     /// Which run, carried on every event.
     run_id: Uuid,
     /// Which project epoch.
@@ -666,7 +717,7 @@ fn run_worker(work: WorkerSetup) {
     let WorkerSetup {
         session,
         life,
-        app,
+        host,
         run_id,
         epoch,
         identity,
@@ -678,28 +729,25 @@ fn run_worker(work: WorkerSetup) {
         started,
     } = work;
 
-    let emitter = app.clone();
+    let emitter = Arc::clone(&host);
     let sink = CoalescingSink::new(
         Arc::clone(&life) as Arc<dyn super::session::ProgressReporter>,
         move |progress: Progress| {
             // A failed emit is not worth failing a solve over: the window may have gone.
-            let _ = emitter.emit(
-                PROGRESS_EVENT,
-                ProgressEvent {
-                    run_id,
-                    epoch,
-                    placed: progress.placed,
-                    total: progress.total,
-                    steps: progress.steps,
-                    elapsed_ms: elapsed_ms(started),
-                    optimisation: progress.search.map(|search| OptimisationEvent {
-                        moves: search.moves,
-                        best_hard: search.best.hard,
-                        best_medium: search.best.medium,
-                        best_soft: search.best.soft,
-                    }),
-                },
-            );
+            emitter.emit_progress(ProgressEvent {
+                run_id,
+                epoch,
+                placed: progress.placed,
+                total: progress.total,
+                steps: progress.steps,
+                elapsed_ms: elapsed_ms(started),
+                optimisation: progress.search.map(|search| OptimisationEvent {
+                    moves: search.moves,
+                    best_hard: search.best.hard,
+                    best_medium: search.best.medium,
+                    best_soft: search.best.soft,
+                }),
+            });
         },
     );
 
@@ -730,15 +778,12 @@ fn run_worker(work: WorkerSetup) {
     // Emitted even though nothing is allowed to depend on receiving it: a client that *is*
     // subscribed gets its result immediately rather than on the next poll. See this module's
     // header for why that is an optimisation and not the mechanism.
-    let _ = app.emit(
-        FINISHED_EVENT,
-        FinishedEvent {
-            run_id,
-            epoch,
-            has_result,
-            elapsed_ms: elapsed_ms(started),
-        },
-    );
+    host.emit_finished(FinishedEvent {
+        run_id,
+        epoch,
+        has_result,
+        elapsed_ms: elapsed_ms(started),
+    });
 }
 
 /// How a run is doing. **The one call a client can rely on without having heard an event.**
@@ -763,7 +808,15 @@ pub fn timetable_generate_status(
     state: State<'_, AppState>,
     run_id: Uuid,
 ) -> SetupResult<GenerateStatus> {
-    let session = live_session(&state, run_id)?;
+    generate_status(&state, run_id)
+}
+
+/// The body of [`timetable_generate_status`], over a plain `&AppState`.
+///
+/// The seam `transfer.rs` established: a `#[tauri::command]` cannot be called from a
+/// test, and the acceptance workflow has to drive the real one rather than a copy.
+pub(crate) fn generate_status(state: &AppState, run_id: Uuid) -> SetupResult<GenerateStatus> {
+    let session = live_session(state, run_id)?;
     let progress = session.progress();
     Ok(GenerateStatus {
         run_id,
@@ -800,7 +853,15 @@ pub fn timetable_generate_result(
     state: State<'_, AppState>,
     run_id: Uuid,
 ) -> SetupResult<GenerateResult> {
-    let session = live_session(&state, run_id)?;
+    generate_result(&state, run_id)
+}
+
+/// The body of [`timetable_generate_result`], over a plain `&AppState`.
+///
+/// The seam `transfer.rs` established: a `#[tauri::command]` cannot be called from a
+/// test, and the acceptance workflow has to drive the real one rather than a copy.
+pub(crate) fn generate_result(state: &AppState, run_id: Uuid) -> SetupResult<GenerateResult> {
+    let session = live_session(state, run_id)?;
     let Some(outcome) = session.outcome() else {
         return Err(match session.phase() {
             SessionPhase::Running => SetupError::Invalid {
@@ -863,7 +924,20 @@ pub fn timetable_generate_scope(
     scope_kind: ScopeKind,
     scope_id: Option<Uuid>,
 ) -> SetupResult<ScopeGrid> {
-    let session = live_session(&state, run_id)?;
+    scope_of(&state, run_id, scope_kind, scope_id)
+}
+
+/// The body of [`timetable_generate_scope`], over a plain `&AppState`.
+///
+/// The seam `transfer.rs` established: a `#[tauri::command]` cannot be called from a
+/// test, and the acceptance workflow has to drive the real one rather than a copy.
+pub(crate) fn scope_of(
+    state: &AppState,
+    run_id: Uuid,
+    scope_kind: ScopeKind,
+    scope_id: Option<Uuid>,
+) -> SetupResult<ScopeGrid> {
+    let session = live_session(state, run_id)?;
     let outcome = session.outcome().ok_or_else(|| SetupError::Invalid {
         message: "This generation has no result to lay out yet.".to_owned(),
     })?;
@@ -933,7 +1007,19 @@ pub fn timetable_save(
     run_id: Uuid,
     name: String,
 ) -> SetupResult<SavedView> {
-    let session = live_session(&state, run_id)?;
+    save_generated(&state, run_id, name)
+}
+
+/// The body of [`timetable_save`], over a plain `&AppState`.
+///
+/// The seam `transfer.rs` established: a `#[tauri::command]` cannot be called from a
+/// test, and the acceptance workflow has to drive the real one rather than a copy.
+pub(crate) fn save_generated(
+    state: &AppState,
+    run_id: Uuid,
+    name: String,
+) -> SetupResult<SavedView> {
+    let session = live_session(state, run_id)?;
     let outcome = session.claim_save().map_err(refusal)?;
 
     let config_seed = outcome.seed.get();
@@ -958,7 +1044,7 @@ pub fn timetable_save(
     );
 
     let written = {
-        let mut ws = match workspace(&state) {
+        let mut ws = match workspace(state) {
             Ok(ws) => ws,
             Err(error) => {
                 session.save_failed();
@@ -1010,7 +1096,7 @@ pub fn timetable_save(
 /// `save_generated` would refuse on identity, but only after a transaction had opened, and
 /// only if the identifiers happened not to collide. Refusing here is the earlier and clearer
 /// of the two.
-fn live_session(state: &State<'_, AppState>, run_id: Uuid) -> SetupResult<Arc<Session>> {
+fn live_session(state: &AppState, run_id: Uuid) -> SetupResult<Arc<Session>> {
     let session = state
         .generations
         .get(run_id)

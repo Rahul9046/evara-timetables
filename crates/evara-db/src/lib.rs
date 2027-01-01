@@ -693,6 +693,10 @@ mod tests_time_model;
 #[cfg(test)]
 mod tests_timetables;
 
+/// A real `V19` project opened in this build: every row, identifier, revision and placement.
+#[cfg(test)]
+mod tests_v20;
+
 #[cfg(test)]
 mod tests_views;
 
