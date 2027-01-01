@@ -3,4 +3,4 @@
 /**
  * Which disclosure a [`Disclosure`] is.
  */
-export type DisclosureCode = "snapshot" | "sharedEntity" | "rosterDerived" | "daysOmitted" | "panelsOmitted" | "nonTeachingOmitted" | "lessonsOmitted" | "unscheduledOmitted" | "findingsOmitted" | "indeterminateStudentPairs" | "uncheckedCapacities" | "unenforcedRestrictions" | "closedDayInUse";
+export type DisclosureCode = "snapshot" | "sharedEntity" | "rosterDerived" | "daysOmitted" | "panelsOmitted" | "nonTeachingOmitted" | "lessonsOmitted" | "unscheduledOmitted" | "findingsOmitted" | "indeterminateStudentPairs" | "uncheckedCapacities" | "unenforcedRestrictions" | "closedDayInUse" | "nothingUnverified";

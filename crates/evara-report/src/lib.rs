@@ -62,6 +62,7 @@ pub use breakdown::{BreakdownTotal, FamilyScore, ScoreBreakdown};
 pub use findings::{
     FindingCounts, FindingEntity, FindingSource, FindingView, StoredFinding, explain_all,
 };
+pub use output::xlsx::{RowHeightReport, row_heights_of};
 pub use output::{
     CellLesson, CompositionInput, ConflictLine, DefectLine, Disclosure, DisclosureCode,
     DisclosureEntity, DocumentFinding, DocumentHeader, DocumentIdentity, DocumentLogo,

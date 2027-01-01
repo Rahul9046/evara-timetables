@@ -949,7 +949,7 @@ fn the_narrower_statement_wins_and_a_member_row_wins_over_every_statement() {
     // With one, the narrower statement wins and nothing is reported as a disagreement.
     let overridden = answer_declared(&groups, &[], &[(1, 2, DeclaredRelation::Overlaps)]);
     assert_eq!(overridden.relation.get(g(1), g(2)), Overlap::Overlaps);
-    assert!(overridden.contradictions.is_empty());
+    assert_eq!(overridden.contradictions, Vec::new());
 
     // A declared *disjointness* broken by a member row is a different matter: that is a fact
     // against a statement, it is reported, and the fact wins.

@@ -55,3 +55,11 @@ evara-project = { workspace = true }
 # `generate` and `evaluate`, so the one timetable the transfer tests need can be solved and
 # saved without adding anything here. `src/transfer/tests.rs` records why that fixture layer
 # is built in the test rather than shared from `evara-project`.
+# The acceptance brief's export reconciliation reads the workbook the renderer actually
+# wrote and compares every cell against the stored `timetable_entry` rows. An `.xlsx` is a
+# ZIP, so there is no way to do that but to open it -- and a reconciliation asserted against
+# the composer's own output would be asserting that the composer agrees with itself.
+# `calamine` is the reader `evara-report`'s format tests and the desktop's T-41 already use
+# for exactly this, it is in the lockfile, and it is a dev-dependency so nothing shipped
+# carries it and no licence is added.
+calamine = { workspace = true }

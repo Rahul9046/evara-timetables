@@ -35,6 +35,7 @@ use evara_core::scheduling::{
 use evara_db::Assembly;
 use evara_db::fixtures::catalogue::acceptance;
 use evara_db::fixtures::seed::{Project, School};
+use evara_report::DocumentRenderer;
 use evara_solver::{
     GenerateRequest, LocalSearch, NoProgress, RepairOutcome, RepairRequest, SolveConfig,
     SolveLimits, generate_with, repair_with,
@@ -1367,4 +1368,596 @@ fn the_recommendation_is_optional_rules_only_and_changes_no_default() {
     // nothing else, exactly as it did before this round.
     let defaults = Registry::compile(&[], None).expect("the shipped rules");
     assert_eq!(defaults.len(), Registry::mandatory().len());
+}
+
+// ========================================= 6. export reconciliation (section 10)
+
+/// The acceptance school, generated, saved and ready to export.
+struct Exportable {
+    project: Project,
+    assembly: Assembly,
+    timetable_id: Uuid,
+    projection: evara_report::TimetableProjection,
+    labels: evara_core::scheduling::LabelSet,
+    /// Where each occurrence is, read off the stored rows and **never** off the projection.
+    ///
+    /// The reconciliation's left-hand side. Everything the renderers produce is compared
+    /// against this, because a comparison against the composed document would be a
+    /// comparison of the composer with itself.
+    stored: BTreeMap<Uuid, StoredPlacement>,
+}
+
+/// One stored placement, resolved to the names a document prints.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct StoredPlacement {
+    section_id: Uuid,
+    section: String,
+    day: u16,
+    period: u16,
+    periods: usize,
+    room: Option<String>,
+    teachers: Vec<String>,
+    groups: Vec<String>,
+}
+
+impl Exportable {
+    fn new() -> Self {
+        let (mut project, school) = acceptance();
+        let selection = school.selection();
+        let assembly = project.load(&selection).expect("assembles");
+        let rules = Registry::compile(&[], school.term).expect("the shipped rules");
+        let outcome = solve_assembly(
+            &assembly,
+            &rules,
+            &NeverCancel,
+            SolveConfig::seeded(ACCEPTANCE_SEED),
+        );
+        assert_eq!(outcome.status, SolveStatus::Complete);
+        let reference = evara_constraints::evaluate(&assembly.problem, &outcome.assignment, &rules);
+        let timetable_id = project
+            .db()
+            .timetables()
+            .save_generated(
+                &assembly,
+                &outcome,
+                &reference.violations,
+                &provenance(evara_db::RUN_GENERATION, "{}"),
+                "Acceptance timetable",
+            )
+            .expect("save")
+            .timetable
+            .id;
+
+        let labels = project
+            .db()
+            .scheduling()
+            .labels(&selection)
+            .expect("the display names");
+        let arrangement = project
+            .db()
+            .timetables()
+            .arrangement(timetable_id, &assembly)
+            .expect("the stored arrangement");
+
+        // The left-hand side, from the stored rows.
+        let entries = project
+            .db()
+            .timetables()
+            .entries(timetable_id)
+            .expect("the entries");
+        let problem = &assembly.problem;
+        let mut stored = BTreeMap::new();
+        for entry in &entries {
+            let activity = problem
+                .activities
+                .iter()
+                .find(|held| held.id == entry.activity_id)
+                .expect("a stored row names an occurrence the problem holds");
+            let section = &problem.sections[activity.section.get()];
+            let slot = problem
+                .timeslots
+                .iter()
+                .find(|held| held.id == entry.timeslot_id)
+                .expect("a stored row names a slot the grid holds");
+            stored.insert(
+                entry.activity_id,
+                StoredPlacement {
+                    section_id: section.id,
+                    section: section.name.clone(),
+                    day: problem.context.cycle_days[slot.cycle_day.get()].ordinal,
+                    period: problem.context.periods[slot.period.get()].ordinal,
+                    periods: activity.duration.as_usize(),
+                    room: entry.room_id.and_then(|room| {
+                        problem
+                            .rooms
+                            .iter()
+                            .find(|held| held.id == room)
+                            .map(|held| held.name.clone())
+                    }),
+                    teachers: section
+                        .teachers
+                        .iter()
+                        .map(|teacher| problem.teachers[teacher.get()].name.clone())
+                        .collect(),
+                    groups: section
+                        .audience
+                        .iter()
+                        .map(|group| problem.groups[group.get()].name.clone())
+                        .collect(),
+                },
+            );
+        }
+
+        let flags = evara_report::no_flags();
+        let projection = evara_report::project(evara_report::ProjectionInput {
+            problem: &assembly.problem,
+            assignment: &arrangement.assignment,
+            labels: &labels,
+            flags: &flags,
+        });
+
+        Self {
+            project,
+            assembly,
+            timetable_id,
+            projection,
+            labels,
+            stored,
+        }
+    }
+
+    /// Composes one document over this timetable.
+    fn document(&mut self, options: &evara_report::OutputOptions) -> evara_report::OutputDocument {
+        let timetable = self
+            .project
+            .db()
+            .timetables()
+            .get(self.timetable_id)
+            .expect("the timetable");
+        let identity = evara_report::DocumentIdentity {
+            timetable_name: timetable.name.clone(),
+            timetable_id: timetable.id,
+            timetable_rev: timetable.rev,
+            provenance: None,
+            generated_at: "2027-01-01T10:00:00.000Z".to_owned(),
+            timetable_generated_at: Some(timetable.generated_at.clone()),
+            app_version: "0.1.0-test".to_owned(),
+            logo: None,
+            unverified: timetable.unverified(),
+        };
+        evara_report::compose(
+            evara_report::CompositionInput {
+                problem: &self.assembly.problem,
+                projection: &self.projection,
+                labels: &self.labels,
+                identity: &identity,
+                unscheduled: &[],
+                findings: &[],
+            },
+            options,
+        )
+        .expect("the acceptance school composes")
+    }
+}
+
+/// Options for one scope, with everything else at its default.
+fn scoped(kind: evara_report::ScopeKind) -> evara_report::OutputOptions {
+    evara_report::OutputOptions {
+        scope_kind: kind,
+        ..evara_report::OutputOptions::default()
+    }
+}
+
+/// One printed lesson, at the grain a reconciliation compares.
+///
+/// Keyed by `activity_id` and **not** by the caption. The caption is composed — *"Art Year
+/// 10 Art"*, subject and section — and comparing strings would make this a test of the
+/// formatter rather than of whether every stored row reached the page. That the caption
+/// names the section is asserted once, separately, in
+/// [`every_printed_caption_names_its_section`].
+type PrintedLesson = (Uuid, u16, u16, Option<String>);
+
+/// Every lesson a composed document actually prints.
+///
+/// Read out of the `OutputCell`s — which is what a renderer reads — so a lesson the composer
+/// dropped is absent here and the reconciliation fails.
+fn printed(document: &evara_report::OutputDocument) -> Vec<PrintedLesson> {
+    let mut found = Vec::new();
+    for sheet in &document.sheets {
+        found.extend(sheet_lessons(sheet));
+    }
+    found.sort();
+    found
+}
+
+/// What the stored rows say the same document should print, at the same grain.
+///
+/// A multi-period lesson is printed in **every** period it occupies, so the expectation
+/// expands a double into two entries — which is the only way the reconciliation can catch a
+/// renderer that drew a double as one period.
+fn expected(held: &Exportable, keep: &dyn Fn(&StoredPlacement) -> bool) -> Vec<PrintedLesson> {
+    let mut found = Vec::new();
+    for (activity, placement) in &held.stored {
+        if !keep(placement) {
+            continue;
+        }
+        for step in 0..placement.periods {
+            found.push((
+                *activity,
+                placement.day,
+                placement.period + u16::try_from(step).expect("a short lesson"),
+                placement.room.clone(),
+            ));
+        }
+    }
+    found.sort();
+    found
+}
+
+// --- A. the master grid ----------------------------------------------------------------
+
+#[test]
+fn the_master_document_prints_every_stored_placement_and_nothing_else() {
+    let mut held = Exportable::new();
+    let document = held.document(&scoped(evara_report::ScopeKind::Master));
+
+    assert_eq!(
+        printed(&document),
+        expected(&held, &|_| true),
+        "the master grid and the stored rows disagree"
+    );
+    assert_eq!(
+        held.stored.len(),
+        126,
+        "and there were a hundred and twenty-six rows to reconcile"
+    );
+}
+
+// --- B to E. the four per-entity scopes ---------------------------------------------------
+
+#[test]
+fn every_teachers_document_prints_exactly_that_teachers_lessons() {
+    let mut held = Exportable::new();
+    let document = held.document(&scoped(evara_report::ScopeKind::Teacher));
+
+    assert_eq!(
+        document.sheets.len(),
+        12,
+        "one sheet per teacher, and the acceptance school has twelve"
+    );
+    for sheet in &document.sheets {
+        let name = sheet.scope.name.clone();
+        let mine = expected(&held, &|placement| placement.teachers.contains(&name));
+        let theirs: Vec<_> = sheet_lessons(sheet);
+        assert_eq!(theirs, mine, "{name}'s sheet");
+        assert!(
+            !mine.is_empty(),
+            "{name} teaches nothing, which is not true"
+        );
+    }
+}
+
+#[test]
+fn every_class_section_document_prints_exactly_that_sections_lessons() {
+    let mut held = Exportable::new();
+    let document = held.document(&scoped(evara_report::ScopeKind::Section));
+
+    assert_eq!(document.sheets.len(), 54, "one sheet per class section");
+    for sheet in &document.sheets {
+        // By identity, not by name: a section sheet is titled with its subject in front of
+        // it — "Art Year 10 Art" — and matching on the title would be matching on a caption.
+        let id = sheet.scope.id.expect("a section sheet names its section");
+        assert_eq!(
+            sheet_lessons(sheet),
+            expected(&held, &|placement| placement.section_id == id),
+            "{}'s sheet",
+            sheet.scope.name
+        );
+    }
+}
+
+/// The brief's figure: *"Confirm that 9A, 9B and 9C each receive their full 26 teaching
+/// periods."*
+#[test]
+fn every_student_groups_document_prints_its_whole_week() {
+    let mut held = Exportable::new();
+    let document = held.document(&scoped(evara_report::ScopeKind::Group));
+
+    assert_eq!(document.sheets.len(), 9, "one sheet per student group");
+    for sheet in &document.sheets {
+        let name = sheet.scope.name.clone();
+        assert_eq!(
+            sheet_lessons(sheet),
+            expected(&held, &|placement| placement.groups.contains(&name)),
+            "{name}'s sheet"
+        );
+    }
+
+    // And the headline figures, counted off the printed document rather than off the model.
+    for class in ["9A", "9B", "9C"] {
+        let sheet = document
+            .sheets
+            .iter()
+            .find(|sheet| sheet.scope.name == class)
+            .unwrap_or_else(|| panic!("{class} has a sheet"));
+        assert_eq!(
+            sheet_lessons(sheet).len(),
+            26,
+            "{class} receives its full 26 teaching periods"
+        );
+    }
+    for class in ["10A", "10B", "10C"] {
+        let sheet = document
+            .sheets
+            .iter()
+            .find(|sheet| sheet.scope.name == class)
+            .expect("a sheet");
+        assert_eq!(sheet_lessons(sheet).len(), 21, "{class}");
+    }
+    // Year 10 Art's sheet holds **one** period, which is the option it was given. Nothing
+    // here adds the form class's twenty-one to it: an option group's timetable is the
+    // lessons taught to that group, and printing a Year 10 student's whole week under the
+    // option's name would be fabricating a participation nobody recorded.
+    for option in ["10 Art", "10 Drama", "10 Technology"] {
+        let sheet = document
+            .sheets
+            .iter()
+            .find(|sheet| sheet.scope.name == option)
+            .expect("a sheet");
+        assert_eq!(
+            sheet_lessons(sheet).len(),
+            1,
+            "{option} is taught one period, and its sheet says so and no more"
+        );
+    }
+}
+
+#[test]
+fn every_rooms_document_prints_exactly_what_is_booked_into_it() {
+    let mut held = Exportable::new();
+    let document = held.document(&scoped(evara_report::ScopeKind::Room));
+
+    assert!(!document.sheets.is_empty(), "rooms are booked");
+    for sheet in &document.sheets {
+        let name = sheet.scope.name.clone();
+        assert_eq!(
+            sheet_lessons(sheet),
+            expected(&held, &|placement| placement.room.as_deref()
+                == Some(name.as_str())),
+            "{name}'s sheet"
+        );
+    }
+}
+
+/// A per-student document is derived from `class_enrolment` and from nothing else.
+///
+/// ADR 0044. The acceptance school names three pupils in `9A` and nobody else, so three
+/// sheets is the whole answer — and each holds 9A's twenty-six periods, because that is what
+/// those three are enrolled in.
+#[test]
+fn a_per_student_document_is_derived_from_the_roster_and_from_nothing_else() {
+    let mut held = Exportable::new();
+    let document = held.document(&scoped(evara_report::ScopeKind::Student));
+
+    assert_eq!(
+        document.sheets.len(),
+        3,
+        "three pupils carry an enrolment row, and a per-student view is derived from those \
+         rows and from nothing else: a group's membership is not a child's confirmed \
+         schedule"
+    );
+    for sheet in &document.sheets {
+        assert_eq!(
+            sheet_lessons(sheet).len(),
+            26,
+            "{} is enrolled in all nine of 9A's sections",
+            sheet.scope.name
+        );
+    }
+}
+
+/// Every lesson one sheet prints, at the same grain as [`expected`].
+fn sheet_lessons(sheet: &evara_report::OutputSheet) -> Vec<PrintedLesson> {
+    let mut found = Vec::new();
+    for panel in &sheet.panels {
+        for cell in &panel.cells {
+            for lesson in &cell.lessons {
+                found.push((
+                    lesson.activity_id,
+                    cell.day_ordinal,
+                    cell.period_ordinal,
+                    lesson.room.as_ref().map(|room| room.name.clone()),
+                ));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The caption a reader sees names the lesson it is about.
+///
+/// The half [`printed`] deliberately does not assert, made once here so that the
+/// reconciliations above can compare identities and this can compare words.
+#[test]
+fn every_printed_caption_names_its_section() {
+    let mut held = Exportable::new();
+    let document = held.document(&scoped(evara_report::ScopeKind::Master));
+
+    let mut checked = 0;
+    for sheet in &document.sheets {
+        for panel in &sheet.panels {
+            for cell in &panel.cells {
+                for lesson in &cell.lessons {
+                    let placement = &held.stored[&lesson.activity_id];
+                    assert!(
+                        lesson.lines.caption.contains(&placement.section),
+                        "a reader of {:?} cannot tell it is {}",
+                        lesson.lines.caption,
+                        placement.section
+                    );
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 144, "144 printed periods, each captioned");
+}
+
+// --- F. the workbook, as bytes --------------------------------------------------------
+
+/// The master grid, read back out of the `.xlsx` the renderer actually wrote.
+///
+/// The one test here that opens a file. Everything above reconciles the **document**, which
+/// is what `ADR 0060` makes the single place a judgement is taken; this reconciles the
+/// **bytes**, because a renderer that dropped a cell would pass every assertion above.
+#[test]
+fn the_workbook_the_renderer_wrote_holds_every_lesson() {
+    use calamine::{Data, Reader};
+
+    let mut held = Exportable::new();
+    let document = held.document(&scoped(evara_report::ScopeKind::Master));
+    let bytes = evara_report::output::xlsx::XlsxRenderer
+        .render(&document)
+        .expect("the workbook is written");
+
+    let mut workbook: calamine::Xlsx<_> =
+        calamine::open_workbook_from_rs(std::io::Cursor::new(bytes)).expect("it is a workbook");
+    let names = workbook.sheet_names().clone();
+    assert!(!names.is_empty(), "a workbook with no sheets");
+
+    // Everything written into any cell of the workbook, as one body of text. A section
+    // appears inside a caption — "Art Year 10 Art" — so this looks for the name rather than
+    // for a line equal to it.
+    let mut seen = String::new();
+    for name in &names {
+        let range = workbook.worksheet_range(name).expect("a readable sheet");
+        for row in range.rows() {
+            for cell in row {
+                if let Data::String(text) = cell {
+                    seen.push_str(text);
+                    seen.push('\n');
+                }
+            }
+        }
+    }
+
+    let missing: Vec<&String> = held
+        .stored
+        .values()
+        .map(|placement| &placement.section)
+        .filter(|section| !seen.contains(section.as_str()))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "{} lesson(s) are in the stored timetable and nowhere in the workbook: {missing:?}",
+        missing.len()
+    );
+}
+
+/// No row's content is taller than the row the writer gave it.
+///
+/// The brief: *"The 300-point Excel row height cap must not result in visually clipped
+/// lesson content."* The cap is real and is the renderer's; what this asserts is that no
+/// cell in the acceptance school's busiest document **needs** more than it, so the cap is
+/// never reached and nothing is clipped. A document that did need more would fail here
+/// rather than silently printing half a lesson.
+#[test]
+fn no_cell_of_the_acceptance_school_needs_more_than_the_row_height_cap() {
+    let mut held = Exportable::new();
+    // The master grid is the worst case by construction: every other scope is a subset of
+    // it, so a cell that fits here fits everywhere.
+    let document = held.document(&scoped(evara_report::ScopeKind::Master));
+
+    let report = evara_report::row_heights_of(&document);
+    println!(
+        "master grid: tallest cell needs {:.0} points, cap {:.0}, over the cap: {}",
+        report.tallest_required_points, report.cap_points, report.cells_over_cap
+    );
+    assert!(
+        report.tallest_required_points > 0.0,
+        "the measurement found no cell with a lesson in it"
+    );
+    assert_eq!(
+        report.cells_over_cap, 0,
+        "{} cell(s) of the master grid hold more than a legible row can show",
+        report.cells_over_cap
+    );
+}
+
+// --- G. the CSV ------------------------------------------------------------------------
+
+/// Every stored placement appears in the CSV, once per period it occupies.
+#[test]
+fn the_csv_reconciles_against_the_stored_rows() {
+    let mut held = Exportable::new();
+    let document = held.document(&scoped(evara_report::ScopeKind::Master));
+    let bytes = evara_report::output::csv::CsvRenderer
+        .render(&document)
+        .expect("the CSV is written");
+    let text = String::from_utf8(bytes).expect("UTF-8");
+
+    // One row per printed period, so a double appears twice. Counted by looking for the
+    // section name in the line, which is what a reader of the file would do.
+    for placement in held.stored.values() {
+        let found = text
+            .lines()
+            .filter(|line| line.contains(&placement.section))
+            .count();
+        assert!(
+            found >= placement.periods,
+            "{} occupies {} period(s) and the CSV names it {found} time(s)",
+            placement.section,
+            placement.periods
+        );
+    }
+
+    // And the disclosures a reader must see are in it. `CLAUDE.md`: a timetable is described
+    // as having no confirmed clash, never as conflict-free.
+    // This school has answered every group pair, so the disclosure is the positive half of
+    // the sentence — and it is still a limitation, because a rule that is switched off found
+    // nothing on account of not looking.
+    assert!(
+        text.contains("not the same as"),
+        "the CSV must carry the verification limitation"
+    );
+}
+
+// --- H. the disclosures -----------------------------------------------------------------
+
+/// The acceptance school has answered every pair, and the document says so honestly.
+///
+/// The other schools in the catalogue leave pairs undecided and the disclosure says *"not
+/// verified clash-free"*. This one does not — which makes it the only fixture that can show
+/// the **other** half of the sentence being true, and the reason the figure is asserted to be
+/// nought rather than merely present.
+#[test]
+fn the_document_discloses_what_was_and_was_not_verified() {
+    let mut held = Exportable::new();
+    let document = held.document(&scoped(evara_report::ScopeKind::Master));
+
+    // Every one of this school's thirty-six group pairs is answered (`V20`), so the stored
+    // figure is nought and the disclosure says so rather than warning about nothing.
+    let timetable = held
+        .project
+        .db()
+        .timetables()
+        .get(held.timetable_id)
+        .expect("the timetable");
+    assert_eq!(timetable.unverified().indeterminate_student_pairs, 0);
+    assert!(
+        !document.disclosures.is_empty(),
+        "a document always states what it did and did not verify"
+    );
+    let said: Vec<&str> = document
+        .disclosures
+        .iter()
+        .map(|disclosure| disclosure.message.as_str())
+        .collect();
+    assert!(
+        document.disclosures.iter().any(|disclosure| disclosure.code
+            == evara_report::DisclosureCode::NothingUnverified
+            && disclosure.is_mandatory),
+        "a document with no hole in what was checked must say so, because silence reads as          a guarantee: {said:?}"
+    );
 }

@@ -823,6 +823,86 @@ fn wrapped_lines(value: &str) -> usize {
         .max(1)
 }
 
+/// How many points one cell's content needs, **before** the cap is applied.
+///
+/// Split out of [`panel_row_heights`] so that the writer and [`row_heights_of`] cannot
+/// disagree about what a cell needs. The writer then divides by the merge span and clamps;
+/// the report does neither, because its whole question is *"is the clamp doing anything?"*.
+fn required_points(cell: &OutputCell, document: &OutputDocument) -> f64 {
+    let merged = cell.rows > 1;
+    let mut lines = 0_usize;
+    if matches!(
+        cell.kind,
+        OutputCellKind::Pinned {
+            reason: PinReason::Conflict
+        }
+    ) {
+        lines += 1;
+    }
+    for lesson in &cell.lessons {
+        lines += wrapped_lines(&cell_text(lesson, document, merged));
+    }
+    // A little breathing room above and below the text, which is what a cell with its
+    // content flush against the border reads as clipped even when it is not. `u32 -> f64`
+    // is exact; `usize -> f64` is what the lints refuse, and a cell with more than four
+    // billion lines of text is not a case this has to serve.
+    f64::from(u32::try_from(lines).unwrap_or(u32::MAX)).mul_add(LINE_POINTS, 6.0)
+}
+
+/// What the tallest cell of a document needs, against what a row may be given.
+///
+/// # The question the acceptance brief asked
+///
+/// *"The 300-point Excel row height cap must not result in visually clipped lesson
+/// content."* The cap is real and is deliberate — a row taller than 300 points pushes every
+/// other row off the page and does not make a cell of twelve simultaneous lessons readable
+/// either. What was missing is any way to **know** whether a particular document reaches it,
+/// which is what this answers, from the writer's own measurement rather than from a second
+/// one that could disagree.
+///
+/// A non-zero [`RowHeightReport::cells_over_cap`] is not a defect in the renderer. It is a
+/// fact about the document: those cells hold more text than a legible row can show, and
+/// `compose` discloses them so the reader is told rather than left to notice.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RowHeightReport {
+    /// The tallest single cell's requirement, in points, before any clamp.
+    pub tallest_required_points: f64,
+    /// What a row may be given at most.
+    pub cap_points: f64,
+    /// How many cells need more than a row may be given.
+    ///
+    /// Measured **per row of the merge**, exactly as the writer clamps: a double period
+    /// drawn over two rows has twice the space, so it is over the cap only if half its
+    /// requirement is.
+    pub cells_over_cap: usize,
+}
+
+/// Measures one document against the row-height cap.
+#[must_use]
+pub fn row_heights_of(document: &OutputDocument) -> RowHeightReport {
+    let mut tallest = 0.0_f64;
+    let mut over = 0_usize;
+    for sheet in &document.sheets {
+        for panel in &sheet.panels {
+            for cell in &panel.cells {
+                if cell.kind == OutputCellKind::Continuation || cell.lessons.is_empty() {
+                    continue;
+                }
+                let per_row = required_points(cell, document) / f64::from(cell.rows.max(1));
+                tallest = tallest.max(per_row);
+                if per_row > MAX_ROW_POINTS {
+                    over += 1;
+                }
+            }
+        }
+    }
+    RowHeightReport {
+        tallest_required_points: tallest,
+        cap_points: MAX_ROW_POINTS,
+        cells_over_cap: over,
+    }
+}
+
 /// How tall each period row of one panel has to be for its cells to be readable.
 ///
 /// # The defect this replaces
@@ -854,27 +934,8 @@ pub(super) fn panel_row_heights(panel: &super::OutputPanel, document: &OutputDoc
             if cell.kind == OutputCellKind::Continuation || cell.lessons.is_empty() {
                 continue;
             }
-            let merged = cell.rows > 1;
-            let mut lines = 0_usize;
-            if matches!(
-                cell.kind,
-                OutputCellKind::Pinned {
-                    reason: PinReason::Conflict
-                }
-            ) {
-                lines += 1;
-            }
-            for lesson in &cell.lessons {
-                lines += wrapped_lines(&cell_text(lesson, document, merged));
-            }
-            // A little breathing room above and below the text, which is what a cell with
-            // its content flush against the border reads as clipped even when it is not.
-            // `u32 -> f64` is exact; `usize -> f64` is what the lints refuse, and a cell
-            // with more than four billion lines of text is not a case this has to serve.
-            let needed =
-                f64::from(u32::try_from(lines).unwrap_or(u32::MAX)).mul_add(LINE_POINTS, 6.0);
             let spread = f64::from(cell.rows.max(1));
-            let per_row = (needed / spread).min(MAX_ROW_POINTS);
+            let per_row = (required_points(cell, document) / spread).min(MAX_ROW_POINTS);
             for row in at..(at + cell.rows as usize).min(heights.len()) {
                 if per_row > heights[row] {
                     heights[row] = per_row;

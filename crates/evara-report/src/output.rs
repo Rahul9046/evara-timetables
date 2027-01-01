@@ -642,6 +642,23 @@ pub enum DisclosureCode {
     /// Section 8: a placement on a closed day is surfaced, never hidden and never deleted.
     /// The column is in the document; this is what tells the reader why.
     ClosedDayInUse,
+    /// Nothing about this timetable was left unverified, and that still is not *clash-free*.
+    ///
+    /// # The half of the sentence nobody had seen
+    ///
+    /// [`DisclosureCode::IndeterminateStudentPairs`] and the two beside it are emitted when
+    /// there is a hole in what was checked. Every fixture in the catalogue had one, so
+    /// until the acceptance school — which answers all thirty-six of its group pairs — no
+    /// document had ever been composed with **no** verification disclosure at all. What it
+    /// said about verification was then nothing, and silence is exactly the reading those
+    /// three codes exist to prevent: a reader takes an unqualified grid for a guarantee.
+    ///
+    /// So this is the positive counterpart, emitted when and only when the other three are
+    /// not, and mandatory like them. It says the true thing, which is narrower than
+    /// clash-free: Evara checked what it was asked to check. Fourteen of the thirty-one
+    /// rules ship switched off, and a rule that is not running found nothing because it did
+    /// not look.
+    NothingUnverified,
 }
 
 /// The entity a disclosure is about.

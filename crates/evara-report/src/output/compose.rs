@@ -854,6 +854,28 @@ fn unchecked_disclosures(
     let mut out = Vec::new();
     let unverified = &identity.unverified;
 
+    // The positive counterpart, first, and only where there is no hole to report. Until the
+    // acceptance school every fixture had one, so a document with **no** verification
+    // disclosure had never been composed — and what it said about verification was nothing,
+    // which is the reading the three codes below exist to prevent.
+    if unverified.indeterminate_student_pairs == 0
+        && unverified.unchecked_capacities == 0
+        && unverified.unenforced_restrictions == 0
+    {
+        out.push(Disclosure {
+            code: DisclosureCode::NothingUnverified,
+            message: String::from(
+                "Evara was able to check every lesson in this timetable against every rule \
+                 this school has in force, and found no clash. That is not the same as \
+                 clash-free: a rule that is switched off found nothing because it did not \
+                 look.",
+            ),
+            is_mandatory: true,
+            entity: None,
+            count: None,
+        });
+    }
+
     if unverified.indeterminate_student_pairs > 0 {
         let pairs = usize::try_from(unverified.indeterminate_student_pairs).unwrap_or(usize::MAX);
         out.push(Disclosure {
