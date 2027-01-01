@@ -37,6 +37,7 @@ const repairScopes = vi.fn();
 const repairPreflight = vi.fn();
 const startRepair = vi.fn();
 const repairResult = vi.fn();
+const repairStatus = vi.fn();
 const cancelRepair = vi.fn();
 const discardRepair = vi.fn();
 const applyRepair = vi.fn();
@@ -53,6 +54,7 @@ vi.mock("../../ipc/repair", async (importOriginal) => ({
   repairPreflight: (...args: unknown[]) => repairPreflight(...args),
   startRepair: (...args: unknown[]) => startRepair(...args),
   repairResult: (...args: unknown[]) => repairResult(...args),
+  repairStatus: (...args: unknown[]) => repairStatus(...args),
   cancelRepair: (...args: unknown[]) => cancelRepair(...args),
   discardRepair: (...args: unknown[]) => discardRepair(...args),
   applyRepair: (...args: unknown[]) => applyRepair(...args),
@@ -198,6 +200,17 @@ beforeEach(() => {
   repairPreflight.mockResolvedValue(preflight());
   onRepairProgress.mockResolvedValue(() => undefined);
   onRepairFinished.mockResolvedValue(() => undefined);
+  // A run that is still going. The tests that finish one override this; the ones that do not
+  // need the poll to answer something, because `phase` is authoritative and an unmocked
+  // status read would raise the lost-sight banner in every test.
+  repairStatus.mockResolvedValue({
+    runId: "run",
+    phase: "running",
+    placed: 0,
+    total: 12,
+    steps: 0,
+    cancelRequested: false,
+  });
 });
 
 describe("choosing a scope", () => {
@@ -707,5 +720,121 @@ describe("cancelling", () => {
     await waitFor(() => expect(screen.getByRole("progressbar")).toBeTruthy());
     const live = document.querySelector('[aria-live="polite"]');
     expect(live).not.toBeNull();
+  });
+});
+
+describe("a run that finishes before anybody is listening", () => {
+  /**
+   * The defect, and the reason this screen now polls.
+   *
+   * `repair_start` spawns its worker before it returns the `runId` this screen needs in order
+   * to subscribe to that run, so a repair of one movable occurrence — the MVP acceptance
+   * scope exactly: *Year 10 Art 10-ART, 1 lesson may move, 125 frozen* — finishes and emits
+   * `repair://finished` before any listener exists. PR #72 diagnosed and fixed this class of
+   * defect for generation; repair was left with it.
+   *
+   * Every one of these mounts a screen whose finished event **never fires**, which is exactly
+   * what a client that subscribed too late experiences.
+   */
+  function neverFires() {
+    onRepairFinished.mockImplementation(async () => () => undefined);
+    onRepairProgress.mockImplementation(async () => () => undefined);
+  }
+
+  it("reaches its result through the status poll, with no event at all", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      neverFires();
+      startRepair.mockResolvedValue({ runId: "run", movable: 1, frozen: 125 });
+      repairResult.mockResolvedValue(result());
+      // The backend has already finished by the time the first poll lands.
+      repairStatus.mockResolvedValue({
+        runId: "run",
+        phase: "finished",
+        placed: 1,
+        total: 1,
+        steps: 1,
+        cancelRequested: false,
+      });
+
+      mount();
+      await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+      await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+      await userEvent.click(screen.getByRole("button", { name: "Repair" }));
+
+      await waitFor(() => expect(repairStatus).toHaveBeenCalled());
+      await waitFor(() => expect(repairResult).toHaveBeenCalledWith("run"));
+      // And the screen has actually left the running state rather than merely having read
+      // the result: a spinner over a finished repair is the defect, not the fetch.
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: /Cancel this repair/ })).toBeNull(),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads the finished run once, even when the event and the poll both notice it", async () => {
+    // Both routes call `collect`. A second read would re-enter a session the first has
+    // already moved the screen off, which is why the guard exists.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      startRepair.mockResolvedValue({ runId: "run", movable: 1, frozen: 125 });
+      repairResult.mockResolvedValue(result());
+      repairStatus.mockResolvedValue({
+        runId: "run",
+        phase: "finished",
+        placed: 1,
+        total: 1,
+        steps: 1,
+        cancelRequested: false,
+      });
+      let fire: (() => void) | null = null;
+      onRepairFinished.mockImplementation(async (_runId, handler) => {
+        fire = () => handler({ runId: "run", epoch: 0, hasResult: true });
+        return () => undefined;
+      });
+
+      mount();
+      await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+      await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+      await userEvent.click(screen.getByRole("button", { name: "Repair" }));
+      await waitFor(() => expect(fire).not.toBeNull());
+      await act(async () => {
+        fire?.();
+      });
+
+      await waitFor(() => expect(repairResult).toHaveBeenCalled());
+      // A few more ticks, so the poll has every chance to read it a second time.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(repairResult).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps following a run whose status read failed, and says it has lost sight of it", async () => {
+    // A failed poll is not evidence the repair failed. Going quietly idle would both abandon
+    // a live repair and look exactly like success.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      neverFires();
+      startRepair.mockResolvedValue({ runId: "run", movable: 1, frozen: 125 });
+      repairStatus.mockRejectedValue(new Error("the workspace is busy"));
+
+      mount();
+      await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+      await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+      await userEvent.click(screen.getByRole("button", { name: "Repair" }));
+
+      await waitFor(() => expect(screen.getByText(/lost sight of this repair/i)).toBeTruthy());
+      // Still running, still cancellable: the screen has not given up on it.
+      expect(screen.getByRole("button", { name: /Cancel this repair/ })).toBeTruthy();
+      expect(repairResult).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

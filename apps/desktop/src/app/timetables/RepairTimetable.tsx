@@ -37,6 +37,18 @@
  *
  * And a pre-existing problem outside the scope is labelled as such rather than counted against
  * the repair, because it is not the repair's doing and does not stop it being applied.
+ *
+ * ## A run is followed by polling, not by catching an event
+ *
+ * ADR 0082's rule, which this screen did not hold to. `startRepair` spawns its worker before
+ * it returns the `runId` this screen needs in order to subscribe to that run's events, so a
+ * repair of one movable occurrence — the acceptance scope exactly — finishes before any
+ * listener exists. The `repair://finished` event is emitted to nobody and the screen waits
+ * for ever on a repair that succeeded.
+ *
+ * So `repairStatus` is polled while a run is live and its `phase` is **authoritative**. The
+ * events are kept and are still subscribed to: they make the progress figure smooth between
+ * polls, which a 250 ms tick alone does not. Nothing depends on receiving one.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -61,6 +73,7 @@ import {
   repairPreflight,
   repairResult,
   repairScopes,
+  repairStatus,
   startRepair,
 } from "../../ipc/repair";
 import type { Selection } from "../../ipc/timetables";
@@ -80,6 +93,14 @@ const KIND_LABELS: Readonly<Record<string, string>> = {
   occurrences: "Selected lessons",
 };
 
+/**
+ * How often a live repair is reconciled against the backend.
+ *
+ * The same 250 ms the Generate screen uses. Fast enough that a repair finishing between two
+ * ticks is noticed immediately, and slow enough to cost nothing.
+ */
+const POLL_INTERVAL_MS = 250;
+
 export function RepairTimetable(props: {
   selection: Selection;
   timetableId: string;
@@ -98,6 +119,14 @@ export function RepairTimetable(props: {
   const [stage, setStage] = useState<Stage>("choosing");
   const [runId, setRunId] = useState<string | null>(null);
   const [progress, setProgress] = useState({ placed: 0, total: 0 });
+  /**
+   * What the last poll said went wrong, where one did.
+   *
+   * Shown as a banner beside the running repair rather than instead of it. A poll that fails
+   * is not evidence the repair failed, so the screen keeps following it and says what it has
+   * lost sight of; the next tick clears this.
+   */
+  const [pollFailure, setPollFailure] = useState<string | null>(null);
   const [result, setResult] = useState<RepairResult | null>(null);
 
   const [name, setName] = useState(`${timetableName} (repaired)`);
@@ -150,6 +179,30 @@ export function RepairTimetable(props: {
 
   // ---------------------------------------------------------------- the run
 
+  /**
+   * Reads the finished run exactly once, whichever of the two routes noticed it first.
+   *
+   * A repair that is over is noticed by the event **and** by the next poll, and both call
+   * this. `collected` is what stops the second one re-reading a session the first has already
+   * moved the screen off — the same guard `Generate`'s `collect` carries, and for the same
+   * reason.
+   */
+  const collected = useRef<string | null>(null);
+  const collect = useCallback(async (id: string) => {
+    if (collected.current === id) return;
+    collected.current = id;
+    try {
+      const found = await repairResult(id);
+      setResult(found);
+      setStage("finished");
+      setDefect(found.defect !== null);
+    } catch (caught) {
+      collected.current = null;
+      setError(describeRepairError(caught));
+    }
+  }, []);
+
+  // The events. Kept for smoothness, depended on for nothing — see the note at the top.
   useEffect(() => {
     if (runId === null) return undefined;
     let unlistenProgress: (() => void) | null = null;
@@ -161,19 +214,7 @@ export function RepairTimetable(props: {
         if (!cancelled) setProgress({ placed: event.placed, total: event.total });
       });
       unlistenFinished = await onRepairFinished(runId, () => {
-        if (cancelled) return;
-        void (async () => {
-          try {
-            const found = await repairResult(runId);
-            if (!cancelled) {
-              setResult(found);
-              setStage("finished");
-              setDefect(found.defect !== null);
-            }
-          } catch (caught) {
-            if (!cancelled) setError(describeRepairError(caught));
-          }
-        })();
+        if (!cancelled) void collect(runId);
       });
     })();
 
@@ -182,7 +223,39 @@ export function RepairTimetable(props: {
       unlistenProgress?.();
       unlistenFinished?.();
     };
-  }, [runId]);
+  }, [runId, collect]);
+
+  // The reconciliation, and the whole of the fix for a fast repair that never finishes on
+  // screen. `phase` is authoritative: a run that left `running` is read whether or not this
+  // client ever heard the event that said so.
+  useEffect(() => {
+    if (runId === null || stage !== "running") return undefined;
+    let live = true;
+    const tick = async () => {
+      if (!live) return;
+      try {
+        const status = await repairStatus(runId);
+        if (!live) return;
+        setProgress({ placed: status.placed, total: status.total });
+        setPollFailure(null);
+        if (status.phase !== "running") void collect(runId);
+      } catch (caught) {
+        if (!live) return;
+        // Unlike generation, a missing repair session has no typed predicate of its own, and
+        // inventing one here would be a second opinion about an error the backend already
+        // phrases. So the screen keeps following the run and says plainly that it has lost
+        // sight of the figures — going quietly idle would both abandon a live repair and
+        // look exactly like success.
+        setPollFailure(describeRepairError(caught));
+      }
+    };
+    const timer = setInterval(() => void tick(), POLL_INTERVAL_MS);
+    void tick();
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [runId, stage, collect]);
 
   const begin = useCallback(async () => {
     if (chosen === null) return;
@@ -391,6 +464,13 @@ export function RepairTimetable(props: {
             value={progress.placed}
             aria-label="Repair progress"
           />
+          {pollFailure === null ? null : (
+            <Banner tone="warning">
+              <strong>Evara has lost sight of this repair</strong> {pollFailure} The repair
+              itself may still be running. Nothing has been written, and the next check may
+              succeed.
+            </Banner>
+          )}
           <p className="ttRepairHint">
             Cancelling asks the repair to stop. It may already have finished, in which case
             nothing is cancelled — and nothing is written either way.
