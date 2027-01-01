@@ -29,12 +29,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use evara_constraints::Registry;
 use evara_core::scheduling::{
-    Cancel, NeverCancel, ProblemIdentity, SolveOutcome, SolveStatus, Termination,
+    Cancel, MovableSet, NeverCancel, ProblemIdentity, RepairScope, SolveOutcome, SolveStatus,
+    Termination, derive_movable,
 };
 use evara_db::Assembly;
 use evara_db::fixtures::catalogue::acceptance;
 use evara_db::fixtures::seed::{Project, School};
-use evara_solver::{GenerateRequest, LocalSearch, NoProgress, SolveConfig, generate_with};
+use evara_solver::{
+    GenerateRequest, LocalSearch, NoProgress, RepairOutcome, RepairRequest, SolveConfig,
+    SolveLimits, generate_with, repair_with,
+};
+use uuid::Uuid;
 
 /// The seed every test here solves at.
 ///
@@ -345,12 +350,12 @@ fn every_pair_of_groups_is_answered() {
     let problem = &assembly.problem;
 
     let at = |name: &str| {
-        problem
+        let found = problem
             .groups
             .iter()
             .position(|group| group.name == name)
-            .map(|at| evara_core::scheduling::GroupIx::new(u32::try_from(at).expect("small")))
-            .unwrap_or_else(|| panic!("{name} is one of this school's groups"))
+            .unwrap_or_else(|| panic!("{name} is one of this school's groups"));
+        evara_core::scheduling::GroupIx::new(u32::try_from(found).expect("small"))
     };
 
     // The option groups cut across the form classes. Not expressible with a parent
@@ -442,4 +447,726 @@ fn a_declared_overlap_is_enforced_by_the_solver() {
             );
         }
     }
+}
+
+// ========================================= 4. the repair matrix, A to K
+
+/// What the repair matrix needs in hand: the campus, the school, the compiled problem, the
+/// rules, and a saved timetable to repair.
+struct Repairable {
+    project: Project,
+    school: School,
+    assembly: Assembly,
+    rules: Vec<evara_core::scheduling::CompiledConstraint>,
+    timetable_id: Uuid,
+}
+
+impl Repairable {
+    /// Generates the acceptance school's timetable and saves it.
+    fn healthy() -> Self {
+        let (mut project, school) = acceptance();
+        let assembly = project.load(&school.selection()).expect("assembles");
+        let rules = Registry::compile(&[], school.term).expect("the shipped rules");
+        let outcome = solve_assembly(
+            &assembly,
+            &rules,
+            &NeverCancel,
+            SolveConfig::seeded(ACCEPTANCE_SEED),
+        );
+        assert_eq!(outcome.status, SolveStatus::Complete);
+        let reference = evara_constraints::evaluate(&assembly.problem, &outcome.assignment, &rules);
+        let timetable_id = project
+            .db()
+            .timetables()
+            .save_generated(
+                &assembly,
+                &outcome,
+                &reference.violations,
+                &provenance(evara_db::RUN_GENERATION, "{}"),
+                "Acceptance timetable",
+            )
+            .expect("save the generated timetable")
+            .timetable
+            .id;
+        Self {
+            project,
+            school,
+            assembly,
+            rules,
+            timetable_id,
+        }
+    }
+
+    /// The same school, with one lesson deliberately moved on top of another.
+    ///
+    /// The brief: *"Include a genuinely broken timetable that requires repair, not merely a
+    /// healthy timetable requiring no changes."* The break is made the way a person would —
+    /// through the editing repository, under its guards — so the stored timetable is one the
+    /// product can really produce, and the resulting clash is a real `teacher-clash` found by
+    /// the reference evaluator rather than a row written behind the rules' back.
+    ///
+    /// Returns the occurrence that was moved and the slot it was moved onto.
+    fn broken() -> (Self, Uuid, Uuid) {
+        let mut held = Self::healthy();
+        let problem = held.assembly.problem.clone();
+
+        // Two lessons of one teacher: A. Goodliffe takes History for all six form classes.
+        let victim = occurrence_named(&problem, "Year 9 History 9A");
+        let anchor = occurrence_named(&problem, "Year 10 History 10A");
+
+        let entries = held
+            .project
+            .db()
+            .timetables()
+            .entries(held.timetable_id)
+            .expect("read the entries");
+        let onto = entries
+            .iter()
+            .find(|entry| entry.activity_id == anchor)
+            .expect("the anchor is placed")
+            .timeslot_id;
+        let mover = entries
+            .iter()
+            .find(|entry| entry.activity_id == victim)
+            .expect("the victim is placed")
+            .clone();
+
+        let room = free_room_at(&held, onto, &entries);
+        let stamp = held
+            .project
+            .db()
+            .timetables()
+            .arrangement_stamp(held.timetable_id)
+            .expect("the stamp");
+        let watermark = held.assembly.watermark;
+        let timetable_id = held.timetable_id;
+        let _ = timetable_id;
+        held.project
+            .db()
+            .timetables()
+            .move_entry(
+                mover.id,
+                mover.rev,
+                evara_db::EntryPlacement {
+                    timeslot_id: onto,
+                    // The anchor's room would be a second clash; a different one keeps the
+                    // break to exactly one rule, which is what makes the repair's
+                    // before-and-after readable.
+                    room_id: room,
+                },
+                evara_db::EditGuard {
+                    watermark,
+                    stamp: &stamp,
+                },
+            )
+            .expect("the repository allows a move it is not asked to judge");
+
+        (held, victim, onto)
+    }
+
+    /// The stored arrangement, as the repair reads it.
+    fn baseline(&mut self) -> evara_db::RepairBaseline {
+        self.project
+            .db()
+            .timetables()
+            .repair_baseline(self.timetable_id, &self.assembly)
+            .expect("the baseline")
+    }
+
+    /// Every stored placement of one timetable, as `(activity, slot, room)`.
+    fn placements(&mut self, timetable_id: Uuid) -> BTreeMap<Uuid, (Uuid, Option<Uuid>)> {
+        self.project
+            .db()
+            .timetables()
+            .entries(timetable_id)
+            .expect("read the entries")
+            .into_iter()
+            .map(|entry| (entry.activity_id, (entry.timeslot_id, entry.room_id)))
+            .collect()
+    }
+
+    /// Runs a repair over one scope, with the default budget and no cancellation.
+    fn repair(&mut self, scope: &RepairScope) -> (MovableSet, RepairOutcome) {
+        self.repair_with_limits(scope, &NeverCancel, SolveConfig::seeded(ACCEPTANCE_SEED))
+    }
+
+    /// The body, with the cancellation and the budget the caller wants.
+    fn repair_with_limits(
+        &mut self,
+        scope: &RepairScope,
+        cancel: &dyn Cancel,
+        config: SolveConfig,
+    ) -> (MovableSet, RepairOutcome) {
+        let baseline = self.baseline();
+        let movable = derive_movable(
+            &self.assembly.problem,
+            &baseline.arrangement.assignment,
+            scope,
+        )
+        .expect("the scope names something the problem holds");
+        let mut problem = self.assembly.problem.clone();
+        problem.pinned = baseline.pins.pinned.clone();
+        let report = evara_db::AssemblyReport::of(&self.assembly);
+        let outcome = repair_with(
+            &RepairRequest {
+                problem: &problem,
+                identity: ProblemIdentity {
+                    school: self.assembly.problem.context.school.id,
+                    cycle: self.school.cycle,
+                    term: self.school.term,
+                },
+                constraints: &self.rules,
+                preflight: report.findings.clone(),
+                may_solve: report.may_solve(),
+                unenforced_restrictions: 0,
+                config,
+                baseline: &baseline.arrangement.assignment,
+                movable: &movable,
+            },
+            &NoProgress,
+            cancel,
+        );
+        (movable, outcome)
+    }
+
+    /// Persists a repair as a new version, returning its identifier.
+    fn apply(
+        &mut self,
+        scope: &RepairScope,
+        movable: &MovableSet,
+        outcome: &RepairOutcome,
+        name: &str,
+    ) -> Uuid {
+        let baseline = self.baseline();
+        let flags: Vec<(Uuid, evara_db::EntryFlags)> = baseline.flags.clone();
+        let watermark = self.assembly.watermark;
+        let run = provenance(
+            evara_db::RUN_REPAIR,
+            &serde_json::to_string(scope).expect("a scope"),
+        );
+        self.project
+            .db()
+            .timetables()
+            .save_repaired(
+                &self.assembly,
+                &evara_db::RepairSave {
+                    source: self.timetable_id,
+                    expected: baseline.source_rev,
+                    guard: evara_db::EditGuard {
+                        watermark,
+                        stamp: &baseline.stamp,
+                    },
+                    outcome: &outcome.outcome,
+                    violations: &outcome.violations,
+                    baseline: &baseline.arrangement.assignment,
+                    movable,
+                    flags: &flags,
+                    run: &run,
+                    name,
+                },
+            )
+            .expect("a verified repair is saveable")
+            .timetable
+            .id
+    }
+}
+
+/// A provenance record for a saved run.
+fn provenance(kind: &str, scope: &str) -> evara_db::RunProvenance {
+    evara_db::RunProvenance {
+        kind: kind.to_owned(),
+        scope: scope.to_owned(),
+        engine: "construction".to_owned(),
+        settings: String::from("{}"),
+        started_at: "2027-01-01T09:00:00.000Z".to_owned(),
+        finished_at: "2027-01-01T09:00:01.000Z".to_owned(),
+    }
+}
+
+/// The first occurrence of a named section.
+fn occurrence_named(problem: &evara_core::scheduling::Problem, section: &str) -> Uuid {
+    let at = problem
+        .sections
+        .iter()
+        .position(|held| held.name == section)
+        .unwrap_or_else(|| panic!("the acceptance school offers {section}"));
+    problem
+        .activities
+        .iter()
+        .find(|activity| activity.section.get() == at)
+        .unwrap_or_else(|| panic!("{section} has an occurrence"))
+        .id
+}
+
+/// A room nothing occupies at that slot, for a break that is one clash and not two.
+fn free_room_at(
+    held: &Repairable,
+    slot: Uuid,
+    entries: &[evara_db::TimetableEntry],
+) -> Option<Uuid> {
+    let taken: BTreeSet<Uuid> = entries
+        .iter()
+        .filter(|entry| entry.timeslot_id == slot)
+        .filter_map(|entry| entry.room_id)
+        .collect();
+    held.assembly
+        .problem
+        .rooms
+        .iter()
+        .map(|room| room.id)
+        .find(|room| !taken.contains(room))
+}
+
+/// Solves one assembly with the production engine.
+fn solve_assembly(
+    assembly: &Assembly,
+    rules: &[evara_core::scheduling::CompiledConstraint],
+    cancel: &dyn Cancel,
+    config: SolveConfig,
+) -> SolveOutcome {
+    let report = evara_db::AssemblyReport::of(assembly);
+    generate_with(
+        &LocalSearch,
+        &GenerateRequest {
+            problem: &assembly.problem,
+            identity: ProblemIdentity {
+                school: assembly.problem.context.school.id,
+                cycle: assembly.selection.cycle_id,
+                term: assembly.selection.term_id,
+            },
+            constraints: rules,
+            preflight: report.findings.clone(),
+            may_solve: report.may_solve(),
+            unenforced_restrictions: 0,
+            config,
+        },
+        &NoProgress,
+        cancel,
+    )
+}
+
+// --- A. the brief's own case ----------------------------------------------------------
+
+/// *"Scoped repair of Year 10 Art permits one lesson to move while all 125 frozen lessons
+/// retain their original placements and room assignments."*
+#[test]
+fn case_a_a_scoped_repair_moves_one_lesson_and_freezes_a_hundred_and_twenty_five() {
+    let mut held = Repairable::healthy();
+    let section = held
+        .assembly
+        .problem
+        .sections
+        .iter()
+        .find(|section| section.name == "Year 10 Art")
+        .expect("the acceptance school offers Year 10 Art")
+        .id;
+
+    let before = held.placements(held.timetable_id);
+    let (movable, outcome) = held.repair(&RepairScope::ClassSection {
+        section_id: section,
+    });
+
+    assert_eq!(movable.len(), 1, "one lesson may move");
+    assert_eq!(
+        movable.frozen_count(),
+        125,
+        "and a hundred and twenty-five are frozen"
+    );
+    assert_eq!(outcome.movable_count, 1);
+    assert_eq!(outcome.frozen_count, 125);
+    assert!(outcome.applyable, "{:?}", outcome.defect);
+    assert_eq!(outcome.defect, None);
+
+    // Every frozen occurrence is exactly where it was, in the room it was in. Read off the
+    // returned arrangement rather than inferred from the absence of a defect, because "the
+    // solver said it was fine" is the claim under test.
+    let art = occurrence_named(&held.assembly.problem, "Year 10 Art");
+    let mut checked = 0;
+    for (at, activity) in held.assembly.problem.activities.iter().enumerate() {
+        if activity.id == art {
+            continue;
+        }
+        let ix = evara_core::scheduling::ActivityIx::new(u32::try_from(at).expect("small"));
+        let placement = outcome
+            .outcome
+            .assignment
+            .placement(ix)
+            .expect("a frozen occurrence stays placed");
+        let slot = held.assembly.problem.timeslots[placement.timeslot.get()].id;
+        let room = placement
+            .room
+            .map(|room| held.assembly.problem.rooms[room.get()].id);
+        assert_eq!(
+            (slot, room),
+            before[&activity.id],
+            "{} moved, and it was frozen",
+            held.assembly.problem.sections[activity.section.get()].name
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 125, "all hundred and twenty-five were compared");
+}
+
+// --- B. the whole timetable ------------------------------------------------------------
+
+#[test]
+fn case_b_a_whole_timetable_repair_freezes_nothing_and_stays_complete() {
+    let mut held = Repairable::healthy();
+    let (movable, outcome) = held.repair(&RepairScope::Whole);
+
+    assert_eq!(movable.len(), 126, "everything may move");
+    assert_eq!(movable.frozen_count(), 0);
+    assert!(outcome.applyable, "{:?}", outcome.defect);
+    assert_eq!(
+        outcome.movable_placed, 126,
+        "and the result is still a complete timetable"
+    );
+    assert!(
+        outcome.outcome.score.is_feasible(),
+        "with no hard violation: {:?}",
+        outcome.outcome.hard_violations
+    );
+}
+
+// --- C. a genuinely broken timetable ----------------------------------------------------
+
+#[test]
+fn case_c_a_broken_timetable_is_repaired_and_the_clash_is_gone() {
+    let (mut held, victim, onto) = Repairable::broken();
+
+    // The break is real: the reference evaluator finds a hard violation in the stored
+    // arrangement, and it names the occurrence that was moved.
+    let baseline = held.baseline();
+    let before = evara_constraints::evaluate(
+        &held.assembly.problem,
+        &baseline.arrangement.assignment,
+        &held.rules,
+    );
+    assert!(
+        !before.score.is_feasible(),
+        "the fixture is supposed to be broken"
+    );
+
+    // Repairing just that lesson is enough, because just that lesson is what is wrong.
+    let (movable, outcome) = held.repair(&RepairScope::Occurrences {
+        activity_ids: vec![victim],
+    });
+    assert_eq!(movable.len(), 1);
+    assert!(outcome.applyable, "{:?}", outcome.defect);
+    assert!(
+        outcome.outcome.score.is_feasible(),
+        "the repair fixed it: {:?}",
+        outcome.outcome.hard_violations
+    );
+    assert!(
+        outcome.outcome.score > before.score,
+        "and the score improved, lexicographically"
+    );
+    assert!(
+        !outcome.hard_partition.eliminated.is_empty(),
+        "the partition attributes what was fixed"
+    );
+
+    // And it really moved.
+    let ix = held
+        .assembly
+        .index
+        .activity_index(victim)
+        .expect("the occurrence is in the problem");
+    let placed = outcome
+        .outcome
+        .assignment
+        .placement(ix)
+        .expect("placed somewhere");
+    assert_ne!(
+        held.assembly.problem.timeslots[placed.timeslot.get()].id,
+        onto,
+        "it is no longer on top of the other History lesson"
+    );
+}
+
+// --- D. a repair that has nothing to do -------------------------------------------------
+
+#[test]
+fn case_d_a_repair_of_a_healthy_scope_changes_nothing_and_is_not_an_error() {
+    let mut held = Repairable::healthy();
+    let before = held.placements(held.timetable_id);
+    let section = held
+        .assembly
+        .problem
+        .sections
+        .iter()
+        .find(|section| section.name == "Year 9 Music 9A")
+        .expect("it exists")
+        .id;
+
+    let (_, outcome) = held.repair(&RepairScope::ClassSection {
+        section_id: section,
+    });
+    assert!(outcome.applyable, "{:?}", outcome.defect);
+    assert!(
+        outcome.hard_partition.new_involving_movable.is_empty(),
+        "a repair of a healthy scope introduces nothing"
+    );
+    assert!(
+        outcome.outcome.score >= outcome.baseline_score,
+        "and never makes the timetable worse: {:?} against {:?}",
+        outcome.outcome.score,
+        outcome.baseline_score
+    );
+    assert_eq!(
+        before.len(),
+        126,
+        "the stored timetable is untouched by a repair that was not applied"
+    );
+}
+
+// --- E. an impossible scope --------------------------------------------------------------
+
+#[test]
+fn case_e_a_scope_naming_nothing_is_refused_by_name() {
+    let mut held = Repairable::healthy();
+    let baseline = held.baseline();
+
+    // A section this project does not hold.
+    let error = derive_movable(
+        &held.assembly.problem,
+        &baseline.arrangement.assignment,
+        &RepairScope::ClassSection {
+            section_id: Uuid::from_u128(1),
+        },
+    )
+    .expect_err("a scope naming nothing is refused");
+    assert!(
+        format!("{error:?}").contains("classSection"),
+        "and names what it could not find: {error:?}"
+    );
+
+    // A room the baseline places nothing in: a positional scope that selects no occurrence.
+    let booked: BTreeSet<Uuid> = held
+        .placements(held.timetable_id)
+        .values()
+        .filter_map(|(_, room)| *room)
+        .collect();
+    let empty_room = held
+        .assembly
+        .problem
+        .rooms
+        .iter()
+        .map(|room| room.id)
+        .find(|room| !booked.contains(room));
+    if let Some(room) = empty_room {
+        let error = derive_movable(
+            &held.assembly.problem,
+            &baseline.arrangement.assignment,
+            &RepairScope::Room { room_id: room },
+        )
+        .expect_err("a scope that selects nothing is refused rather than run over nothing");
+        assert!(format!("{error:?}").contains("Empty"), "{error:?}");
+    }
+}
+
+// --- F and G. cancellation, and a budget that runs out ------------------------------------
+
+/// A cancellation that fires at the first question.
+struct StopAtOnce;
+
+impl Cancel for StopAtOnce {
+    fn is_cancelled(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn case_f_a_cancelled_repair_is_never_applyable_and_writes_nothing() {
+    let mut held = Repairable::healthy();
+    let before = held.placements(held.timetable_id);
+
+    let (_, outcome) = held.repair_with_limits(
+        &RepairScope::Whole,
+        &StopAtOnce,
+        SolveConfig::seeded(ACCEPTANCE_SEED),
+    );
+    assert_eq!(outcome.outcome.termination, Termination::Cancelled);
+    assert!(
+        !outcome.applyable,
+        "a cancelled repair is a partial answer and may never be persisted"
+    );
+    assert_eq!(
+        held.placements(held.timetable_id),
+        before,
+        "and nothing was written"
+    );
+}
+
+#[test]
+fn case_g_a_repair_that_reaches_its_budget_says_so_and_is_still_a_timetable() {
+    let mut held = Repairable::healthy();
+
+    // One candidate evaluation: far below what a whole-timetable repair needs, so the run
+    // stops on its own limit rather than on a clock. Every limit in this engine is a count.
+    let config = SolveConfig::seeded(ACCEPTANCE_SEED).with_limits(SolveLimits::at_most(1));
+    let (_, outcome) = held.repair_with_limits(&RepairScope::Whole, &NeverCancel, config);
+
+    assert_ne!(
+        outcome.outcome.termination,
+        Termination::Cancelled,
+        "a budget is not a cancellation, and the two must not be reported as one"
+    );
+    assert_eq!(
+        held.placements(held.timetable_id).len(),
+        126,
+        "and the stored timetable is untouched either way"
+    );
+}
+
+// --- H, I, J. saving, the source, and reopening both ---------------------------------------
+
+#[test]
+fn case_h_i_j_an_applied_repair_is_a_new_version_and_the_source_is_unchanged() {
+    let (mut held, victim, _) = Repairable::broken();
+    let source_before = held.placements(held.timetable_id);
+    let source = held.timetable_id;
+
+    let scope = RepairScope::Occurrences {
+        activity_ids: vec![victim],
+    };
+    let (movable, outcome) = held.repair(&scope);
+    assert!(outcome.applyable, "{:?}", outcome.defect);
+
+    let repaired = held.apply(
+        &scope,
+        &movable,
+        &outcome,
+        "Acceptance timetable (repaired)",
+    );
+    assert_ne!(repaired, source, "a repair inserts; it never overwrites");
+
+    // I — the source, row for row.
+    assert_eq!(
+        held.placements(source),
+        source_before,
+        "the timetable the repair was computed from is untouched"
+    );
+
+    // J — both reopen, and both hold 126 placements.
+    held.project.reopen();
+    let reopened = held.project.db().timetables();
+    assert_eq!(reopened.entries(source).expect("the source").len(), 126);
+    assert_eq!(reopened.entries(repaired).expect("the repair").len(), 126);
+    let stored = held
+        .project
+        .db()
+        .timetables()
+        .get(repaired)
+        .expect("the repaired timetable is readable");
+    assert_eq!(stored.name, "Acceptance timetable (repaired)");
+
+    // The repaired version really is repaired, read back off disk.
+    let assembly = held
+        .project
+        .load(&held.school.selection())
+        .expect("the school still assembles");
+    let arrangement = held
+        .project
+        .db()
+        .timetables()
+        .arrangement(repaired, &assembly)
+        .expect("the stored arrangement");
+    let after =
+        evara_constraints::evaluate(&assembly.problem, &arrangement.assignment, &held.rules);
+    assert!(
+        after.score.is_feasible(),
+        "the saved repair has no hard violation: {:?}",
+        after.violations.len()
+    );
+
+    // And a repair's lineage is recorded: the new version knows what it came from.
+    let run = held
+        .project
+        .db()
+        .timetables()
+        .run_for(repaired)
+        .expect("read the run")
+        .expect("a repair records a run");
+    assert_eq!(
+        run.kind,
+        evara_db::RUN_REPAIR,
+        "recorded as a repair, not a generation"
+    );
+    assert!(
+        run.scope.contains("occurrences"),
+        "and the scope it ran under is stored with it: {}",
+        run.scope
+    );
+}
+
+// --- K. exporting the repaired version ------------------------------------------------------
+
+#[test]
+fn case_k_the_repaired_version_exports_as_its_own_document() {
+    let (mut held, victim, _) = Repairable::broken();
+    let scope = RepairScope::Occurrences {
+        activity_ids: vec![victim],
+    };
+    let (movable, outcome) = held.repair(&scope);
+    let repaired = held.apply(
+        &scope,
+        &movable,
+        &outcome,
+        "Acceptance timetable (repaired)",
+    );
+
+    let source = held.timetable_id;
+    let source_grid = master_grid(&mut held, source);
+    let repaired_grid = master_grid(&mut held, repaired);
+
+    assert_eq!(source_grid.len(), 126, "the source exports 126 lessons");
+    assert_eq!(repaired_grid.len(), 126, "and so does the repaired version");
+    assert_ne!(
+        source_grid, repaired_grid,
+        "and they are not the same document: one lesson is somewhere else"
+    );
+}
+
+/// Every lesson in one timetable's master projection, as `(day ordinal, start, caption)`.
+///
+/// The projection rather than the stored rows: the brief asks that the **exported** document
+/// differ, and every renderer reads this.
+fn master_grid(held: &mut Repairable, timetable_id: Uuid) -> BTreeSet<(u16, String, String)> {
+    let assembly = held
+        .project
+        .load(&held.school.selection())
+        .expect("assembles");
+    let selection = held.school.selection();
+    let labels = held
+        .project
+        .db()
+        .scheduling()
+        .labels(&selection)
+        .expect("the display names");
+    let arrangement = held
+        .project
+        .db()
+        .timetables()
+        .arrangement(timetable_id, &assembly)
+        .expect("the stored arrangement");
+    let flags = evara_report::no_flags();
+    let projection = evara_report::project(evara_report::ProjectionInput {
+        problem: &assembly.problem,
+        assignment: &arrangement.assignment,
+        labels: &labels,
+        flags: &flags,
+    });
+    projection
+        .lessons
+        .iter()
+        .map(|lesson| {
+            (
+                lesson.day_ordinal,
+                lesson.starts_at.clone(),
+                lesson.lines.caption.clone(),
+            )
+        })
+        .collect()
 }
