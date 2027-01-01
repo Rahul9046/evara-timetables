@@ -178,8 +178,21 @@ pub struct DocumentHeader {
     pub timetable_rev: i64,
     /// Engine, seed, status and termination. `None` when no run is recorded.
     pub provenance: Option<RunProvenance>,
-    /// Supplied by the caller. This crate reads no clock.
+    /// When **this file** was produced. Supplied by the caller; this crate reads no clock.
+    ///
+    /// Not the same instant as [`DocumentHeader::timetable_generated_at`], and the two were
+    /// conflated under one label until the MVP acceptance walkthrough exported the same saved
+    /// revision four times and found four different values beside the words *Generated at*.
+    /// Both are worth having and neither may wear the other's name: this one says *how old
+    /// is the file on my desk*, and the other says *which timetable is it a picture of*.
     pub generated_at: String,
+    /// When the **timetable** was generated, as the stored row records it.
+    ///
+    /// `None` only for a caller with no stored row to read — a preview of a solve that has
+    /// not been saved. Never substituted with [`DocumentHeader::generated_at`]: a missing
+    /// value is a missing value, and filling it with the export time would make every
+    /// unsaved preview claim to have been generated just now.
+    pub timetable_generated_at: Option<String>,
     /// Which build composed it.
     pub app_version: String,
     /// The school's logo, when it has one and the options asked for it.
@@ -608,6 +621,27 @@ pub enum DisclosureCode {
     UnscheduledOmitted,
     /// The caller asked for the findings to be left out, and there are some.
     FindingsOmitted,
+    /// Pairs of student groups whose overlap Evara was never told about.
+    ///
+    /// **Mandatory**, and the reason the four below exist. A Findings appendix reading
+    /// *"nothing to report"* beside 36 unresolved group pairs is the exact sentence the MVP
+    /// acceptance walkthrough was handed, and it is not a true one: *no confirmed clash* and
+    /// *verified clash-free* are different statements, and a document that carries the
+    /// findings but not the disclosures says the second while meaning the first.
+    ///
+    /// Kept apart from [`DisclosureCode::Snapshot`] because it is about the *timetable* and
+    /// not about the file, and apart from the findings because a finding is something a rule
+    /// found and this is something no rule could look at.
+    IndeterminateStudentPairs,
+    /// Lessons whose room capacity was never compared, for want of an expected attendance.
+    UncheckedCapacities,
+    /// Stored availability restrictions this engine does not enforce.
+    UnenforcedRestrictions,
+    /// A day the grid no longer teaches on, which this timetable still places lessons on.
+    ///
+    /// Section 8: a placement on a closed day is surfaced, never hidden and never deleted.
+    /// The column is in the document; this is what tells the reader why.
+    ClosedDayInUse,
 }
 
 /// The entity a disclosure is about.

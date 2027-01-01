@@ -29,7 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use evara_core::scheduling::display::LabelSet;
-use evara_core::scheduling::{Problem, UnplacedCause};
+use evara_core::scheduling::{Problem, UnplacedCause, UnverifiedCounts};
 use uuid::Uuid;
 
 use crate::findings::FindingView;
@@ -60,12 +60,23 @@ pub struct DocumentIdentity {
     pub timetable_rev: i64,
     /// How it came to be, where a run is recorded.
     pub provenance: Option<RunProvenance>,
-    /// ISO-8601 UTC, supplied by the caller.
+    /// When this file is being produced. ISO-8601 UTC, supplied by the caller.
     pub generated_at: String,
+    /// When the timetable itself was generated, from its stored row. See
+    /// [`DocumentHeader::timetable_generated_at`].
+    pub timetable_generated_at: Option<String>,
     /// Which build composed it.
     pub app_version: String,
     /// The school's logo, where it has one.
     pub logo: Option<DocumentLogo>,
+    /// What this timetable could not check.
+    ///
+    /// Carried on the identity rather than derived here because it is a **stored** property
+    /// of the saved version — `timetable_evaluation` holds the four counts — and this crate
+    /// must not recompute one of them from the problem and agree with the database by
+    /// coincidence. `UnverifiedCounts::NONE` is the honest value for a caller that has none,
+    /// and is what the fixtures use.
+    pub unverified: UnverifiedCounts,
 }
 
 /// One occurrence the caller's run could not place.
@@ -195,6 +206,7 @@ pub fn compose(
     let disclosures = document_disclosures(
         identity,
         options,
+        projection,
         &sheets,
         unscheduled.len(),
         findings.len(),
@@ -215,6 +227,7 @@ pub fn compose(
             timetable_rev: identity.timetable_rev,
             provenance: identity.provenance.clone(),
             generated_at: identity.generated_at.clone(),
+            timetable_generated_at: identity.timetable_generated_at.clone(),
             app_version: identity.app_version.clone(),
             logo: if options.include_logo {
                 identity.logo.clone()
@@ -821,6 +834,96 @@ const fn kind_possessive(kind: ScopeKind) -> &'static str {
     }
 }
 
+/// What the timetable could not check, as the sentences every format must print.
+///
+/// Split out of [`document_disclosures`] because that function is a list of *filters the
+/// caller applied* and this is a list of *holes in what was checked* — different questions
+/// with different sources, and together they were over the line-count lint.
+///
+/// Mandatory, every one of them. A Findings appendix reading "nothing to report" beside 36
+/// undecided group pairs is what the MVP acceptance walkthrough was handed, and the two
+/// statements it conflates are not the same: *no confirmed clash within this school* is what
+/// Evara can say, and *verified clash-free* is what a document with no disclosures implies.
+/// `SCHEDULING-ARCHITECTURE-DECISIONS.md` §5 rule 4.
+///
+/// The counts are the **stored** ones, carried on the identity. Nothing here recomputes one.
+fn unchecked_disclosures(
+    identity: &DocumentIdentity,
+    projection: &TimetableProjection,
+) -> Vec<Disclosure> {
+    let mut out = Vec::new();
+    let unverified = &identity.unverified;
+
+    if unverified.indeterminate_student_pairs > 0 {
+        let pairs = usize::try_from(unverified.indeterminate_student_pairs).unwrap_or(usize::MAX);
+        out.push(Disclosure {
+            code: DisclosureCode::IndeterminateStudentPairs,
+            message: format!(
+                "{pairs} pair(s) of student groups may share students and Evara has not been \
+                 told whether they do, so lessons for a pair that does may appear at the same \
+                 time in this document. This timetable has no confirmed clash; it is not \
+                 verified clash-free. Answering \"do its subdivisions share students?\" on the \
+                 parent groups, under Student groups, is what settles it."
+            ),
+            is_mandatory: true,
+            entity: None,
+            count: Some(pairs),
+        });
+    }
+    if unverified.unchecked_capacities > 0 {
+        let lessons = usize::try_from(unverified.unchecked_capacities).unwrap_or(usize::MAX);
+        out.push(Disclosure {
+            code: DisclosureCode::UncheckedCapacities,
+            message: format!(
+                "{lessons} lesson(s) have no expected attendance recorded, so no room \
+                 capacity was compared for them."
+            ),
+            is_mandatory: true,
+            entity: None,
+            count: Some(lessons),
+        });
+    }
+    if unverified.unenforced_restrictions > 0 {
+        let rules = usize::try_from(unverified.unenforced_restrictions).unwrap_or(usize::MAX);
+        out.push(Disclosure {
+            code: DisclosureCode::UnenforcedRestrictions,
+            message: format!(
+                "{rules} stored availability restriction(s) are of a kind this engine does \
+                 not yet enforce, so this timetable was checked against less than the school \
+                 entered."
+            ),
+            is_mandatory: true,
+            entity: None,
+            count: Some(rules),
+        });
+    }
+
+    // A column the grid no longer teaches on, which this timetable still uses. The days are
+    // in the document either way — `applicable_days` keeps a day a lesson is placed on — and
+    // this is what stops the reader taking the column for an ordinary one.
+    let closed: Vec<&str> = projection
+        .days
+        .iter()
+        .filter(|day| !day.is_teaching && day.has_placements)
+        .map(|day| day.label.as_str())
+        .collect();
+    if !closed.is_empty() {
+        out.push(Disclosure {
+            code: DisclosureCode::ClosedDayInUse,
+            message: format!(
+                "This timetable places lessons on {}, which the school's grid no longer holds \
+                 teaching periods for. Those columns are kept so the lessons are visible.",
+                closed.join(", ")
+            ),
+            is_mandatory: true,
+            entity: None,
+            count: Some(closed.len()),
+        });
+    }
+
+    out
+}
+
 /// The document-wide disclosures, mandatory ones first.
 #[allow(
     clippy::too_many_arguments,
@@ -831,6 +934,7 @@ const fn kind_possessive(kind: ScopeKind) -> &'static str {
 fn document_disclosures(
     identity: &DocumentIdentity,
     options: &OutputOptions,
+    projection: &TimetableProjection,
     sheets: &[OutputSheet],
     unscheduled: usize,
     findings: usize,
@@ -849,6 +953,8 @@ fn document_disclosures(
         entity: None,
         count: None,
     }];
+
+    out.extend(unchecked_disclosures(identity, projection));
 
     // Every sheet's mandatory sentences reach the cover as well, deduplicated: §9.3 asks for
     // the cross-campus sentence on the cover "when any selected entity is shared", and a

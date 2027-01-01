@@ -297,6 +297,32 @@
   color: var(--pv-faint);
 }
 
+/*
+ * A heading stays with what it heads.
+ *
+ * The MVP acceptance walkthrough found the second day group's heading — *Friday to Sunday* —
+ * alone at the foot of a page, with its table starting on the next one. `break-after: avoid`
+ * is the standard remedy and the only one that does not involve guessing at heights: it asks
+ * the fragmenter not to place a break immediately after the box, which moves the heading
+ * forward with its table rather than moving the table back.
+ *
+ * Declared in both spellings, as everything else about pagination in this file is. Blink
+ * honours the modern one; the legacy property is harmless where it is not read, and this
+ * stylesheet is rendered by two engines whose agreement is not assumed anywhere else either.
+ *
+ * It is an *avoid*, not a guarantee — a heading at the very bottom of a page with a table
+ * taller than a page after it has nowhere better to go, and the fragmenter will break anyway
+ * rather than lose content. That is the correct failure and it is why the repeating table
+ * head exists.
+ */
+.pvSheet > h2,
+.pvPanel > h3,
+.pvDayGroup > h4,
+.pvScopeMeta {
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
 /* ------------------------------------------------------------------ the grid */
 
 .pvGrid {
@@ -623,4 +649,54 @@
     break-after: auto;
     page-break-after: auto;
   }
+}
+
+
+/* ------------------------------------------------------- what a reader must see first
+ *
+ * The mandatory disclosures, on the first page rather than after the grids.
+ *
+ * They used to be last, and the reasoning was sound for a one-page document: they are what
+ * the page should leave a reader with. On the acceptance dataset's master grid the last page
+ * was page eleven, which is not where an operational warning belongs — section 11.14 asks for
+ * them to stay visible in the printed output, and a sentence nobody reaches is not visible.
+ *
+ * So the mandatory ones are lifted to the top and the rest stay at the end. Nothing is
+ * duplicated and nothing is dropped: `PrintDocument` partitions the one list.
+ */
+.pvUpfront {
+  margin: 0 0 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--pv-rule-strong);
+  border-left-width: 3px;
+  font-size: 0.85em;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.pvUpfront > h2 {
+  margin: 0 0 4px;
+  font-size: 0.95em;
+}
+
+.pvUpfront p {
+  margin: 0 0 3px;
+}
+
+.pvUpfront p:last-child {
+  margin-bottom: 0;
+}
+
+/*
+ * Engine, seed and build: kept, and set as a footnote rather than as the document's third
+ * line. Section 11.16 asks for unwanted internal technical information to come out of the
+ * main school-facing document, and section 10D asks for the provenance to be preserved —
+ * which together mean demoted, not deleted.
+ */
+.pvProvenance {
+  margin: 12px 0 0;
+  padding-top: 5px;
+  border-top: 1px solid var(--pv-rule);
+  font-size: 0.72em;
+  color: var(--pv-faint);
 }

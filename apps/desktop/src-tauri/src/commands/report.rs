@@ -484,8 +484,14 @@ fn read(state: &AppState, id: Uuid) -> SetupResult<Inputs> {
             termination: run.termination.clone(),
         }),
         generated_at: evara_db::now_iso8601(),
+        timetable_generated_at: Some(timetable.generated_at.clone()),
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
         logo,
+        // The stored counts, read off the timetable row rather than recomputed. Every
+        // format renders these as mandatory disclosures: a Findings appendix saying
+        // "nothing to report" beside undecided group pairs is the conflation ADR 0032
+        // rule 4 exists to prevent.
+        unverified: timetable.unverified(),
     };
 
     let unscheduled = stored_unscheduled

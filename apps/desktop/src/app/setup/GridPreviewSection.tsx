@@ -570,15 +570,33 @@ function StatusPanel(props: { grid: GridPreview; excluding: boolean }) {
                 } excluded`}
           </p>
         </div>
+        {/*
+          Per day and per cycle, side by side.
+
+          The acceptance walkthrough could read *30 teaching slots* off this panel and could
+          not answer "out of how many periods a day?" without counting the grid's rows. The
+          two are a multiplication a reader should not have to do, and the per-day figure is
+          the one a school actually states about itself: *six periods and two breaks*.
+        */}
         <div>
-          <dt>Teaching slots</dt>
-          <dd>{figures.teaching}</dd>
-          <p className="hint">Where a lesson can go</p>
+          <dt>Teaching periods a day</dt>
+          <dd>{figures.teachingPerDay}</dd>
+          <p className="hint">{figures.teaching} across the cycle</p>
         </div>
         <div>
-          <dt>Break slots</dt>
-          <dd>{figures.breaks}</dd>
-          <p className="hint">Breaks, registration and the like</p>
+          <dt>Breaks a day</dt>
+          <dd>{figures.breaksPerDay}</dd>
+          <p className="hint">
+            {figures.breaks} across the cycle: breaks, registration and the like
+          </p>
+        </div>
+        <div>
+          <dt>Slots in the grid</dt>
+          <dd>{figures.total}</dd>
+          <p className="hint">
+            {figures.days} {figures.days === 1 ? "day" : "days"} x {figures.periods}{" "}
+            {figures.periods === 1 ? "period" : "periods"}
+          </p>
         </div>
         <div>
           <dt>Slots existing</dt>
@@ -596,17 +614,25 @@ function StatusPanel(props: { grid: GridPreview; excluding: boolean }) {
 }
 
 /**
- * The five figures the status panel reports.
+ * The figures the status panel reports.
  *
  * Arithmetic over the projection the backend already sent, not a second opinion about it:
  * `days` is the axis the backend narrowed to the working week, and `isTeaching` is the
  * period's own kind, carried on cells that do not exist yet precisely so a missing teaching
  * slot can be told from a missing break.
+ *
+ * The per-day pair comes from `grid.periods` rather than from dividing the per-cycle figure
+ * by the number of days. One preview is one bell schedule (`period_structure_id`), so its
+ * period list *is* the day, and a division would be a guess that happened to be right until
+ * the first grid with a gap in it.
  */
 function countsOf(grid: GridPreview): {
   days: number;
+  periods: number;
   teaching: number;
+  teachingPerDay: number;
   breaks: number;
+  breaksPerDay: number;
   existing: number;
   missing: number;
   total: number;
@@ -617,10 +643,14 @@ function countsOf(grid: GridPreview): {
     if (cell.isTeaching) teaching += 1;
     if (cell.timeslotId !== null) existing += 1;
   }
+  const teachingPerDay = grid.periods.filter((period) => period.kind === "TEACHING").length;
   return {
     days: grid.days.length,
+    periods: grid.periods.length,
     teaching,
+    teachingPerDay,
     breaks: grid.cells.length - teaching,
+    breaksPerDay: grid.periods.length - teachingPerDay,
     existing,
     missing: grid.cells.length - existing,
     total: grid.cells.length,

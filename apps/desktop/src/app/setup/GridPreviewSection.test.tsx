@@ -285,10 +285,75 @@ describe("the grid preview", () => {
 
     await screen.findByText("Day A");
     expect(figure("Working days")).toBe("2");
-    expect(figure("Teaching slots")).toBe("2");
-    expect(figure("Break slots")).toBe("2");
+    // Per day, which is the figure a school states about itself, and which the panel used to
+    // leave the reader to divide out.
+    expect(figure("Teaching periods a day")).toBe("1");
+    expect(figure("Breaks a day")).toBe("1");
+    expect(figure("Slots in the grid")).toBe("4");
     expect(figure("Slots existing")).toBe("2");
     expect(figure("Slots missing")).toBe("2");
+  });
+
+  it("states the acceptance campus's shape as the school states it", async () => {
+    // The MVP acceptance dataset: five working days, six teaching periods and two breaks a
+    // day, so thirty teaching slots, ten breaks and forty slots in all. Every one of those
+    // six numbers was a number the walkthrough had to work out by counting rows.
+    const periods = [
+      period("p1", 1, "1"),
+      period("p2", 2, "2"),
+      breakPeriod("p3", 3, "Break"),
+      period("p4", 4, "3"),
+      period("p5", 5, "4"),
+      breakPeriod("p6", 6, "Lunch"),
+      period("p7", 7, "5"),
+      period("p8", 8, "6"),
+    ];
+    const days = ["day-1", "day-2", "day-3", "day-4", "day-5"];
+    route({
+      ...BASE,
+      setup_cycle_day_list: () =>
+        days.map((id, at) => ({
+          id,
+          cycleId: "cycle-1",
+          ordinal: at + 1,
+          label: `Day ${at + 1}`,
+          weekdayHint: null,
+          createdAt: "2027-01-01T00:00:00.000Z",
+          updatedAt: "2027-01-01T00:00:00.000Z",
+          rev: 1,
+        })),
+      setup_grid_preview: () =>
+        preview({
+          days: days.map((id, at) => ({
+            id,
+            cycleId: "cycle-1",
+            ordinal: at + 1,
+            label: `Day ${at + 1}`,
+            weekdayHint: null,
+            createdAt: "2027-01-01T00:00:00.000Z",
+            updatedAt: "2027-01-01T00:00:00.000Z",
+            rev: 1,
+          })),
+          periods,
+          cells: days.flatMap((day) =>
+            periods.map((one, at) =>
+              cell(day, one.id, `slot-${day}-${one.id}`, {
+                isTeaching: at !== 2 && at !== 5,
+              }),
+            ),
+          ),
+          counts: { preserved: 40, created: 0, orphaned: 0, refreshed: 40 },
+        }),
+    });
+    await showGrid();
+
+    await screen.findByText("Day 1");
+    expect(figure("Working days")).toBe("5");
+    expect(figure("Teaching periods a day")).toBe("6");
+    expect(figure("Breaks a day")).toBe("2");
+    expect(figure("Slots in the grid")).toBe("40");
+    expect(figure("Slots existing")).toBe("40");
+    expect(figure("Slots missing")).toBe("0");
   });
 
   it("says the grid is not finished when cells are missing", async () => {

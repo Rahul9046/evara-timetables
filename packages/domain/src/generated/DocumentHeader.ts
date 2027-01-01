@@ -35,9 +35,24 @@ timetableRev: number,
  */
 provenance: RunProvenance | null, 
 /**
- * Supplied by the caller. This crate reads no clock.
+ * When **this file** was produced. Supplied by the caller; this crate reads no clock.
+ *
+ * Not the same instant as [`DocumentHeader::timetable_generated_at`], and the two were
+ * conflated under one label until the MVP acceptance walkthrough exported the same saved
+ * revision four times and found four different values beside the words *Generated at*.
+ * Both are worth having and neither may wear the other's name: this one says *how old
+ * is the file on my desk*, and the other says *which timetable is it a picture of*.
  */
 generatedAt: string, 
+/**
+ * When the **timetable** was generated, as the stored row records it.
+ *
+ * `None` only for a caller with no stored row to read — a preview of a solve that has
+ * not been saved. Never substituted with [`DocumentHeader::generated_at`]: a missing
+ * value is a missing value, and filling it with the export time would make every
+ * unsaved preview claim to have been generated just now.
+ */
+timetableGeneratedAt: string | null, 
 /**
  * Which build composed it.
  */

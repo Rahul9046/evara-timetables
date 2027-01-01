@@ -54,7 +54,7 @@ use super::{
     BulkShape, CellLesson, DocumentRenderer, OutputCell, OutputCellKind, OutputDocument,
     OutputError, OutputPanel, OutputSheet,
 };
-use crate::projection::{PinReason, ProjectedPeriod};
+use crate::projection::{PinReason, ProjectedPeriod, ScopeKind};
 
 /// The cover sheet's name.
 const COVER: &str = "Cover";
@@ -396,6 +396,9 @@ fn cover(
 
     // Every disclosure, mandatory ones included. No option can clear one: an option to hide
     // a disclosure would be an option to produce a misleading document (§9.3).
+    //
+    // Above the provenance block on purpose: *what this document does not tell you* is the
+    // part a reader has to see, and the seed is the part they will never look for.
     if !document.disclosures.is_empty() {
         row += 1;
         worksheet.write_string_with_format(
@@ -408,6 +411,18 @@ fn cover(
         for disclosure in &document.disclosures {
             worksheet.write_string(row, 0, text(&disclosure_code_key(disclosure.code)))?;
             worksheet.write_string_with_format(row, 1, text(&disclosure.message), &styles.note)?;
+            row += 1;
+        }
+    }
+
+    // Where this document came from, kept and demoted. See `cover_provenance`.
+    {
+        row += 1;
+        worksheet.write_string_with_format(row, 0, "How it was produced", &styles.label)?;
+        row += 1;
+        for (name, value) in cover_provenance(document) {
+            worksheet.write_string_with_format(row, 0, &name, &styles.note)?;
+            worksheet.write_string_with_format(row, 1, text(&value), &styles.note)?;
             row += 1;
         }
     }
@@ -446,26 +461,27 @@ fn cover_facts(document: &OutputDocument, per_entity: bool) -> Vec<(String, Stri
                 .unwrap_or_else(|| "whole year".to_owned()),
         ),
         ("Timetable".to_owned(), header.timetable_name.clone()),
-        ("Timetable id".to_owned(), header.timetable_id.to_string()),
         ("Revision".to_owned(), header.timetable_rev.to_string()),
-        ("Generated at".to_owned(), header.generated_at.clone()),
-        ("Evara version".to_owned(), header.app_version.clone()),
     ];
-    if let Some(run) = &header.provenance {
-        facts.push(("Engine".to_owned(), run.engine.clone()));
-        facts.push(("Seed".to_owned(), run.seed.to_string()));
-        facts.push(("Run status".to_owned(), run.status.clone()));
-        facts.push(("Stopped because".to_owned(), run.termination.clone()));
+
+    // The two instants, named apart. Four exports of one saved revision used to show four
+    // different values under one heading, which is section 10E's defect: the label said
+    // *Generated at* and the value was when the **file** was written.
+    if let Some(when) = &header.timetable_generated_at {
+        facts.push(("Timetable generated".to_owned(), when.clone()));
     }
+    facts.push(("This file produced".to_owned(), header.generated_at.clone()));
 
     // What was asked for, so a short document can be matched to the selection that produced
-    // it rather than read as a timetable with pieces missing.
+    // it rather than read as a timetable with pieces missing. The view is named in the
+    // reader's words -- *teachers*, not `teacher` -- because `scope_kind_key` is a wire key
+    // and section 10H asks for the internal vocabulary to stay off school-facing pages.
     let options = &document.options;
     facts.push((
         "View".to_owned(),
         format!(
             "{} ({})",
-            scope_kind_key(options.scope_kind),
+            kind_words(options.scope_kind),
             if options.scope_ids.is_empty() {
                 "every one".to_owned()
             } else {
@@ -489,8 +505,13 @@ fn cover_facts(document: &OutputDocument, per_entity: bool) -> Vec<(String, Stri
             format!("{} of the cycle", options.day_ordinals.len())
         },
     ));
+    // "Entities in this file" named nothing a school recognises. The count is the same
+    // number; the noun is now whichever one the view is about.
     facts.push((
-        "Entities in this file".to_owned(),
+        format!(
+            "{} in this file",
+            capitalise_first(kind_words(options.scope_kind))
+        ),
         document.sheets.len().to_string(),
     ));
     facts.push((
@@ -503,6 +524,54 @@ fn cover_facts(document: &OutputDocument, per_entity: bool) -> Vec<(String, Stri
     ));
 
     facts
+}
+
+/// The provenance facts: true, useful when something has gone wrong, and noise otherwise.
+///
+/// Split out of [`cover_facts`] rather than dropped. Section 10D asks for raw identifiers,
+/// engine labels and seed values to stop being ordinary school-facing content and for the
+/// provenance to be **preserved in an appropriate metadata section**, which is both halves of
+/// one instruction: a support question, a bug report and a reproduction all need the seed and
+/// the build, and a head of timetabling reading a cover sheet needs none of them above the
+/// fold.
+fn cover_provenance(document: &OutputDocument) -> Vec<(String, String)> {
+    let header = &document.header;
+    let mut facts = vec![
+        ("Timetable id".to_owned(), header.timetable_id.to_string()),
+        ("Evara version".to_owned(), header.app_version.clone()),
+    ];
+    if let Some(run) = &header.provenance {
+        facts.push(("Engine".to_owned(), run.engine.clone()));
+        facts.push(("Seed".to_owned(), run.seed.to_string()));
+        facts.push(("Run status".to_owned(), run.status.clone()));
+        facts.push(("Stopped because".to_owned(), run.termination.clone()));
+    }
+    facts
+}
+
+/// The plural noun a reader uses for one scope kind.
+///
+/// `kind_word` in `compose.rs` answers the same question for the sentences composed there.
+/// Two call sites, one vocabulary: if they ever disagree the document contradicts its own
+/// cover.
+const fn kind_words(kind: ScopeKind) -> &'static str {
+    match kind {
+        ScopeKind::Section => "class sections",
+        ScopeKind::Group => "student groups",
+        ScopeKind::Teacher => "teachers",
+        ScopeKind::Room => "rooms",
+        ScopeKind::Student => "students",
+        ScopeKind::Master => "the whole school",
+    }
+}
+
+/// `teachers` -> `Teachers`, for a label that begins a line.
+fn capitalise_first(value: &str) -> String {
+    let mut chars = value.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+    }
 }
 
 /// The sentence the cover carries about its own shape. §8.3's visible half.
@@ -661,11 +730,15 @@ fn grid_block(
             text(&day.label),
             &styles.heading,
         )?;
-        worksheet.set_column_width(column, 34)?;
+        worksheet.set_column_width(column, DAY_COLUMN_WIDTH)?;
     }
     // The day header repeats on every printed page, and stays put while scrolling.
     worksheet.set_freeze_panes(header_row + 1, 2)?;
     worksheet.set_repeat_rows(header_row, header_row)?;
+
+    // Measured before anything is written, because a merged cell's requirement is spread
+    // over rows this loop has not reached yet.
+    let heights = panel_row_heights(panel, document);
 
     for (at, period) in panel.periods.iter().enumerate() {
         let row = header_row + 1 + u32::try_from(at).unwrap_or(0);
@@ -676,7 +749,7 @@ fn grid_block(
             format!("{}\u{2013}{}", period.starts_at, period.ends_at),
             &styles.gutter,
         )?;
-        worksheet.set_row_height(row, row_height(document.options.detail))?;
+        worksheet.set_row_height(row, heights.get(at).copied().unwrap_or(LINE_POINTS))?;
 
         for (column_at, day) in panel.days.iter().enumerate() {
             let column = day_column(column_at);
@@ -695,13 +768,121 @@ fn day_column(at: usize) -> u16 {
     u16::try_from(at + 2).unwrap_or(u16::MAX)
 }
 
-/// How tall a row is, at the detail the caller asked for.
-fn row_height(detail: crate::projection::CellDetail) -> f64 {
+/// The column width every day column is set to, in Excel's character units.
+///
+/// Named rather than repeated, because [`wrapped_lines`] has to divide by the same number
+/// the column was actually set to. A row height computed against a width the sheet does not
+/// use is the defect this constant exists to prevent a second time.
+const DAY_COLUMN_WIDTH: f64 = 34.0;
+
+/// The same width as a character count, for [`wrapped_lines`].
+///
+/// Two constants for one number so that neither a float comparison nor a lossy cast is
+/// needed: the column is set in Excel's own units, which happen to be characters, and the
+/// wrap calculation is integer division. A test asserts they agree.
+const DAY_COLUMN_CHARS: usize = 34;
+
+/// How tall one line of cell text is, in points.
+///
+/// The workbook's body font at its default size. `rust_xlsxwriter` gives no text-measuring
+/// API -- it writes a file and never lays one out -- so a height has to be computed from the
+/// character count, and this is the conversion that does it.
+const LINE_POINTS: f64 = 13.5;
+
+/// The tallest a grid row may be made, in points.
+///
+/// Excel's own maximum is 409. Stopping short of it is deliberate: a cell needing more than
+/// this holds so many simultaneous lessons that a taller row would not make it readable
+/// either, and an enormous row would push every other row off the page. The content is still
+/// **all there** -- nothing is truncated, which section 10B forbids -- it is the row that
+/// stops growing, and Excel's own scroll reaches the rest.
+const MAX_ROW_POINTS: f64 = 300.0;
+
+/// The floor for a row at each detail level: what an empty row still looks like.
+pub(super) fn base_row_height(detail: crate::projection::CellDetail) -> f64 {
     match detail {
         crate::projection::CellDetail::Compact => 20.0,
         crate::projection::CellDetail::Standard => 46.0,
         crate::projection::CellDetail::Full => 76.0,
     }
+}
+
+/// How many wrapped lines a piece of cell text needs in a column of [`DAY_COLUMN_WIDTH`].
+///
+/// Explicit newlines first -- the cell text joins its occupants with one -- then each segment
+/// wrapped against the column. `chars().count()` rather than `len()`, because a subject name
+/// with an accent in it is not two characters wide.
+fn wrapped_lines(value: &str) -> usize {
+    // Integer arithmetic throughout: a character count and a column width are both counts,
+    // and `usize -> f64 -> ceil -> usize` is a cast the lints refuse on a 64-bit target for
+    // a good reason. `div_ceil` is the same answer with none of that.
+    value
+        .split('\n')
+        .map(|segment| segment.chars().count().div_ceil(DAY_COLUMN_CHARS).max(1))
+        .sum::<usize>()
+        .max(1)
+}
+
+/// How tall each period row of one panel has to be for its cells to be readable.
+///
+/// # The defect this replaces
+///
+/// Every row was `base_row_height(detail)` -- 46 points at Standard, which is the "rows of
+/// approximately 45.75 points" the MVP acceptance walkthrough measured. That is right for a
+/// cell holding one lesson and wrong for a master grid, where a cell holds **every** lesson
+/// running in that period: the walkthrough found cells with seven, and six of them were
+/// painted outside the row. The data was in the file and a reader could not see it.
+///
+/// # Why a merged cell divides rather than claims
+///
+/// A double period drawn as one merged block over two rows has twice the vertical space
+/// available to it, so it needs each of its rows to be half its requirement and not all of
+/// it. Charging the full height to the first row would make every double period's row twice
+/// as tall as it needs to be, which is the same unreadable sheet from the other direction.
+///
+/// The text measured here is **the text that is written**, produced by the same `cell_text`
+/// the writer calls, so the measurement and the content cannot drift.
+pub(super) fn panel_row_heights(panel: &super::OutputPanel, document: &OutputDocument) -> Vec<f64> {
+    let base = base_row_height(document.options.detail);
+    let mut heights = vec![base; panel.periods.len()];
+
+    for (at, period) in panel.periods.iter().enumerate() {
+        for day in &panel.days {
+            let Some(cell) = panel.cell(day.ordinal, period.ordinal) else {
+                continue;
+            };
+            if cell.kind == OutputCellKind::Continuation || cell.lessons.is_empty() {
+                continue;
+            }
+            let merged = cell.rows > 1;
+            let mut lines = 0_usize;
+            if matches!(
+                cell.kind,
+                OutputCellKind::Pinned {
+                    reason: PinReason::Conflict
+                }
+            ) {
+                lines += 1;
+            }
+            for lesson in &cell.lessons {
+                lines += wrapped_lines(&cell_text(lesson, document, merged));
+            }
+            // A little breathing room above and below the text, which is what a cell with
+            // its content flush against the border reads as clipped even when it is not.
+            // `u32 -> f64` is exact; `usize -> f64` is what the lints refuse, and a cell
+            // with more than four billion lines of text is not a case this has to serve.
+            let needed =
+                f64::from(u32::try_from(lines).unwrap_or(u32::MAX)).mul_add(LINE_POINTS, 6.0);
+            let spread = f64::from(cell.rows.max(1));
+            let per_row = (needed / spread).min(MAX_ROW_POINTS);
+            for row in at..(at + cell.rows as usize).min(heights.len()) {
+                if per_row > heights[row] {
+                    heights[row] = per_row;
+                }
+            }
+        }
+    }
+    heights
 }
 
 /// One cell: every occupant, and a merge only where the document gave one.
@@ -733,6 +914,12 @@ fn write_cell(
         return Ok(());
     }
 
+    // Whether this cell covers every period its occurrence occupies. True exactly when the
+    // document gave it a span, which `lay_out` grants only to a lesson that is alone in every
+    // cell it occupies and contiguous in this axis -- so a merged cell holds one lesson and
+    // holds all of it.
+    let merged = cell.rows > 1;
+
     // Every occupant, in the panel's order, separated so two lessons in one cell read as two
     // things. **Nothing is discarded to make a table render** (§4.4).
     let mut parts: Vec<String> = Vec::with_capacity(cell.lessons.len());
@@ -748,7 +935,7 @@ fn write_cell(
         ));
     }
     for lesson in &cell.lessons {
-        parts.push(cell_text(lesson, document));
+        parts.push(cell_text(lesson, document, merged));
     }
     let value = parts.join("\n");
 
@@ -765,7 +952,10 @@ fn write_cell(
 }
 
 /// One occurrence's text in a grid cell, at the caller's detail level.
-fn cell_text(lesson: &CellLesson, document: &OutputDocument) -> String {
+///
+/// `merged` says whether the cell this text is going into spans every period the occurrence
+/// occupies. See [`continuation_suffix`] for why that changes what is written.
+fn cell_text(lesson: &CellLesson, document: &OutputDocument, merged: bool) -> String {
     let mut out = String::new();
     // A marker, not only a shade: `LessonFlags` reach the text so a monochrome print and a
     // screen reader both carry them.
@@ -778,15 +968,40 @@ fn cell_text(lesson: &CellLesson, document: &OutputDocument) -> String {
     // The canonical caption. `CellLines::one_line` is the one implementation, shared with the
     // screen and the printed page.
     out.push_str(&lesson.lines.one_line(document.options.detail));
-    if lesson.parts > 1 {
-        let _ = write!(out, " ({} of {})", lesson.part, lesson.parts);
-    }
+    out.push_str(&continuation_suffix(lesson, merged));
     if let Some(defect) = lesson.defect
         && !defect.is_sound()
     {
         let _ = write!(out, " [{}]", defect.key());
     }
     out
+}
+
+/// What a multi-period occurrence adds to its caption, which depends on how it is drawn.
+///
+/// # Why a merged double period must not say "(1 of 2)"
+///
+/// `(part of parts)` exists for the case a merge could not be given: a broken run, or a cell
+/// shared with another lesson. There, the occurrence appears in two separate cells and the
+/// reader needs to be told they are one lesson and which half they are looking at.
+///
+/// A **merged** block is the opposite situation. The cell already spans both period rows, so
+/// the reader can see it is one lesson occupying two periods — and "(1 of 2)" then reads as
+/// *this is only the first half, the other is somewhere else*, which is exactly wrong. The
+/// MVP acceptance walkthrough reported all eighteen double periods that way.
+///
+/// So a merged block says how long it is, once, and a split one keeps the part numbers. Both
+/// are more information than the old single form, not less: nothing is dropped, and the
+/// duration is now stated rather than left to be counted off the row headings.
+pub(super) fn continuation_suffix(lesson: &CellLesson, merged: bool) -> String {
+    if lesson.parts <= 1 {
+        return String::new();
+    }
+    if merged {
+        format!(" ({} periods)", lesson.parts)
+    } else {
+        format!(" ({} of {})", lesson.part, lesson.parts)
+    }
 }
 
 // =======================================================================================
@@ -973,4 +1188,58 @@ fn findings(
 /// read as a formula by the reader that opens it, and a school's copy of Excel is the reader.
 fn text(value: &str) -> String {
     defuse_formula(value).into_owned()
+}
+
+#[cfg(test)]
+mod height_tests {
+    use super::*;
+
+    #[test]
+    fn the_two_spellings_of_the_column_width_agree() {
+        // One number, two types, because one is written into the sheet and the other divides
+        // a character count. A test rather than a cast.
+        assert!(
+            (DAY_COLUMN_WIDTH - f64::from(u32::try_from(DAY_COLUMN_CHARS).unwrap())).abs()
+                < f64::EPSILON
+        );
+    }
+
+    #[test]
+    fn a_line_that_fits_the_column_is_one_line() {
+        assert_eq!(wrapped_lines("Year 9 Mathematics 9A"), 1);
+    }
+
+    #[test]
+    fn a_line_longer_than_the_column_wraps() {
+        // 34 characters is the column; 35 is two lines, and 70 is three with the remainder.
+        assert_eq!(wrapped_lines(&"x".repeat(34)), 1);
+        assert_eq!(wrapped_lines(&"x".repeat(35)), 2);
+        assert_eq!(wrapped_lines(&"x".repeat(68)), 2);
+        assert_eq!(wrapped_lines(&"x".repeat(69)), 3);
+    }
+
+    #[test]
+    fn explicit_newlines_are_counted_before_wrapping() {
+        // Seven simultaneous lessons in one master-grid cell: seven joined lines, and the
+        // defect was a row 46 points tall holding all of them.
+        let seven = (0..7)
+            .map(|_| "Year 9 Mathematics 9A")
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(wrapped_lines(&seven), 7);
+    }
+
+    #[test]
+    fn an_empty_value_still_occupies_a_line() {
+        // A row is never computed as zero high: `max(1)` is what stops an empty cell
+        // producing a row of six points of padding and nothing else.
+        assert_eq!(wrapped_lines(""), 1);
+    }
+
+    #[test]
+    fn a_multibyte_caption_is_measured_in_characters_and_not_bytes() {
+        // Thirty-four accented characters fit the column; measured as bytes they would be
+        // sixty-eight and would wrongly claim a second line.
+        assert_eq!(wrapped_lines(&"é".repeat(34)), 1);
+    }
 }

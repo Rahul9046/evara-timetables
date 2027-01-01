@@ -57,6 +57,7 @@ import type {
   UnscheduledLine,
 } from "@evara/domain";
 
+import { formatInstant } from "../instants";
 import {
   cellAt,
   cellsByPosition,
@@ -438,12 +439,17 @@ function Findings(props: { findings: readonly DocumentFinding[] }) {
  * A mandatory disclosure is prefixed in the **markup**, so losing the stylesheet loses the
  * emphasis and not the fact. No option clears one; there is nothing here that could.
  */
-function Disclosures(props: { disclosures: readonly Disclosure[]; title: string }) {
-  const { disclosures, title } = props;
+function Disclosures(props: {
+  disclosures: readonly Disclosure[];
+  title: string;
+  /** Extra class, for the copy that sits above the grids rather than after them. */
+  className?: string;
+}) {
+  const { disclosures, title, className } = props;
   if (disclosures.length === 0) return null;
 
   return (
-    <section className="pvDisclosures">
+    <section className={className === undefined ? "pvDisclosures" : `pvDisclosures ${className}`}>
       <h3>{title}</h3>
       {disclosures.map((disclosure, at) => (
         <p key={`${disclosure.code}-${at}`} data-disclosure={disclosure.code}>
@@ -583,18 +589,35 @@ export function PrintDocument(props: { document: OutputDocument }) {
             {header.termName === null ? "" : ` · ${header.termName}`} · revision{" "}
             {header.timetableRev}
           </p>
+          {/*
+            Two instants, named apart and written for a person.
+            `2027-01-01T09:14:22.418Z` is a correct value and an unreadable one, and printing
+            the export's instant under the word *Generated* made four prints of one saved
+            revision look like four timetables. Section 10E and section 11.15.
+          */}
           <p>
-            Generated {header.generatedAt} by Evara {header.appVersion}
-            {provenance === null ? null : (
-              <>
-                {" "}
-                · {provenance.engine}, seed {provenance.seed}, {provenance.status},{" "}
-                {provenance.termination}
-              </>
-            )}
+            {header.timetableGeneratedAt === null
+              ? null
+              : `Timetable generated ${formatInstant(header.timetableGeneratedAt)} · `}
+            Printed {formatInstant(header.generatedAt)}
           </p>
         </div>
       </header>
+
+      {/*
+        What a reader must see, on the first page.
+
+        The mandatory disclosures used to be at the end, which is right for a one-page
+        teacher sheet and wrong for an eleven-page master grid: the unresolved student
+        overlap warning was on the last page of the acceptance dataset's print, which is to
+        say nowhere. The list is **partitioned**, not duplicated — the advisory ones are
+        still at the end, where they started.
+      */}
+      <Disclosures
+        disclosures={doc.disclosures.filter((one) => one.isMandatory)}
+        title="Please read"
+        className="pvUpfront"
+      />
 
       {doc.sheets.length === 0 ? (
         <p className="pvNothing" data-state="noSheets">
@@ -612,7 +635,24 @@ export function PrintDocument(props: { document: OutputDocument }) {
 
       <Unscheduled unscheduled={doc.unscheduled} />
       <Findings findings={doc.findings} />
-      <Disclosures disclosures={doc.disclosures} title="Please read" />
+      {/* The advisory half. The mandatory half is on the first page, above. */}
+      <Disclosures
+        disclosures={doc.disclosures.filter((one) => !one.isMandatory)}
+        title="Also worth knowing"
+      />
+
+      {/*
+        Engine, seed and build: a footnote, because section 11.16 asks for internal technical
+        information to come out of the main school-facing document and section 10D asks for
+        the provenance to be preserved. Both are satisfied by moving it, and only one of them
+        by deleting it.
+      */}
+      <p className="pvProvenance">
+        Evara {header.appVersion}
+        {provenance === null
+          ? null
+          : ` · ${provenance.engine} · seed ${provenance.seed} · ${provenance.status} · ${provenance.termination}`}
+      </p>
     </div>
   );
 }

@@ -755,12 +755,32 @@ describe("the document heading", () => {
     expect(head?.textContent).toContain("revision 7");
   });
 
-  it("carries the provenance the run recorded", () => {
+  it("carries the provenance the run recorded, as a footnote rather than a heading", () => {
+    // Moved, not removed. Section 11.16 asks for internal technical information to come out
+    // of the main school-facing document and section 10D asks for the provenance to be
+    // preserved; both are satisfied by demoting it and only one of them by deleting it.
     render(<PrintDocument document={teacherSingle()} />);
     const head = document.querySelector<HTMLElement>(".pvHead");
-    expect(head?.textContent).toContain("greedy-construction");
-    expect(head?.textContent).toContain("seed 42");
-    expect(head?.textContent).toContain("COMPLETE");
+    expect(head?.textContent).not.toContain("greedy-construction");
+    expect(head?.textContent).not.toContain("seed 42");
+
+    const footnote = document.querySelector<HTMLElement>(".pvProvenance");
+    expect(footnote?.textContent).toContain("greedy-construction");
+    expect(footnote?.textContent).toContain("seed 42");
+    expect(footnote?.textContent).toContain("COMPLETE");
+  });
+
+  it("states the two instants apart, in words a reader can read", () => {
+    // Section 10E: four exports of one saved revision showed four different values under one
+    // heading reading *Generated at*, because the value was when the file was written.
+    render(<PrintDocument document={teacherSingle()} />);
+    const head = document.querySelector<HTMLElement>(".pvHead")?.textContent ?? "";
+    expect(head).toContain("Timetable generated");
+    expect(head).toContain("Printed");
+    // And neither instant is printed in its stored machine form.
+    expect(head).not.toContain("2026-12-10T09:30:00.000Z");
+    expect(head).not.toContain("2026-12-02T16:05:00.000Z");
+    expect(head).toContain("2026");
   });
 
   it("omits the provenance block where no run is recorded, rather than inventing one", () => {
@@ -771,6 +791,43 @@ describe("the document heading", () => {
       />,
     );
     expect(document.querySelector<HTMLElement>(".pvHead")?.textContent).not.toContain("seed");
+    expect(document.querySelector<HTMLElement>(".pvProvenance")?.textContent).not.toContain(
+      "seed",
+    );
+  });
+
+  it("puts a mandatory disclosure on the first page and an advisory one at the end", () => {
+    // The acceptance defect: the unresolved student-overlap warning was the last thing in an
+    // eleven-page document, which is to say nowhere. The list is partitioned, not duplicated.
+    const base = teacherSingle();
+    const mandatory = {
+      code: "indeterminateStudentPairs" as const,
+      message: "36 pair(s) of student groups may share students.",
+      isMandatory: true,
+      entity: null,
+      count: 36,
+    };
+    const advisory = {
+      code: "daysOmitted" as const,
+      message: "2 day(s) of the cycle were not selected.",
+      isMandatory: false,
+      entity: null,
+      count: 2,
+    };
+    render(
+      <PrintDocument
+        document={{ ...base, disclosures: [...base.disclosures, mandatory, advisory] }}
+      />,
+    );
+
+    const upfront = document.querySelector<HTMLElement>(".pvUpfront");
+    expect(upfront?.textContent).toContain("36 pair(s) of student groups may share students.");
+    expect(upfront?.textContent).not.toContain("were not selected");
+
+    const sections = Array.from(document.querySelectorAll<HTMLElement>(".pvDisclosures"));
+    const tail = sections.find((one) => !one.classList.contains("pvUpfront"));
+    expect(tail?.textContent).toContain("were not selected");
+    expect(tail?.textContent).not.toContain("may share students");
   });
 
   it("embeds the school's logo from the bytes the document carries", () => {

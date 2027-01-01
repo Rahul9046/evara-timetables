@@ -311,6 +311,9 @@ export function document(over: Partial<OutputDocument> = {}): OutputDocument {
         termination: "EXHAUSTED",
       },
       generatedAt: "2026-12-10T09:30:00.000Z",
+      // Deliberately a different, earlier instant: the printed page states both, and a
+      // fixture that used one value for the two could not tell them apart.
+      timetableGeneratedAt: "2026-12-02T16:05:00.000Z",
       appVersion: "0.1.0",
       logo: null,
       ...over.header,

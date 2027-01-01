@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use evara_core::scheduling::display::{LabelSet, RoomLabel, SectionLabel, StudentLabel};
 use evara_core::scheduling::fixtures::{all_fixtures, fixture, fixture_names};
 use evara_core::scheduling::{
-    ActivityIx, Assignment, BellScheduleIx, CycleDayIx, Placement, Problem, TimeslotIx,
+    ActivityIx, Assignment, BellScheduleIx, CycleDayIx, GroupIx, Placement, Problem, TimeslotIx,
 };
 
 use super::*;
@@ -1201,4 +1201,411 @@ fn an_empty_arrangement_projects_no_lesson_and_still_offers_every_axis() {
         grid.panels.is_empty(),
         "no lesson means no panel, which an empty state explains"
     );
+}
+
+// -------------------------------------------- which days a view and an export should draw
+
+#[test]
+fn a_day_with_no_teaching_slot_and_no_placement_is_not_a_column() {
+    // The acceptance regression: a weekly cycle stores all seven weekdays (ADR 0017), the
+    // school teaches Monday to Friday, and every consumer of the projection drew seven
+    // columns. `applicable_days` is the one place that is now decided.
+    let days = vec![
+        ProjectedDay {
+            cycle_day_id: Uuid::nil(),
+            ordinal: 1,
+            label: "Monday".to_owned(),
+            is_teaching: true,
+            has_placements: true,
+        },
+        ProjectedDay {
+            cycle_day_id: Uuid::nil(),
+            ordinal: 6,
+            label: "Saturday".to_owned(),
+            is_teaching: false,
+            has_placements: false,
+        },
+        ProjectedDay {
+            cycle_day_id: Uuid::nil(),
+            ordinal: 7,
+            label: "Sunday".to_owned(),
+            is_teaching: false,
+            has_placements: false,
+        },
+    ];
+    let kept = applicable_days(&days);
+    assert_eq!(
+        kept.iter().map(|d| d.label.as_str()).collect::<Vec<_>>(),
+        vec!["Monday"],
+        "a day the school does not teach on and nothing is placed on is not drawn"
+    );
+}
+
+#[test]
+fn a_closed_day_holding_a_saved_placement_is_kept_and_flagged() {
+    // Section 8 of the stabilisation brief: a placement on a now-closed day is surfaced as
+    // an issue, never hidden and never deleted. Dropping the column would lose the lesson
+    // from every grid, every workbook and every printed page at once.
+    let days = vec![
+        ProjectedDay {
+            cycle_day_id: Uuid::nil(),
+            ordinal: 1,
+            label: "Monday".to_owned(),
+            is_teaching: true,
+            has_placements: true,
+        },
+        ProjectedDay {
+            cycle_day_id: Uuid::nil(),
+            ordinal: 6,
+            label: "Saturday".to_owned(),
+            is_teaching: false,
+            has_placements: true,
+        },
+    ];
+    let kept = applicable_days(&days);
+    assert_eq!(kept.len(), 2, "the lesson's day survives");
+    let saturday = kept.iter().find(|d| d.label == "Saturday").expect("kept");
+    assert!(
+        !saturday.is_teaching,
+        "and is still marked as not taught on"
+    );
+    assert!(
+        saturday.has_placements,
+        "which is the only reason it is here"
+    );
+}
+
+#[test]
+fn a_grid_with_no_teaching_slot_at_all_keeps_every_column() {
+    // A broken grid is not a school with no week. Narrowing to nothing would render an
+    // unreadable projection of zero columns instead of letting the pre-solve findings say
+    // what is actually wrong.
+    let days = vec![ProjectedDay {
+        cycle_day_id: Uuid::nil(),
+        ordinal: 1,
+        label: "Day 1".to_owned(),
+        is_teaching: false,
+        has_placements: false,
+    }];
+    assert_eq!(applicable_days(&days).len(), 1);
+}
+
+#[test]
+fn every_fixture_draws_only_days_its_grid_teaches_on_or_uses() {
+    // The property, over the whole catalogue: the narrowing never keeps a day that is
+    // neither taught on nor used, and never drops one that is either.
+    for found in all_fixtures(SEED) {
+        let Some(feasible) = found.expectations.feasible.as_ref() else {
+            continue;
+        };
+        let problem = &found.problems[feasible.problem];
+        let assignment = feasible.assignment(problem.activity_count());
+        let labels = labels_for(problem);
+        let flags = no_flags();
+        let projection = project(ProjectionInput {
+            problem,
+            assignment: &assignment,
+            labels: &labels,
+            flags: &flags,
+        });
+        for day in &projection.days {
+            assert!(
+                day.is_teaching || day.has_placements,
+                "{}: {} is drawn and is neither taught on nor used",
+                found.name,
+                day.label
+            );
+        }
+    }
+}
+
+#[test]
+fn narrowing_the_day_axis_loses_no_lesson_from_any_grid() {
+    // The conservation property the narrowing must not break: every placed occurrence still
+    // reaches a cell of some panel. This is what a naive `working_days` filter would fail,
+    // because a saved timetable can hold a placement on a day the school has since closed.
+    for found in all_fixtures(SEED) {
+        let Some(feasible) = found.expectations.feasible.as_ref() else {
+            continue;
+        };
+        let problem = &found.problems[feasible.problem];
+        let assignment = feasible.assignment(problem.activity_count());
+        let labels = labels_for(problem);
+        let flags = no_flags();
+        let projection = project(ProjectionInput {
+            problem,
+            assignment: &assignment,
+            labels: &labels,
+            flags: &flags,
+        });
+        let drawn: BTreeSet<u16> = projection.days.iter().map(|day| day.ordinal).collect();
+        for lesson in &projection.lessons {
+            for cell in &lesson.occupies {
+                assert!(
+                    drawn.contains(&cell.day_ordinal),
+                    "{}: a lesson occupies day {} which is not drawn",
+                    found.name,
+                    cell.day_ordinal
+                );
+            }
+        }
+    }
+}
+
+// ------------------------------------------------- a student group's week, not a section's
+
+#[test]
+fn a_group_scope_exists_for_every_group_the_problem_holds() {
+    for found in all_fixtures(SEED) {
+        let Some(feasible) = found.expectations.feasible.as_ref() else {
+            continue;
+        };
+        let problem = &found.problems[feasible.problem];
+        let assignment = feasible.assignment(problem.activity_count());
+        let labels = labels_for(problem);
+        let flags = no_flags();
+        let projection = project(ProjectionInput {
+            problem,
+            assignment: &assignment,
+            labels: &labels,
+            flags: &flags,
+        });
+        let offered: BTreeSet<Uuid> = projection
+            .scopes
+            .iter()
+            .filter(|scope| scope.kind == ScopeKind::Group)
+            .filter_map(|scope| scope.id)
+            .collect();
+        let held: BTreeSet<Uuid> = problem.groups.iter().map(|group| group.id).collect();
+        assert_eq!(
+            offered, held,
+            "{}: a group that attends nothing still has a week to show",
+            found.name
+        );
+    }
+}
+
+#[test]
+fn a_groups_week_holds_every_lesson_its_audience_names() {
+    // And the count the picker shows agrees with the grid it opens, which is the pair that
+    // would drift if `build_scopes` and `in_scope` read different fields.
+    for found in all_fixtures(SEED) {
+        let Some(feasible) = found.expectations.feasible.as_ref() else {
+            continue;
+        };
+        let problem = &found.problems[feasible.problem];
+        let assignment = feasible.assignment(problem.activity_count());
+        let labels = labels_for(problem);
+        let flags = no_flags();
+        let projection = project(ProjectionInput {
+            problem,
+            assignment: &assignment,
+            labels: &labels,
+            flags: &flags,
+        });
+        for scope in projection
+            .scopes
+            .iter()
+            .filter(|s| s.kind == ScopeKind::Group)
+        {
+            let matched = projection
+                .lessons
+                .iter()
+                .filter(|lesson| in_scope(lesson, scope, &labels))
+                .count();
+            assert_eq!(
+                matched, scope.lesson_count,
+                "{}: the count beside {:?} is the number of lessons its grid holds",
+                found.name, scope.name
+            );
+        }
+    }
+}
+
+#[test]
+fn containment_runs_downwards_and_never_upwards() {
+    // The rule that stops a group's week being an invention. A lesson taught to a cohort is
+    // in each of its classes' weeks; a lesson taught to one teaching set is **not** in the
+    // cohort's, because only a part of the cohort attends it.
+    //
+    // Swept over the whole catalogue rather than over one chosen fixture: *which* fixture
+    // happens to teach a parent group is not a property this test should depend on, and the
+    // first one that merely nests groups does not necessarily teach one.
+    let mut checked_down = 0_usize;
+    let mut checked_up = 0_usize;
+
+    for found in all_fixtures(SEED) {
+        let Some(feasible) = found.expectations.feasible.as_ref() else {
+            continue;
+        };
+        let problem = &found.problems[feasible.problem];
+        let assignment = feasible.assignment(problem.activity_count());
+        let labels = labels_for(problem);
+        let flags = no_flags();
+        let projection = project(ProjectionInput {
+            problem,
+            assignment: &assignment,
+            labels: &labels,
+            flags: &flags,
+        });
+        let name = found.name;
+
+        for lesson in &projection.lessons {
+            for named in &lesson.group_ids {
+                let Some(ix) = problem.groups.iter().position(|g| g.id == *named) else {
+                    continue;
+                };
+                // Every child of a group the lesson names is in its audience.
+                for child in problem
+                    .groups
+                    .iter()
+                    .filter(|g| g.parent.map(GroupIx::get) == Some(ix))
+                {
+                    assert!(
+                        lesson.audience_ids.contains(&child.id),
+                        "{name}: a lesson taught to a parent belongs in the child's week"
+                    );
+                    checked_down += 1;
+                }
+                // And no *ancestor* of a group the lesson names is, unless the lesson names
+                // that ancestor as well.
+                let mut at = problem.groups[ix].parent;
+                while let Some(up) = at {
+                    let ancestor = &problem.groups[up.get()];
+                    if !lesson.group_ids.contains(&ancestor.id) {
+                        assert!(
+                            !lesson.audience_ids.contains(&ancestor.id),
+                            "{name}: a set's lesson must not appear in the cohort's week"
+                        );
+                        checked_up += 1;
+                    }
+                    at = ancestor.parent;
+                }
+            }
+        }
+    }
+
+    assert!(
+        checked_up > 0,
+        "no catalogue fixture teaches a group that has a parent, so the upward half of this \
+         rule was never exercised"
+    );
+    // The downward half is not exercised by the catalogue: no shipped fixture teaches a
+    // group that has children, which is an ordinary gap -- the catalogue was built for the
+    // constraint engine, where a cohort lesson is not an interesting case. It is covered by
+    // the next test, which builds one rather than adding a thirty-sixth fixture: every
+    // fixture in `FixtureKind::all()` is swept by the differential gate, the loader tests and
+    // the fifty committed solver baselines, and none of those should move for a projection
+    // question.
+    let _ = checked_down;
+}
+
+#[test]
+fn a_cohort_lesson_is_in_each_of_its_classes_weeks() {
+    // The downward half of containment, on a problem built for it: one group made the parent
+    // of another, and a section taught to the parent.
+    let found = fixture("tiny", SEED).expect("tiny exists");
+    let mut problem = found.problem().clone();
+    assert!(
+        problem.groups.len() >= 2,
+        "tiny holds at least two student groups"
+    );
+
+    // `9A` becomes part of `Year 9`, and the first section is taught to `Year 9`.
+    let cohort = GroupIx::new(0);
+    let child_id = problem.groups[1].id;
+    let cohort_id = problem.groups[0].id;
+    problem.groups[1].parent = Some(cohort);
+    for section in &mut problem.sections {
+        section.audience = vec![cohort];
+    }
+
+    let feasible = found
+        .expectations
+        .feasible
+        .as_ref()
+        .expect("tiny ships a feasible arrangement");
+    let assignment = feasible.assignment(problem.activity_count());
+    let labels = labels_for(&problem);
+    let flags = no_flags();
+    let projection = project(ProjectionInput {
+        problem: &problem,
+        assignment: &assignment,
+        labels: &labels,
+        flags: &flags,
+    });
+    assert!(
+        !projection.lessons.is_empty(),
+        "the arrangement places something"
+    );
+
+    for lesson in &projection.lessons {
+        assert!(
+            lesson.group_ids.contains(&cohort_id),
+            "every lesson is taught to the cohort"
+        );
+        assert!(
+            lesson.audience_ids.contains(&child_id),
+            "and so belongs in the child class's week"
+        );
+    }
+
+    // And the scope the picker offers for the child holds them, with a count that agrees.
+    let child_scope = projection
+        .scopes
+        .iter()
+        .find(|scope| scope.kind == ScopeKind::Group && scope.id == Some(child_id))
+        .expect("the child group has a scope");
+    assert_eq!(
+        child_scope.lesson_count,
+        projection.lessons.len(),
+        "the count beside the child group is the cohort's whole week"
+    );
+    let grid = lay_out(&projection, child_scope, &labels);
+    let drawn: usize = grid
+        .panels
+        .iter()
+        .flat_map(|panel| panel.cells.iter())
+        .map(|cell| match &cell.content {
+            CellContent::Lesson { .. } => 1,
+            CellContent::Pinned { lessons, .. } => lessons.len(),
+            CellContent::Empty | CellContent::Continuation => 0,
+        })
+        .sum();
+    assert!(
+        drawn >= projection.lessons.len(),
+        "and its grid draws them: {drawn} cells for {} lessons",
+        projection.lessons.len()
+    );
+}
+
+#[test]
+fn a_lesson_is_drawn_once_in_a_group_grid_however_many_relationships_reach_it() {
+    // Section 5: *"Avoid duplicate rendering of the same lesson when more than one
+    // relationship leads to it."* A lesson taught to both a cohort and one of its classes
+    // names that class twice over, and the closure is a set.
+    for found in all_fixtures(SEED) {
+        let Some(feasible) = found.expectations.feasible.as_ref() else {
+            continue;
+        };
+        let problem = &found.problems[feasible.problem];
+        let assignment = feasible.assignment(problem.activity_count());
+        let labels = labels_for(problem);
+        let flags = no_flags();
+        let projection = project(ProjectionInput {
+            problem,
+            assignment: &assignment,
+            labels: &labels,
+            flags: &flags,
+        });
+        for lesson in &projection.lessons {
+            let unique: BTreeSet<Uuid> = lesson.audience_ids.iter().copied().collect();
+            assert_eq!(
+                unique.len(),
+                lesson.audience_ids.len(),
+                "{}: an audience names each group once",
+                found.name
+            );
+        }
+    }
 }
