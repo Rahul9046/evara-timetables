@@ -291,7 +291,7 @@ fn indeterminate_overlap(pass: &Pass<'_>, report: &mut DiagnosticReport) {
 /// # `V20` changed what the third answer is
 ///
 /// All three used to end at *"only the memberships will"*, because a declaration could only
-/// ever be a parent's and a parent's answer can only narrow. ADR 0084's pairwise row is an
+/// ever be a parent's and a parent's answer can only narrow. ADR 0085's pairwise row is an
 /// answer for exactly the pairs a hierarchy cannot reach, so every branch now names it —
 /// see [`PAIRWISE`]. A remedy that still sent a school to enter two hundred and fifty
 /// children would be advice the product itself has superseded.
@@ -316,7 +316,7 @@ fn overlap_remedy(
             )
         } else {
             // Before `V20` this said *"only the memberships themselves will"*, which was
-            // true when a declaration could only ever be a parent's. ADR 0084 added the
+            // true when a declaration could only ever be a parent's. ADR 0085 added the
             // pairwise row precisely for the pairs that cross the tree, so the sentence
             // that sends a school to enter two hundred and fifty children is now the
             // wrong advice rather than merely the expensive one.
@@ -365,7 +365,7 @@ fn overlap_remedy(
 /// Written once rather than three times, because the three branches differ in *which* pairs
 /// they are about and not in what to do about them — and three copies is three places for
 /// the screen's own wording to drift away from the finding that sends somebody to it. The
-/// name of the screen is the load-bearing part: ADR 0084's row existed for a whole milestone
+/// name of the screen is the load-bearing part: ADR 0085's row existed for a whole milestone
 /// with nothing offering it, and a remedy naming a control nobody can find is the failure
 /// this sentence exists to avoid.
 const PAIRWISE: &str = "Answer the pair directly under Student groups \u{2192} \u{201c}Which groups share \

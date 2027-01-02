@@ -43,7 +43,7 @@
 //!
 //! # The two V20 rules, and why they are not a second way to say rule 6
 //!
-//! [ADR 0084](../../../../docs/adr/0084-a-pair-of-groups-may-be-declared-directly.md). Rule 6
+//! [ADR 0085](../../../../docs/adr/0085-a-pair-of-groups-may-be-declared-directly.md). Rule 6
 //! is a statement about a **parent's children as a set**, and a group has one parent — so a
 //! cohort that is partitioned two ways at once, or an elective drawn from every form class in
 //! a year, has exactly one flag to answer two questions with. Not a hypothetical: an option
@@ -852,7 +852,7 @@ pub fn resolvable_by_declaration(groups: &[GroupFact], relation: &OverlapRelatio
 /// full sweep. A screen that offers a school *"answer the parent instead"* needs the answer
 /// for the pair in front of the reader, and deriving it from a second walk of the hierarchy
 /// would be the copy `CLAUDE.md` §2 forbids — with the ancestors-versus-subtrees direction
-/// as the half ADR 0084 records getting wrong once already.
+/// as the half ADR 0085 records getting wrong once already.
 ///
 /// The pair's own decidedness is **not** consulted: this answers *"is there a parent that
 /// separates them and has not spoken?"*, and the caller decides whether the question is

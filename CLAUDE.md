@@ -870,6 +870,45 @@ configuration, and no per-slot weight is added.
   [adr/0082](docs/adr/0082-a-run-is-followed-by-polling-not-by-catching-an-event.md),
   [adr/0083](docs/adr/0083-a-weekly-grid-is-materialised-over-the-schools-working-days.md).
 
+- **A school may answer one pair of groups directly, and a panel has to offer what the
+  solver reads.** `V20` adds `student_group_overlap` — one row per unordered pair, `OVERLAPS`
+  or `DISJOINT`, no `school_id` because both ends have one, a `CHECK (first < second)` that
+  makes the second ordering unrepresentable. It exists because a parent's
+  `children_are_disjoint` can only ever **narrow**: rules 1 to 6 can *prove* an overlap and
+  no arrangement of parents can *state* one, so a school whose Year 10 Art option draws from
+  10A, 10B and 10C could previously name two hundred and fifty children or let Evara run Art
+  against 10A's Mathematics and call it *no confirmed clash*. Rules **3b** and **5b** sit
+  either side of containment, and their propagation runs in **opposite directions** — an
+  overlap climbs to every ancestor, a disjointness descends to every subset — which is one
+  closure with two matrices and not one `path × path` match.
+  *Not stated* is the **absence of a row**, so there are two stored values and never three,
+  and **Clear is not "they may overlap"**: it returns the pair to undecided, which keeps the
+  lessons apart and is disclosed. The screen that offers it decides nothing —
+  `Scheduling::group_relationships` calls `evara_core::scheduling::overlap`, the same
+  evaluator a solve compiles the same rows through — and the one judgement it makes is a
+  **comparison of two outputs**, which is how a declaration rule 4 overrules becomes visible
+  at all. `settleable_by_parent` is the per-pair half of `resolvable_by_declaration`, which
+  calls it: one body, two drivers. Every remedy names the panel — the pre-flight finding and
+  the unverified disclosure both used to end at *"only the memberships will"*, which the
+  product itself has superseded. `GroupOverlaps` is the **thirty-first** import kind, because
+  an export that could not round-trip the half no hierarchy can express was quietly
+  incomplete. [adr/0085](docs/adr/0085-a-pair-of-groups-may-be-declared-directly.md).
+- **A table owns its scrolling in both axes, and three areas share one page scale.**
+  `.tableScroll` bounded only the horizontal axis, which is not a smaller version of bounding
+  both: CSS computes `overflow-y` to `auto` as soon as the other axis is not `visible`, so
+  the box was already a scroll container and merely an unbounded one — and a
+  `position: sticky` header inside it stuck to something that never scrolls. Bounded, the
+  header stays and the **actions column is pinned to the right edge**, because on a table
+  wider than its scrollport the last column is the first thing off it and a row whose actions
+  cannot be reached cannot be edited. A pinned cell needs its own opaque background *and* its
+  row rule redrawn as a shadow, because `border-collapse` hands borders to a layer below every
+  cell background. The page scale — `--page-*-space`, `--form-max-width`, `--wide-max-width` —
+  is one decision in tokens rather than three paddings and two-and-a-half measures written at
+  three times. **A class a component emits and no rule matches is a defect**, the same one a
+  token read and never defined is, pointed the other way; `designContractTables.test.ts`
+  sweeps both directions and `scripts/layout/probe.mjs`' `data-sticky` measures what stays put
+  once the scroller is driven to its far end, which `data-reach` cannot ask.
+
 ## 5. Process
 
 - **Work the current phase only.** Phases exist so each one ships something

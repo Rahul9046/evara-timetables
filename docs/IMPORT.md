@@ -37,7 +37,7 @@ These hold for every kind of import, and the screen states them before the first
 
 ## 2. What can be imported, and in what order
 
-**Thirty kinds**, grouped by the part of the setup they belong to, and listed in dependency
+**Thirty-one kinds**, grouped by the part of the setup they belong to, and listed in dependency
 order within each group. Each is a separate import, into one explicitly selected school.
 
 ### Campuses, rooms and resources
@@ -78,6 +78,7 @@ order within each group. Each is a separate import, into one explicitly selected
 | Students | — |
 | Student groups | Year levels and campuses, if a group names one |
 | Student group members | Student groups, and students enrolled here |
+| Shared students between groups | Student groups |
 
 ### Courses, class sections and lessons
 
@@ -125,13 +126,13 @@ implementation and fifteen copies of it would drift.
 
 ## 3. Exporting what you already have
 
-Every one of the thirty kinds exports, and an export is **the import read backwards**: it
+Every one of the thirty-one kinds exports, and an export is **the import read backwards**: it
 writes the headings the mapper recognises, in the order the template writes them, with the
 code columns formatted as text.
 
 The guarantee is that **export, then import, changes nothing** — every row comes back
 `Unchanged`, no revision is used, and no change-log entry is appended. It is asserted for
-all thirty kinds, in both formats, over a school holding at least one of each, using the
+all thirty-one kinds, in both formats, over a school holding at least one of each, using the
 real writer and the real parser on both sides.
 
 This is what makes bulk editing safe. Export what you have, change the twenty cells you
@@ -397,7 +398,7 @@ is the only change made to any value: the preview and the report always agree.
 | `crates/evara-db/src/export.rs` | One read per kind, writing `COALESCE(code, name)` for every reference. |
 | `crates/evara-db/src/lib.rs` | `Database::rehearse` — applies for real in a transaction it rolls back unconditionally. The workbook preview, and nothing else, uses it. |
 | `crates/evara-db/src/tests_import.rs` | The guarantees, asserted. Start with `previewing_writes_nothing_at_all`, `a_constraint_failure_rolls_the_whole_import_back` and `previewing_a_workbook_writes_nothing_at_all`. |
-| `crates/evara-db/src/tests_export.rs` | The round trip, for all thirty kinds in both formats, and `an_export_never_writes_an_identifier`. |
+| `crates/evara-db/src/tests_export.rs` | The round trip, for all thirty-one kinds in both formats, and `an_export_never_writes_an_identifier`. |
 | `apps/desktop/src-tauri/src/commands/import.rs` | The import session, `export_prepare`, and the six `workbook_*` commands. |
 | `apps/desktop/src/app/setup/ImportData.tsx` | Section 19 of School Setup, five steps. |
 | `apps/desktop/src/app/setup/LessonWorkbook.tsx` | Section 20, three steps and no mapper. |

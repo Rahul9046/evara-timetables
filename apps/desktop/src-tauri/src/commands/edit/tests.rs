@@ -537,7 +537,7 @@ fn a_move_onto_the_classs_other_lesson_is_refused() {
 
 /// A declared overlap keeps two groups apart in the editor, exactly as it does in the solver.
 ///
-/// `10 Art` and `10A` share students by declaration (`V20`, ADR 0084) and by nothing else: no
+/// `10 Art` and `10A` share students by declaration (`V20`, ADR 0085) and by nothing else: no
 /// member row names anybody, and no parent group exists. Before `V20` this move was legal.
 #[test]
 fn a_move_onto_a_declared_overlapping_groups_lesson_is_refused() {

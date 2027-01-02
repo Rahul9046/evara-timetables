@@ -1045,6 +1045,142 @@ pub(crate) fn update_relationship_row(
     Ok(())
 }
 
+// ----------------------------------------------------- declared group relationships (V20)
+
+/// Writes one pairwise declaration, for the import's apply path.
+///
+/// # Why this is beside the repository's own upsert rather than inside it
+///
+/// [`People::declare_group_relationship`] opens its own transaction and decides between an
+/// insert and an update by reading the table. An import must not do either: it runs inside
+/// the one transaction ADR 0030 requires, and the read-then-branch has already happened in
+/// `Import::plan` — which is where the decision belongs, because the user reviewed it. So
+/// the two intents are two functions, and the planner says which.
+///
+/// The pair is canonicalised here as well as there. A `CHECK` holds it either way, and a
+/// caller that passed them the other way round would otherwise get a constraint failure
+/// instead of a row.
+///
+/// # Errors
+///
+/// - [`DbError::Invalid`] if the relation is not one this build stores, or the two groups
+///   are the same one.
+/// - [`DbError::WrongSchool`] if either group belongs to another school.
+/// - Any SQLite failure, translated.
+pub(crate) fn insert_group_overlap(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    school_id: Uuid,
+    first: Uuid,
+    second: Uuid,
+    relation: &str,
+    note: Option<&str>,
+) -> Result<()> {
+    let relation = group_relation(relation)?;
+    if first == second {
+        return Err(DbError::Invalid {
+            message: "A group always shares students with itself; there is nothing to declare."
+                .to_owned(),
+        });
+    }
+    for group in [first, second] {
+        require_same_school(tx, "studentGroup", "student_group", group, school_id)?;
+    }
+    let (first, second) = if first < second {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    tx.execute(
+        "INSERT INTO student_group_overlap
+             (id, first_group_id, second_group_id, relation, note, created_at, updated_at, rev)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![
+            text(stamp.id),
+            text(first),
+            text(second),
+            relation,
+            note.map(str::trim).filter(|note| !note.is_empty()),
+            stamp.created_at,
+            stamp.updated_at,
+            stamp.rev,
+        ],
+    )
+    .map_err(|error| translate(error, "groupOverlap"))?;
+    Ok(())
+}
+
+/// Changes what one stored declaration says, leaving its pair alone.
+///
+/// The pair is not touched, for the reason [`update_relationship_row`] does not touch one:
+/// the pair **is** the row's identity, so rewriting it would move the answer to a different
+/// question rather than edit this one.
+///
+/// # Errors
+///
+/// - [`DbError::Invalid`] if the relation is not one this build stores.
+/// - [`DbError::WrongSchool`] if the row belongs to another school.
+/// - [`DbError::Conflict`] if the row has moved on since the caller read it.
+pub(crate) fn update_group_overlap_row(
+    tx: &Transaction<'_>,
+    school_id: Uuid,
+    id: Uuid,
+    expected: Expected,
+    relation: &str,
+    note: Option<&str>,
+) -> Result<()> {
+    let relation = group_relation(relation)?;
+    let owner: Option<String> = tx
+        .query_row(
+            "SELECT g.school_id FROM student_group_overlap o
+             JOIN student_group g ON g.id = o.first_group_id
+             WHERE o.id = ?",
+            [text(id)],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let owner = owner.ok_or(DbError::NotFound {
+        entity: "group relationship",
+    })?;
+    if crate::repo::row::parse_id_text("student_group.school_id", &owner)? != school_id {
+        return Err(DbError::WrongSchool {
+            entity: "group relationship",
+        });
+    }
+    update(
+        tx,
+        "groupOverlap",
+        "student_group_overlap",
+        id,
+        expected,
+        "relation = ?, note = ?",
+        &[
+            &relation as &dyn ToSql,
+            &note.map(str::trim).filter(|note| !note.is_empty()),
+        ],
+    )?;
+    Ok(())
+}
+
+/// The two values `student_group_overlap.relation` stores, and nothing else.
+///
+/// Two, deliberately: *not stated* is the **absence of a row**, so a third value here would
+/// be a stored row that says nothing — a state the repository would then have to keep apart
+/// from no row at all, for no gain. ADR 0085.
+fn group_relation(relation: &str) -> Result<&'static str> {
+    match relation {
+        "OVERLAPS" => Ok("OVERLAPS"),
+        "DISJOINT" => Ok("DISJOINT"),
+        other => Err(DbError::Invalid {
+            message: format!(
+                "{other:?} is not something Evara can record about a pair of groups. A pair \
+                 either shares students (OVERLAPS) or shares nobody (DISJOINT); to leave it \
+                 unstated, do not enter a row."
+            ),
+        }),
+    }
+}
+
 /// Writes one permitted-room row.
 pub(crate) fn insert_permitted_room(
     tx: &Transaction<'_>,

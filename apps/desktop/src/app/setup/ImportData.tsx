@@ -791,7 +791,7 @@ function PlanReview(props: {
           label="to create"
           value={counts.create}
           // Only where the two part company, which is lesson occurrences and nothing else.
-          // A "(= 54 records)" beside every figure would be noise thirty kinds out of
+          // A "(= 54 records)" beside every figure would be noise thirty-one kinds out of
           // thirty-one of the time.
           aside={
             differs

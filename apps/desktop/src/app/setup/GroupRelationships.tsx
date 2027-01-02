@@ -1,5 +1,5 @@
 /**
- * Which of a school's groups share students — the pairwise answer, `V20` and ADR 0084.
+ * Which of a school's groups share students — the pairwise answer, `V20` and ADR 0085.
  *
  * ## Why this panel exists
  *
@@ -231,6 +231,21 @@ export function GroupRelationships(props: {
               {counts.undecided === 0
                 ? "Nothing is disclosed as unverified"
                 : "Kept apart, and disclosed on every timetable"}
+            </p>
+          </div>
+          {/*
+            Which set these figures are over, said where the figures are.
+
+            A generated timetable's own disclosure counts the undecided pairs of **one
+            term's** compiled problem; this screen has no cycle and no term to name, so it
+            counts them across the school. Same filter, same evaluator, same meaning — a
+            different set, and a reader comparing 12 here against 9 there deserves to be
+            told why rather than to wonder which is wrong.
+          */}
+          <div className="countsNote">
+            <p className="hint">
+              Counted across the whole school. A generated timetable discloses the undecided
+              pairs of the term it was built for, so its figure can be smaller than this one.
             </p>
           </div>
           <div>

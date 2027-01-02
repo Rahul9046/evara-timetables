@@ -1,114 +1,92 @@
-A table nobody could say anything about, and three tables nobody could scroll
+An ADR that was never written, and a sheet that could not carry the answer
 
-V20 shipped the row and nothing offered it. The migration, the loader,
-the evaluator and the solver have all read `student_group_overlap`
-since it landed; the only way a school could write one was to edit the
-file or import a spreadsheet. That is the same discoverability failure
-`children_are_disjoint` had before M13 put a control on it, and a worse
-one, because a parent's answer can only ever *narrow* -- there is no
-arrangement of parents that states an overlap, so for an option set
-drawn from three form classes the pairwise row is the only answer the
-model admits.
+Three findings from the adversarial pass, and one of them had been
+sitting in twenty-two files.
 
-So: a read projection in `evara-db`, three command handlers, and a panel
-under the member list on Student groups. Nothing in it decides anything.
-Every answer -- what a pair currently resolves to, which pairs are open,
-whether a parent would settle one, which declarations the member rows
-contradict -- comes from one call to `evara_core::scheduling::overlap`,
-the same evaluator a solve compiles the same rows through. The one
-judgement made here is a *comparison of two outputs*: a declaration says
-one thing, the evaluated relation says another, and the reader is told.
-That case is not a contradiction and nothing surfaced it before -- rule 4
-fires before rule 5b, so declaring a cohort disjoint from its own child
-is quietly not in force.
+**ADR 0084 was taken.** Every citation V20 wrote — the migration, the
+repository, the evaluator, the loader, nine more — pointed at
+`0084-a-pair-of-groups-may-be-declared-directly.md`, which does not
+exist. 0084 is the configuration-screen ADR from the preceding round, so
+every one of those links was broken and the decision itself — a pair
+rather than a partition, rejecting a reasonable alternative — had never
+been recorded, which CLAUDE.md §5 requires. Written as **0085** and the
+citations corrected with it, including its own numbering note so the
+next reader is not left wondering.
 
-`settleable_by_parent` is new in core and `resolvable_by_declaration`
-calls it: one body, two drivers, because the screen needs rule 6's path
-matching per pair and a second walk is the copy CLAUDE.md forbids --
-with the ancestors-versus-subtrees direction as the half ADR 0084
-records getting wrong once already.
+The migration comment moved too, which is an amendment to a migration
+file and therefore needs saying out loud. `V20` is **unreleased**: it is
+not on develop, no installer carries it, and the user's own test campus
+reports schema 19 — `evara validate --project` confirmed that on the
+read-only path before anything was touched. So this is the last moment
+the file can be corrected at all, and it is being done before the
+installer rather than after. Nothing else in it changed.
 
-The worklist is filtered to pairs a lesson is taught to both halves of,
-which is the filter pre-flight and the solver's disclosure already
-apply, capped at 200 with the remainder disclosed, and the pickers reach
-any pair at all. *Clear* is not *they may overlap*: the dialogue says so,
-because the two have opposite consequences.
+**The configuration export could not round-trip what the product could
+store.** `children_are_disjoint` has been a column of the student-group
+sheet since Stage D, so a parent's answer always came back. The pairwise
+half had no sheet, so a school that answered its option blocks, exported
+everything and imported it into a second campus file lost **exactly** the
+statements no hierarchy can make. `GroupOverlaps` is the thirty-first
+kind, in the People group, after group members — and it is also the
+bulk route the panel is the wrong shape for, which is the same reason
+the panel exists: an elective drawn from three form classes is more
+pairs than anybody wants to click through.
 
-And the remedies now name it. `overlap_remedy`'s three branches all ended
-at "only the memberships will", which was true when a declaration could
-only be a parent's and is now advice the product itself has superseded --
-one of them sent a school to enter two hundred and fifty children for a
-pair a single row settles. The timetable's own disclosure pointed at the
-parent field alone for the same reason.
+A file can write two of the three states and not the third. *Not stated*
+is the absence of a row, so a blank cannot withdraw an answer — the
+same rule that makes an unmapped column leave a stored value alone — and
+the refusal names the *Clear* button instead of accepting a clearance.
+Six tests: the round trip, the unordered duplicate, the unknown relation,
+a group against itself, the replace a user agrees to, and a pair of
+another school's groups refused on both columns at once.
 
----
+**Three areas had three paddings and two and a half measures.** School
+Setup `18px 28px 64px` capped at 1040px, Constraints `22px 26px 48px`
+capped at nothing at all, Timetables `16px 24px 48px` capped at 1180px.
+Nobody decided that; it is what three screens written at three times
+look like, and on a 2048px monitor the Constraints list of thirty-one
+rules ran the full window beside a Setup screen that did not. One page
+scale in tokens, and two measures — a form wants a narrow one and a data
+surface wants the room; what was wrong was that the difference was three
+numbers nobody had compared. Both halves are asserted, and both
+assertions fail when a literal comes back.
 
-Eighteen tables, measured.
+Also in the pass, and smaller:
 
-`designContractTables.test.ts` sweeps the markup against the
-stylesheets, which no check did: `designContract` reads the stylesheet
-alone and the button-variant rule was the only place the two were
-compared. It found eighteen `<table>`s with no scroll container -- four
-on the lesson detail screen, four in the spreadsheet import, two in
-Repair -- and six class names matched by no rule at all:
+- the panel says its figures are **school-wide**, because a generated
+  timetable discloses one term's and a reader comparing 12 against 9
+  deserves to be told why rather than to wonder which is wrong;
+- the pinned actions column lost the row rule under it —
+  `border-collapse` hands borders to a layer below every cell
+  background, so an opaque sticky cell hides the line. Redrawn as a
+  shadow, the same fix the sticky header needed;
+- `session.rs` claimed *"nothing leaves `Saved`"* and `discard` leaves
+  it from every state. The **code** is right and tested —
+  `a_discard_after_a_save_still_marks_the_session_discarded_without_unsaving_it`
+  — so the header now states the guarantee that is actually load-bearing
+  (no second save is reachable, because `claim_save` is the only door)
+  rather than a stronger one nothing holds.
 
-  .sectionBody      three setup screens with no maximum measure, while
-                    the other seventeen capped at 1040px
-  .fieldLabel       six screens rendering a field's label as body text
-  .warnish          two screens rendering a warning as an ordinary cell
-  .panelSummary     prose running the full width of a 2048px window
-  .ttRepairFindingMessage   a finding and its remedy drawn identically
-  .numeric          not the name -- the column class is `.num`, so six
-                    seat counts were neither aligned nor tabular
+**Print, measured rather than asserted.** `pdf:matrix` renders all six
+documents a school can print — master standard and compact, teacher,
+group, class section, room — through the shipped component and the
+shipped CSS in a real engine, and asserts thirteen things about each:
+five day columns and not seven, a `<thead>` on every grid so the header
+repeats across pages, one header row, the mandatory disclosures on the
+first page, the printed-at line, the provenance footnote, and **no web
+address anywhere in the document**. Seventy-eight assertions, all green;
+the address one fails on all six when a URL is injected.
 
-`.tableScroll` owned only the horizontal axis, which is not a smaller
-version of owning both: CSS computes `overflow-y` to `auto` as soon as
-the other axis is not `visible`, so the box was already a scroll
-container and just an unbounded one. A `position: sticky` header inside
-it therefore stuck to a box that never scrolls. Bounded now, the header
-is sticky and opaque, and the actions column is pinned to the right edge
-so a row on a twelve-column table can still be edited.
+The `tauri.localhost` question is answered by a control rather than a
+claim: the same page printed twice, once with empty header and footer
+templates and once with the engine's own defaults, comes back 263 712 B
+/ 22 streams / 8 fonts against 289 020 B / 24 / 10. The difference is
+the engine drawing text Evara never wrote. Evara cannot set that on
+either platform, so `PrintView` now says where the line comes from and
+names the control that turns it off — which is the only remedy there is,
+and is not a verification of the native dialogue.
 
-The harness measures all three. `data-sticky` drives the scrollers to
-their far end -- or back to their start, for a pinned column, where an
-unpinned one is off the edge -- and takes the painted rectangle there;
-each of the three declarations fails the run on its own when removed.
-Two more scenarios cover an expanded disclosure on both sides of the
-application, because a closed `<details>` is one row tall and cannot
-push anything anywhere.
-
----
-
-The editor's two input paths, driven.
-
-`TimetableGrid` has carried `draggable`, `onDragOver` and `onDrop` since
-M9A and no test performed a drag. The only drag assertions in the suite
-were that the *read-only* grid has none, and the editor's two drop cases
-dispatch a bare `MouseEvent`, so `onDragStart` and `onDragOver` were
-never exercised. `dragOver` is the assertion and not a step towards one:
-an HTML5 drop target is one whose handler calls `preventDefault`, so a
-cell that refuses a lesson and a cell that accepts it are directly
-observable, and the refusal is the half that would otherwise pass while
-accepting every illegal move. Removing the `preventDefault` fails the run.
-
-Thirteen cases: pick up by drag, accept, refuse, drop, drop refused,
-drag end, no drag on a lock; pick up by Enter, drop by Enter, Escape,
-Delete, L, arrow keys with one tab stop; and apply-undo-redo end to end,
-asserting each is called exactly once -- which is the shape of the defect
-the editor matrix found.
-
-`ScopeView` had no test of its own and is the control four screens share.
-Nineteen cases over the six views, including the two the acceptance
-walkthrough conflated -- a student group's week against a class section's
-meetings -- and the two sentences a student's view must keep apart, since
-an empty grid otherwise reads as a statement about a child rather than
-about a roster.
-
-`npm run typecheck` failed at HEAD on this branch and the round's own
-record said it passed: two capture groups handed to `RegExp.test` under
-`noUncheckedIndexedAccess`. Fixed.
-
-1 990 vitest across 77 files, 2 734 Rust, clippy clean, 10 layout
-scenarios x 6 viewports.
+Two scopes had never been rendered in this repository at all: a class
+section's 54 sheets over 84 pages, and a room's 11 over 14.
 
 Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>

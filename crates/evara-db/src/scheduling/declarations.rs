@@ -2,7 +2,7 @@
 //!
 //! # Why this exists
 //!
-//! `V20` gave a school the means to answer one pair of groups directly — ADR 0084 — and the
+//! `V20` gave a school the means to answer one pair of groups directly — ADR 0085 — and the
 //! solver, the loader and the evaluator all read those rows from the moment the migration
 //! landed. Nothing *offered* them. A school could state an overlap only by editing the file
 //! or by importing a spreadsheet, which is the same discoverability failure ADR 0035 §4's

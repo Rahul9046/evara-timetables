@@ -625,7 +625,7 @@ impl School {
             .expect("declare children disjointness");
     }
 
-    /// States that two groups share no student — `V20`, ADR 0084.
+    /// States that two groups share no student — `V20`, ADR 0085.
     ///
     /// The pairwise half of ADR 0035 §4's question, and the half a parent declaration can
     /// already reach. A fixture uses it where there is no common parent to hang the answer
@@ -634,7 +634,7 @@ impl School {
         self.declare_relationship(project, a, b, DeclaredRelation::Disjoint);
     }
 
-    /// States that two groups **do** share a student — `V20`, ADR 0084.
+    /// States that two groups **do** share a student — `V20`, ADR 0085.
     ///
     /// The half nothing before `V20` could express: no rule can prove an overlap between an
     /// option group and a form class without naming a child, and leaving it unproved lets the

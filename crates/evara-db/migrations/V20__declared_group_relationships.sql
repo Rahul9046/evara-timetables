@@ -36,7 +36,7 @@
 -- it cannot state an overlap at all, which is the half that is missing, and every partition
 -- is expressible as the pairs it implies while the reverse is false. So the stored primitive
 -- is the pair, and a partition is something a screen may offer later by writing several rows
--- at once. ADR 0084 records the choice.
+-- at once. ADR 0085 records the choice.
 --
 -- =======================================================================================
 -- Unordered, canonically

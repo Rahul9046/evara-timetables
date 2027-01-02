@@ -340,7 +340,7 @@ fn nothing_is_timetabled_outside_the_teaching_week() {
     assert_eq!(days.len(), 5, "five teaching days are used, and only five");
 }
 
-// ============================================== 3. the group relationships (V20, ADR 0084)
+// ============================================== 3. the group relationships (V20, ADR 0085)
 
 /// Every pair of the acceptance school's groups is decided, and the nine that matter are
 /// decided the way nothing before `V20` could decide them.

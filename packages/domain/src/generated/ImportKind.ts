@@ -3,11 +3,11 @@
 /**
  * What a file is being imported as.
  *
- * Thirty kinds, grouped by [`ImportGroup`] into the parts of the setup they belong to. One
+ * Thirty-one kinds, grouped by [`ImportGroup`] into the parts of the setup they belong to. One
  * engine serves all of them — see
  * [ADR 0030](../../../docs/adr/0030-an-import-is-a-reviewed-plan.md) §3 — and every one of
  * them is also an *export*, because [`crate::import`]'s field keys are what both halves
  * name their columns by. See
  * [ADR 0081](../../../docs/adr/0081-an-export-is-the-import-read-backwards.md).
  */
-export type ImportKind = "campuses" | "buildings" | "roomTypes" | "rooms" | "resources" | "academicYears" | "terms" | "cycles" | "cycleDays" | "bellSchedules" | "periods" | "yearLevels" | "departments" | "subjects" | "teachers" | "teacherQualifications" | "students" | "studentGroups" | "groupMembers" | "courses" | "classSections" | "classTeachers" | "classGroups" | "classEnrolments" | "activities" | "lines" | "lineMembers" | "lessonRelationships" | "sectionRooms" | "sectionResources";
+export type ImportKind = "campuses" | "buildings" | "roomTypes" | "rooms" | "resources" | "academicYears" | "terms" | "cycles" | "cycleDays" | "bellSchedules" | "periods" | "yearLevels" | "departments" | "subjects" | "teachers" | "teacherQualifications" | "students" | "studentGroups" | "groupMembers" | "groupOverlaps" | "courses" | "classSections" | "classTeachers" | "classGroups" | "classEnrolments" | "activities" | "lines" | "lineMembers" | "lessonRelationships" | "sectionRooms" | "sectionResources";

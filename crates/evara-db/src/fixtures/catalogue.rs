@@ -840,7 +840,7 @@ pub fn acceptance() -> (Project, School) {
 
     // --- who shares a student with whom: all thirty-six pairs ---------------------------
     //
-    // `V20`, ADR 0084. The form classes of a year share nobody, and neither do the two
+    // `V20`, ADR 0085. The form classes of a year share nobody, and neither do the two
     // years; the three options **partition** Year 10, so they share nobody with each other
     // and **overlap** every Year 10 form class. That last row of nine is what nothing before
     // `V20` could say: no rule can prove an overlap between an option group and a form class
@@ -910,7 +910,7 @@ fn teach_year(
     }
 }
 
-/// Answers all thirty-six pairs of the acceptance school's nine groups — `V20`, ADR 0084.
+/// Answers all thirty-six pairs of the acceptance school's nine groups — `V20`, ADR 0085.
 ///
 /// The form classes of a year share nobody, and neither do the two years; the three options
 /// **partition** Year 10, so they share nobody with each other and **overlap** every Year 10

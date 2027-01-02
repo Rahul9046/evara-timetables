@@ -21,6 +21,7 @@ pub(super) fn rows(conn: &Connection, school_id: Uuid, kind: ImportKind) -> Resu
         ImportKind::Students => students(conn, school_id),
         ImportKind::StudentGroups => student_groups(conn, school_id),
         ImportKind::GroupMembers => group_members(conn, school_id),
+        ImportKind::GroupOverlaps => group_overlaps(conn, school_id),
         other => unreachable!("{other:?} is not one of this group's kinds"),
     }
 }
@@ -205,6 +206,39 @@ fn student_groups(conn: &Connection, school_id: Uuid) -> Result<Rows> {
                     "childrenAreDisjoint",
                     disjoint.map(|value| if value { "Yes" } else { "No" }),
                 ))
+        },
+    )
+}
+
+/// What a school has said about which of its groups share students — `V20`, ADR 0085.
+///
+/// # Why the export exists
+///
+/// `children_are_disjoint` has been a column of the student-group sheet since Stage D, so a
+/// school could always round-trip a parent's answer. The pairwise half had no sheet at all,
+/// which made a configuration export quietly incomplete: a school that answered its option
+/// blocks here, exported everything, and imported it into a second campus file lost exactly
+/// the statements no hierarchy can express.
+///
+/// Written by the group's `code` where it has one and its `name` otherwise, which is the key
+/// `group_by_key` reads back. A pair whose lower-identifier end is the one with a code and
+/// whose other end has none still round-trips, because the name is a key too.
+fn group_overlaps(conn: &Connection, school_id: Uuid) -> Result<Rows> {
+    query(
+        conn,
+        school_id,
+        "SELECT COALESCE(a.code, a.name), COALESCE(b.code, b.name), o.relation, o.note
+         FROM student_group_overlap o
+         JOIN student_group a ON a.id = o.first_group_id
+         JOIN student_group b ON b.id = o.second_group_id
+         WHERE a.school_id = ?
+         ORDER BY COALESCE(a.code, a.name), COALESCE(b.code, b.name)",
+        |row| {
+            Ok(ExportRow::new()
+                .put("firstGroupCode", row.get::<_, String>(0)?)
+                .put("secondGroupCode", row.get::<_, String>(1)?)
+                .put("relation", row.get::<_, String>(2)?)
+                .set("note", row.get::<_, Option<String>>(3)?))
         },
     )
 }

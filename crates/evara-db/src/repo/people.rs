@@ -1570,7 +1570,7 @@ pub(crate) fn update_student_group_row(
 entity! {
     /// What a school has said about one pair of its student groups.
     ///
-    /// `V20`, and [ADR 0084](../../../docs/adr/0084-a-pair-of-groups-may-be-declared-directly.md).
+    /// `V20`, and [ADR 0085](../../../docs/adr/0085-a-pair-of-groups-may-be-declared-directly.md).
     /// A first-class row with its own identity and revision, not a bare junction, for the
     /// reason `student_group_member` is one: it is a decision a school made and a future
     /// synchronisation has to reconcile it.

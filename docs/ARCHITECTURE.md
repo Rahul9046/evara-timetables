@@ -214,7 +214,7 @@ in the UI: it looks like the thing and is not.
 | [SOLVER.md](SOLVER.md) | Solver architecture, algorithms, explanation and repair |
 | [CONSTRAINTS.md](CONSTRAINTS.md) | Constraint registry, levels, parameters |
 | [PROJECT-FORMAT.md](PROJECT-FORMAT.md) | The `*.evara` portable project format |
-| [IMPORT.md](IMPORT.md) | Bulk configuration: thirty import kinds, the export that reads them backwards, and the lesson workbook |
+| [IMPORT.md](IMPORT.md) | Bulk configuration: thirty-one import kinds, the export that reads them backwards, and the lesson workbook |
 | [ROADMAP.md](ROADMAP.md) | Milestone 1 broken into implementation phases |
 | [OPEN-DECISIONS.md](OPEN-DECISIONS.md) | Risks and decisions still to be made |
 | [SCHEDULING-READINESS-AUDIT.md](SCHEDULING-READINESS-AUDIT.md) | What is built towards timetable generation, what is not, and the milestone sequence to get there |

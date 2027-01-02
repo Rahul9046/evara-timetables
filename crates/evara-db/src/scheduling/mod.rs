@@ -428,7 +428,7 @@ fn assemble(conn: &Connection, selection: &SchedulingSelection) -> Result<Assemb
 
     // ADR 0035 §3's rules, evaluated once per solve by the one implementation of them.
     // Writes `effective_members` from the same sets rule 3 intersected. `V20`'s declared
-    // pairs are an input to those rules and never a short-circuit around them — ADR 0084.
+    // pairs are an input to those rules and never a short-circuit around them — ADR 0085.
     let declared = population::declared_relationships(conn, selection.school_id, &index)?;
     let overlap = population::overlap(&mut groups, &mut members, &declared);
     let compiled = rules::load(conn, selection, &index, &timeslots)?;

@@ -433,7 +433,7 @@ export function StudentGroups(props: { school: School; context?: SetupContext })
         onSelect={setSelected}
       />
       {/*
-        `V20`'s pairwise answer, ADR 0084.
+        `V20`'s pairwise answer, ADR 0085.
 
         Below membership on purpose: the cheapest way to state that two groups share a child
         is to list the child, and a school that has entered its students needs nothing here.

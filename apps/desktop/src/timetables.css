@@ -169,7 +169,7 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 16px 24px 48px;
+  padding: var(--page-top-space) var(--page-inline-space) var(--page-bottom-space);
   min-width: 0;
   flex: 1 1 auto;
   min-height: 0;
@@ -186,7 +186,7 @@
  * every column it can show is a column nobody has to scroll to.
  */
 .ttScreen > * {
-  max-width: 1180px;
+  max-width: var(--wide-max-width);
 }
 
 .ttScreen > .ttPanel--wide {

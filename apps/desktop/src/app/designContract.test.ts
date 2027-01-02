@@ -264,6 +264,59 @@ describe("dialogues", () => {
 });
 
 // =======================================================================================
+// One page scale across the three areas
+// =======================================================================================
+
+describe("the page scale", () => {
+  /**
+   * One rule's body, found by its **whole** selector list rather than by a substring.
+   *
+   * `indexOf(".ttScreen {")` also matches inside `.appMain > .ttScreen {`, which is a
+   * different rule with different declarations — so the scan compares the complete
+   * selector, whitespace collapsed, against the one asked for.
+   */
+  function ruleFor(selector: string): string {
+    const wanted = selector.replace(/\s+/g, " ").trim();
+    // Comments stripped first: a selector capture runs back to the previous `}`, so the
+    // block comment above a rule would otherwise be part of the selector it introduces.
+    const bare = styles.replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const match of bare.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+      if ((match[1] ?? "").replace(/\s+/g, " ").trim() === wanted) return match[2] ?? "";
+    }
+    return "";
+  }
+
+  it("every area's scroll owner pads itself from the shared tokens", () => {
+    // The three had three unrelated paddings — `18px 28px 64px` in School Setup,
+    // `22px 26px 48px` in Constraints, `16px 24px 48px` in Timetables — which is what
+    // three screens written at three times look like. A literal here would be a fourth.
+    const literal: string[] = [];
+    for (const root of [".setupBody", ".constraintArea", ".ttScreen"]) {
+      const rule = ruleFor(root);
+      expect(rule, `${root} has no rule`).not.toBe("");
+      const padding = /padding:\s*([^;]+);/.exec(rule)?.[1] ?? "";
+      if (!padding.includes("var(--page-")) literal.push(`${root}: ${padding.trim()}`);
+    }
+    expect(literal, "pads itself with a literal instead of the page scale").toEqual([]);
+  });
+
+  it("every area bounds its content measure, from one of the two tokens", () => {
+    // Constraints had none at all, so its list of thirty-one rules ran the full width of a
+    // 2048px monitor while the screen beside it capped at 1040px. Two tokens rather than
+    // one, because a setup form and an open timetable want different measures — what was
+    // wrong was that the difference was three numbers nobody had compared.
+    const unbounded: string[] = [];
+    for (const selector of [".section,\n.sectionBody", ".constraintArea > *", ".ttScreen > *"]) {
+      const rule = ruleFor(selector);
+      if (!/max-width:\s*var\(--(form|wide)-max-width\)/.test(rule)) {
+        unbounded.push(selector.replace("\n", " "));
+      }
+    }
+    expect(unbounded, "unbounded, or bounded by a literal of its own").toEqual([]);
+  });
+});
+
+// =======================================================================================
 // Long tables
 // =======================================================================================
 

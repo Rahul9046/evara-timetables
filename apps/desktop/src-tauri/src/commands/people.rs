@@ -328,7 +328,7 @@ pub fn setup_student_groups_for_student(
     Ok(ws.people()?.groups_for_student(student_id)?)
 }
 
-// ------------------------------------------- declared group relationships (V20, ADR 0084)
+// ------------------------------------------- declared group relationships (V20, ADR 0085)
 
 /// What one school has said about which of its groups share students, and what is still open.
 ///
