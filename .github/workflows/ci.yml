@@ -161,6 +161,40 @@ jobs:
       - name: Frontend tests
         run: npm run test:web
 
+      # Rendered layout, in a real engine, at six viewports.
+      #
+      # `npm run test:web` runs in jsdom, which performs no layout: the MVP acceptance
+      # walkthrough found three controls that could not be reached in the shipped build while
+      # every one of those tests passed. `--require-browser` is what stops this degrading into
+      # a no-op on a runner without Chrome, and `--self-test` re-measures with the original
+      # defect restored so a run that asserts nothing fails loudly rather than passing.
+      # windows-latest and macos-latest both ship a Chromium-family browser; on Windows that
+      # is Edge, which is the engine the product's WebView2 actually runs on.
+      - name: Rendered layout
+        run: npm run layout:check:ci
+
+      # The printed page, paginated by a real engine and measured as a PDF.
+      #
+      # Tauri's print hands the page to the platform, and on Windows that platform is
+      # WebView2, which is Chromium -- so Chromium will paginate the same CSS and hand back
+      # a PDF over the DevTools Protocol. That is not verification of the native dialogue,
+      # whose margins and headers are the platform's, and nothing here claims it is. What it
+      # catches is the thing nobody could see before: the acceptance school's master grid
+      # growing back past eight pages.
+      - name: Printed pagination
+        run: npm run pdf:check:ci
+
+      # And what is *on* those pages, across every scope and both detail levels.
+      #
+      # `pdf:check` answers one question -- how many pages does the master grid make. This
+      # one renders all six documents a school can print, asserts the content of each (five
+      # day columns and not seven, a repeating table header, the mandatory disclosures on
+      # the first page, the footer, no web address anywhere in the document), and prints one
+      # of them twice to demonstrate that a printed URL is the engine's own header rather
+      # than anything Evara wrote. Still not verification of the native dialogue.
+      - name: Printed content
+        run: npm run pdf:matrix:ci
+
       - name: Frontend production build
         run: npm run build:vite --workspace=@evara/desktop
 

@@ -2028,3 +2028,227 @@ fn the_documented_column_contract_is_the_one_written() {
         );
     }
 }
+
+// ================================================================= section 10B and 10C
+//
+// Two workbook defects the MVP acceptance walkthrough measured in the real files, and the
+// assertions that would have caught each.
+
+#[test]
+fn a_row_is_tall_enough_for_every_lesson_in_its_tallest_cell() {
+    // The defect: every grid row was 46 points, which is right for a cell holding one lesson
+    // and wrong for a master grid cell holding seven. The walkthrough found lesson text
+    // painted outside its row -- the data was in the file and a reader could not see it.
+    //
+    // Swept over the catalogue so the property holds for every shape, not for one that was
+    // convenient.
+    let mut saw_a_crowded_cell = false;
+    for name in ["tiny", "medium"] {
+        let p = projected(name, 0);
+        let document = p
+            .compose(&OutputOptions::for_kind(ScopeKind::Master))
+            .expect("composes");
+        let base = crate::output::xlsx::base_row_height(document.options.detail);
+        for sheet in &document.sheets {
+            for panel in &sheet.panels {
+                let heights = crate::output::xlsx::panel_row_heights(panel, &document);
+                assert_eq!(
+                    heights.len(),
+                    panel.periods.len(),
+                    "{name}: one height per period row"
+                );
+                for (at, period) in panel.periods.iter().enumerate() {
+                    let occupants = panel
+                        .days
+                        .iter()
+                        .filter_map(|day| panel.cell(day.ordinal, period.ordinal))
+                        .map(|cell| cell.lessons.len())
+                        .max()
+                        .unwrap_or(0);
+                    assert!(
+                        heights[at] >= base,
+                        "{name}: a row never shrinks below the detail level's floor"
+                    );
+                    if occupants >= 3 {
+                        saw_a_crowded_cell = true;
+                        assert!(
+                            heights[at] > base,
+                            "{name}: period {} holds {occupants} lessons in one cell and is \
+                             still at the floor height of {base}",
+                            period.label
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        saw_a_crowded_cell,
+        "no fixture produced a master-grid cell with three simultaneous lessons, so the \
+         assertion that matters never ran"
+    );
+}
+
+#[test]
+fn a_merged_double_period_states_its_length_rather_than_claiming_to_be_half_a_lesson() {
+    // The defect: a cell merged across both periods of a double said "(1 of 2)", which reads
+    // as *the other half is somewhere else*. All eighteen of the acceptance dataset's double
+    // periods were labelled that way.
+    //
+    // The part numbers are still written where they are needed -- a run the layout could not
+    // merge -- which the next assertion covers.
+    let mut saw_a_merge = false;
+    for name in ["tiny", "medium"] {
+        let p = projected(name, 0);
+        let document = p
+            .compose(&OutputOptions::for_kind(ScopeKind::Master))
+            .expect("composes");
+        for sheet in &document.sheets {
+            for panel in &sheet.panels {
+                for cell in &panel.cells {
+                    if cell.rows <= 1 {
+                        continue;
+                    }
+                    saw_a_merge = true;
+                    let lesson = cell
+                        .lessons
+                        .first()
+                        .expect("a merged cell holds its lesson");
+                    if lesson.parts > 1 {
+                        let rendered = crate::output::xlsx::continuation_suffix(lesson, true);
+                        assert_eq!(
+                            rendered,
+                            format!(" ({} periods)", lesson.parts),
+                            "{name}: a merged block says how long it is"
+                        );
+                        assert!(
+                            !rendered.contains(" of "),
+                            "{name}: and never that it is a part of something else"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        saw_a_merge,
+        "no fixture produced a merged multi-period cell, so this assertion never ran"
+    );
+}
+
+#[test]
+fn a_split_run_keeps_its_part_numbers() {
+    // The other half of the rule. Where the layout could not merge -- a broken run, or a cell
+    // shared with another lesson -- the reader is looking at two separate cells and has to be
+    // told they are one lesson and which part this is.
+    let p = projected("tiny", 0);
+    let document = p
+        .compose(&OutputOptions::for_kind(ScopeKind::Master))
+        .expect("composes");
+    let lesson = document
+        .sheets
+        .iter()
+        .flat_map(|sheet| sheet.panels.iter())
+        .flat_map(|panel| panel.cells.iter())
+        .flat_map(|cell| cell.lessons.iter())
+        .find(|lesson| lesson.parts > 1);
+    let Some(lesson) = lesson else {
+        return; // tiny holds no multi-period occurrence; the sweep above covers the rest.
+    };
+    let rendered = crate::output::xlsx::continuation_suffix(lesson, false);
+    assert_eq!(rendered, format!(" ({} of {})", lesson.part, lesson.parts));
+}
+
+// ============================================================ section 10D, 10E and 10H
+//
+// What the cover sheet says, and in whose words.
+
+#[test]
+fn the_cover_keeps_the_two_timestamps_apart() {
+    // The defect: four exports of one saved revision showed four different values under one
+    // heading reading *Generated at*, because the value was when the **file** was written.
+    // Both instants are worth having; neither may wear the other's name.
+    let p = projected("tiny", 0);
+    let book = Book::of(
+        &p.compose(&OutputOptions::for_kind(ScopeKind::Master))
+            .expect("composes"),
+    );
+    let cover = book.text_of("Cover");
+
+    assert!(
+        cover.contains("Timetable generated"),
+        "the cover says when the timetable was made: {cover}"
+    );
+    assert!(
+        cover.contains("This file produced"),
+        "and, separately, when this file was written: {cover}"
+    );
+    assert!(
+        cover.contains("2026-11-20T14:31:07.000Z"),
+        "the timetable's own instant reaches the page"
+    );
+    assert!(
+        cover.contains("2026-11-24T09:00:00.000Z"),
+        "and so does the export's"
+    );
+    assert!(
+        !cover.contains("Generated at"),
+        "the ambiguous label is gone: {cover}"
+    );
+}
+
+#[test]
+fn the_cover_names_what_it_holds_in_a_schools_words() {
+    // Section 10H. "Entities in this file" named nothing a school recognises, and the View
+    // line printed the wire key -- `teacher`, `section` -- rather than a noun.
+    for (kind, word) in [
+        (ScopeKind::Teacher, "Teachers in this file"),
+        (ScopeKind::Room, "Rooms in this file"),
+        (ScopeKind::Section, "Class sections in this file"),
+        (ScopeKind::Group, "Student groups in this file"),
+    ] {
+        let p = projected("tiny", 0);
+        let Ok(document) = p.compose(&OutputOptions::for_kind(kind)) else {
+            continue; // tiny may hold nothing of this kind; the other kinds still assert.
+        };
+        let cover = Book::of(&document).text_of("Cover");
+        assert!(
+            cover.contains(word),
+            "{kind:?}: expected {word:?} in {cover}"
+        );
+        assert!(
+            !cover.contains("Entities in this file"),
+            "{kind:?}: the internal noun is gone"
+        );
+    }
+}
+
+#[test]
+fn the_seed_and_the_identifier_are_kept_and_demoted() {
+    // Section 10D asks for two things at once: raw identifiers, engine labels and seed
+    // values out of ordinary school-facing content, and the provenance **preserved in an
+    // appropriate metadata section**. Deleting them would satisfy the first half and break
+    // the second, so they are under their own heading instead.
+    let p = projected("tiny", 0);
+    let book = Book::of(
+        &p.compose(&OutputOptions::for_kind(ScopeKind::Master))
+            .expect("composes"),
+    );
+    let cover = book.text_of("Cover");
+    assert!(cover.contains("How it was produced"), "the heading exists");
+    for kept in ["Timetable id", "Seed", "Engine", "Evara version"] {
+        assert!(cover.contains(kept), "{kept} is still on the page");
+    }
+
+    // And it is below the disclosures, which are the part a reader must not scroll past.
+    let disclosures_at = cover
+        .find("What this document does not tell you")
+        .expect("the disclosure heading is on the cover");
+    let provenance_at = cover
+        .find("How it was produced")
+        .expect("so is the provenance heading");
+    assert!(
+        disclosures_at < provenance_at,
+        "what the document cannot tell you comes before how it was made"
+    );
+}

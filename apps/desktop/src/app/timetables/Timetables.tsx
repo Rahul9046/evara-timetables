@@ -32,7 +32,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
+  ProjectedDay,
   ProjectionScope,
+  RunView,
   ScopeKind,
   TimetableSummary,
   TimetableView,
@@ -48,6 +50,12 @@ import {
   timetableScope,
   type Selection,
 } from "../../ipc/timetables";
+import {
+  exactInstant,
+  formatElapsed,
+  formatInstant,
+  formatInstantShort,
+} from "../instants";
 import { Banner, Loading } from "../ui/Shell";
 import { PrintView } from "../print/PrintView";
 import { DownloadTimetable } from "./DownloadTimetable";
@@ -270,7 +278,9 @@ export function Timetables(props: {
                       {timetable.name}
                     </button>
                   </th>
-                  <td>{timetable.generatedAt}</td>
+                  <td title={exactInstant(timetable.generatedAt)}>
+                    {formatInstantShort(timetable.generatedAt)}
+                  </td>
                   <td className="ttNum">{undisclosed(timetable)}</td>
                   <td>
                     <div className="ttRowActions">
@@ -520,7 +530,22 @@ function OpenTimetable(props: {
         ) : (
           <h2>{view.timetable.name}</h2>
         )}
-        <p className="ttOpenMeta">Generated {view.timetable.generatedAt}</p>
+        <p className="ttOpenMeta">
+          <span title={exactInstant(view.timetable.generatedAt)}>
+            Generated {formatInstant(view.timetable.generatedAt)}
+          </span>
+          {/*
+            Which saved version this is, and which revision of it. A school keeps several
+            timetables for one cycle and term — that coexistence *is* the versioning
+            (ADR 0042) — so the name alone does not identify one, and an export, a repair
+            lineage or a support question needs the revision. The identifier itself stays
+            off the screen and in the title, which is §16's rule about raw identifiers.
+          */}
+          <span className="ttOpenRev" title={view.timetable.id}>
+            {" · "}
+            revision {view.timetable.rev}
+          </span>
+        </p>
       </div>
 
       {error === null ? null : <Banner tone="error">{error}</Banner>}
@@ -680,20 +705,18 @@ function OpenTimetable(props: {
         </section>
       )}
 
-      <ScoringPanel scorings={view.scorings} />
-      {/* Beside the scorings and above the findings: the three integers a scoring reports are
-          what a reader sees first, and the attribution is what they can act on. */}
-      <BreakdownPanel breakdown={view.breakdown} of="this timetable" />
-      <UnverifiedPanel
-        counts={view.timetable.unverified}
-        shared={view.shared}
-        canName={view.projection !== null}
-      />
-      <UnscheduledPanel unscheduled={view.unscheduled} />
-      <FindingsPanel findings={view.findings} counts={view.counts} />
-
+      {/*
+       * ## The timetable is the product, so it comes first
+       *
+       * It used to be the eighth block on this screen, under the scorings, the breakdown,
+       * the disclosures, the unscheduled list and the findings. On a 1366x768 window that
+       * put it entirely below the fold even once the shell's scrolling was fixed, and the
+       * MVP acceptance walkthrough reported the screen as "score and warnings, with no
+       * timetable". Nothing has been removed — every panel that was here is still here,
+       * one disclosure down, with the part a reader must not miss kept above it.
+       */}
       {view.projection === null ? null : (
-        <section className="ttPanel" aria-labelledby="ttGridPanel">
+        <section className="ttPanel ttPanel--wide ttGridPanel" aria-labelledby="ttGridPanel">
           <h3 id="ttGridPanel">Timetable</h3>
           <ScopePicker
             scopes={scopes}
@@ -708,6 +731,7 @@ function OpenTimetable(props: {
           {view.projection.days.length <= WHOLE_CYCLE_LIMIT ? null : (
             <DayStrip days={view.projection.days} shown={shownDay} onChange={setShownDay} />
           )}
+          <ClosedDayNotice days={view.projection.days} />
           {gridError === null ? null : <Banner tone="error">{gridError}</Banner>}
           {grid === null ? null : (
             <TimetableGrid
@@ -718,6 +742,38 @@ function OpenTimetable(props: {
           )}
         </section>
       )}
+
+      {/*
+       * Everything a reader consults rather than reads. Closed by default and **not**
+       * conditional on being empty: a disclosure that vanished when it had nothing to say
+       * would make its absence unreadable, which is the rule `Disclosure.tsx` opens with.
+       * The summary carries the counts, so what is inside is knowable without opening it.
+       */}
+      <details className="ttDiagnostics">
+        <summary className="ttDiagnosticsSummary">
+          Scoring, findings and how this was generated
+          <span className="ttDiagnosticsCounts">
+            {view.counts.hard + view.counts.medium + view.counts.soft === 0
+              ? "no findings"
+              : `${view.counts.hard} hard · ${view.counts.medium} medium · ${view.counts.soft} soft`}
+          </span>
+        </summary>
+        <div className="ttDiagnosticsBody">
+          <ScoringPanel scorings={view.scorings} />
+          {/* Beside the scorings and above the findings: the three integers a scoring
+              reports are what a reader sees first, and the attribution is what they can act
+              on. */}
+          <BreakdownPanel breakdown={view.breakdown} of="this timetable" />
+          <UnverifiedPanel
+            counts={view.timetable.unverified}
+            shared={view.shared}
+            canName={view.projection !== null}
+          />
+          <UnscheduledPanel unscheduled={view.unscheduled} />
+          <FindingsPanel findings={view.findings} counts={view.counts} />
+          <RunFacts run={view.run} />
+        </div>
+      </details>
 
       {/*
        * The dialogue carries **this** timetable's identifier and the scope the screen is on,
@@ -755,27 +811,91 @@ function OpenTimetable(props: {
         <PrintView document={printing.document} onClose={printing.close} />
       )}
 
-      {view.run === null ? null : (
-        <section className="ttPanel" aria-labelledby="ttRun">
-          <h3 id="ttRun">How this was generated</h3>
-          <dl className="ttRunFacts">
-            <dt>Engine</dt>
-            <dd>{view.run.engine}</dd>
-            <dt>Seed</dt>
-            <dd>{view.run.seed}</dd>
-            <dt>Result</dt>
-            <dd>
-              {view.run.status} — {view.run.termination}
-            </dd>
-            <dt>Ran</dt>
-            <dd>
-              {view.run.startedAt} to {view.run.finishedAt}
-            </dd>
-            <dt>Evara version</dt>
-            <dd>{view.run.appVersion}</dd>
-          </dl>
-        </section>
-      )}
     </div>
+  );
+}
+
+/**
+ * How a timetable was generated, in a school's words and then in the engine's.
+ *
+ * Two groups rather than one list. *Ran on 1 January 2027, and took 6 ms* is what a head of
+ * timetabling wants from this panel; the engine name, the seed and the build are provenance,
+ * which matters when something has gone wrong and is noise the rest of the time. Section 10D
+ * and section 16 of the stabilisation brief both ask for the second kind to stop being
+ * ordinary school-facing content — so it is kept, in full, under its own heading inside a
+ * disclosure that is itself closed by default. Nothing is dropped; the order changes.
+ */
+function RunFacts(props: { run: RunView | null }) {
+  const { run } = props;
+  if (run === null) {
+    return (
+      <section className="ttPanel" aria-labelledby="ttRun">
+        <h3 id="ttRun">How this was generated</h3>
+        <p className="muted">
+          No generation run is recorded for this timetable. That is ordinary for one produced
+          by an earlier build or written from the command line, and it is not a sign of damage.
+        </p>
+      </section>
+    );
+  }
+
+  const elapsed = formatElapsed(run.startedAt, run.finishedAt);
+  return (
+    <section className="ttPanel" aria-labelledby="ttRun">
+      <h3 id="ttRun">How this was generated</h3>
+      <dl className="ttRunFacts">
+        <dt>Ran</dt>
+        <dd title={exactInstant(run.startedAt)}>
+          {formatInstant(run.startedAt)}
+          {elapsed === null ? "" : `, and took ${elapsed}`}
+        </dd>
+        <dt>Result</dt>
+        <dd>
+          {run.status}
+          {" — "}
+          {run.termination}
+        </dd>
+      </dl>
+      <details className="ttProvenance">
+        <summary>Technical provenance</summary>
+        <dl className="ttRunFacts">
+          <dt>Engine</dt>
+          <dd>{run.engine}</dd>
+          <dt>Seed</dt>
+          <dd>{run.seed}</dd>
+          <dt>Evara version</dt>
+          <dd>{run.appVersion}</dd>
+          <dt>Finished</dt>
+          <dd title={exactInstant(run.finishedAt)}>{formatInstant(run.finishedAt)}</dd>
+        </dl>
+      </details>
+    </section>
+  );
+}
+
+/**
+ * A day the grid no longer teaches on, which this timetable still uses.
+ *
+ * Section 8 of the stabilisation brief: *"If previously saved placements occur on a
+ * now-closed day, surface them as an explicit issue rather than silently hiding or deleting
+ * them."* `applicable_days` keeps such a column rather than dropping it, and this is where
+ * the reader is told why it is there. A timetable with nothing on a closed day simply has no
+ * such column and no notice.
+ */
+function ClosedDayNotice(props: { days: readonly ProjectedDay[] }) {
+  const closed = props.days.filter((day) => !day.isTeaching && day.hasPlacements);
+  if (closed.length === 0) return null;
+  const names = closed.map((day) => day.label).join(", ");
+  return (
+    <Banner tone="warning">
+      <strong>
+        {closed.length === 1
+          ? "A day this school no longer teaches on"
+          : "Days this school no longer teaches on"}
+      </strong>{" "}
+      This timetable places lessons on {names}, which the grid no longer holds teaching
+      periods for. The column is kept so those lessons stay visible. Moving them, or
+      generating again, is what removes it — nothing here deletes a placement.
+    </Banner>
   );
 }

@@ -94,6 +94,7 @@ pub fn template_columns(kind: ImportKind) -> &'static [TemplateColumn] {
         ImportKind::Students => STUDENTS,
         ImportKind::StudentGroups => STUDENT_GROUPS,
         ImportKind::GroupMembers => GROUP_MEMBERS,
+        ImportKind::GroupOverlaps => GROUP_OVERLAPS,
         ImportKind::Departments => DEPARTMENTS,
         ImportKind::Subjects => SUBJECTS,
         ImportKind::Courses => COURSES,
@@ -128,7 +129,7 @@ pub(crate) fn accepted_headings(
     kind: ImportKind,
 ) -> &'static [(&'static str, &'static [&'static str])] {
     // Built once for every kind, on the first ask. One map rather than a `OnceLock` per
-    // kind: the per-kind form needed one match arm each, which at thirty kinds is thirty
+    // kind: the per-kind form needed one match arm each, which at thirty-one kinds is
     // places to forget a new one — and forgetting one here means a template Evara wrote and
     // cannot map, the exact failure this function exists to prevent.
     type Headings = &'static [(&'static str, &'static [&'static str])];
@@ -192,7 +193,7 @@ pub fn template_bytes(kind: ImportKind, format: TemplateFormat) -> Result<Vec<u8
 /// with the school's records. Both read [`template_columns`], so the headings an export
 /// writes are the headings the mapper recognises and the code columns an export writes are
 /// formatted as text — which means *"export, edit in Excel, import again"* cannot lose a
-/// leading zero, and `an_export_maps_itself` asserts it for all thirty kinds.
+/// leading zero, and `an_export_maps_itself` asserts it for all thirty-one kinds.
 ///
 /// Writing them from two column tables would be the drift ADR 0030 §4's template rule
 /// exists to prevent, one step further on: a file Evara generated, that Evara cannot map,
@@ -1261,6 +1262,29 @@ static GROUP_MEMBERS: &[TemplateColumn] = &[
         "Required. Must name a student currently enrolled at this school. Membership is a \
          roster: it is **never** added to the group's declared size, which is what a \
          timetable is built around."),
+];
+
+/// What a school has said about which of its groups share students — `V20`, ADR 0085.
+static GROUP_OVERLAPS: &[TemplateColumn] = &[
+    column!("firstGroupCode", "Group", required: true, code: true, example: "10A",
+        aka: ["First Group", "Group A", "Group 1"],
+        "Required. Must name one of this school's existing student groups, by code or by \
+         name."),
+    column!("secondGroupCode", "Other Group", required: true, code: true, example: "10-ART",
+        aka: ["Second Group", "Group B", "Group 2"],
+        "Required. The other group of the pair. The pair is unordered, so stating it the \
+         other way round is the same row."),
+    column!("relation", "Relation", required: true, code: false, example: "OVERLAPS",
+        aka: ["Share Students", "Overlap", "Relationship"],
+        "Required. **OVERLAPS** when the two groups share at least one student, so their \
+         lessons must be kept apart. **DISJOINT** when they share none, so their lessons \
+         may run at the same time. There is no third value: to leave a pair unstated, \
+         leave it out of the file — a blank cannot withdraw an answer somebody entered."),
+    column!("note", "Why", required: false, code: false,
+        example: "Art draws from all three Year 10 form classes",
+        aka: ["Reason", "Note", "Comment"],
+        "Optional. Shown beside the statement, so somebody who did not enter it can see \
+         why a lesson was refused."),
 ];
 
 // ------------------------------------------------------------------------- structures

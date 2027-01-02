@@ -23,8 +23,16 @@
 //!                            └─ failed ──┘  (the write is retryable)
 //! ```
 //!
-//! `Saved` and `Discarded` are terminal. **Nothing leaves `Saved`**, which is what makes a
-//! duplicate save impossible rather than unlikely.
+//! **No second save is reachable from `Saved`**, which is what makes a duplicate save
+//! impossible rather than unlikely: [`Session::claim_save`] is the only door and it refuses
+//! every state but [`State::Finished`].
+//!
+//! `discard` is the one arrow that crosses the diagram, and it reaches a saved session too —
+//! closing a project abandons every session it holds, and the timetable a saved one already
+//! wrote is on disk and untouched by either. That is not a way back to a second save:
+//! `Discarded` refuses a claim as firmly as `Saved` does, and the map entry is dropped in the
+//! same breath. The earlier wording here said *"nothing leaves `Saved`"*, which was a
+//! stronger statement than the code makes and than the guarantee needs.
 //!
 //! # Cancellation is a request, not a transition
 //!
@@ -356,6 +364,12 @@ impl Lifecycle {
     }
 
     /// Abandons the session. See [`Session::discard`].
+    ///
+    /// Reachable from **every** state including [`State::Saved`], which is deliberate and is
+    /// what `a_discard_after_a_save_still_marks_the_session_discarded_without_unsaving_it`
+    /// asserts: closing a project abandons the session, and the timetable it wrote is
+    /// already on disk and is not touched by either. See the header for the one thing that
+    /// makes terminal-ness load-bearing, and for what it is and is not a claim about.
     pub fn discard(&self) -> bool {
         self.cancel.store(true, Ordering::SeqCst);
         let mut state = self.lock_state();

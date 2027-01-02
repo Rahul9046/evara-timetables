@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use evara_core::scheduling::display::{LabelSet, RoomLabel, SectionLabel, StudentLabel};
 use evara_core::scheduling::fixtures::{all_fixtures, fixture};
 use evara_core::scheduling::{
-    ActivityIx, Assignment, CycleKind, Placement, Problem, RoomIx, TimeslotIx,
+    ActivityIx, Assignment, CycleKind, Placement, Problem, RoomIx, TimeslotIx, UnverifiedCounts,
 };
 use uuid::Uuid;
 
@@ -234,8 +234,16 @@ pub(super) fn an_identity() -> &'static DocumentIdentity {
         // A fixed stamp: this crate reads no clock, and a test that minted one would be
         // asserting against a moving value.
         generated_at: "2026-11-24T09:00:00.000Z".to_owned(),
+        // A different, earlier instant from the one above: the two must never be the same
+        // value in a fixture, or a test could pass while the renderer printed one for the
+        // other.
+        timetable_generated_at: Some("2026-11-20T14:31:07.000Z".to_owned()),
         app_version: "0.1.0-test".to_owned(),
         logo: None,
+        // The shared identity declares nothing unchecked, so the format assertions below
+        // describe a document with the snapshot line and no other mandatory disclosure.
+        // The disclosure tests construct their own identity with real counts.
+        unverified: UnverifiedCounts::NONE,
     })
 }
 
@@ -2294,6 +2302,130 @@ fn every_document_says_it_is_a_snapshot() {
         assert!(snapshot.is_mandatory);
         assert!(snapshot.message.contains("Spring 2027 Draft 3"));
         assert!(snapshot.message.contains("2026-11-24T09:00:00.000Z"));
+    }
+}
+
+/// An identity that declares the four unverified counts the acceptance dataset produced.
+fn an_identity_with_unverified(counts: UnverifiedCounts) -> DocumentIdentity {
+    DocumentIdentity {
+        unverified: counts,
+        ..an_identity().clone()
+    }
+}
+
+#[test]
+fn a_document_discloses_the_overlap_pairs_nobody_answered() {
+    // The acceptance defect, in one assertion. The walkthrough's workbook carried 126 correct
+    // lessons, a Findings sheet reading "nothing", and no mention anywhere of the 36 group
+    // pairs whose overlap Evara had never been told about. The second and the third together
+    // read as *verified clash-free*, which is a claim this product may not make.
+    let p = projected("tiny", 0);
+    let identity = an_identity_with_unverified(UnverifiedCounts {
+        indeterminate_student_pairs: 36,
+        ..UnverifiedCounts::NONE
+    });
+    let document = compose(
+        CompositionInput {
+            problem: &p.problem,
+            projection: &p.projection,
+            labels: &p.labels,
+            identity: &identity,
+            unscheduled: &[],
+            findings: &[],
+        },
+        &OutputOptions::for_kind(ScopeKind::Master),
+    )
+    .expect("composes");
+
+    let found = document
+        .disclosures
+        .iter()
+        .find(|d| d.code == DisclosureCode::IndeterminateStudentPairs)
+        .expect("an undisclosed overlap risk is disclosed");
+    assert!(
+        found.is_mandatory,
+        "no option may clear it, because an option to clear it is an option to mislead"
+    );
+    assert_eq!(found.count, Some(36));
+    assert!(found.message.contains("36"));
+    assert!(
+        found.message.contains("not verified clash-free"),
+        "the two statements are kept apart in the document's own words: {}",
+        found.message
+    );
+}
+
+#[test]
+fn a_document_with_nothing_unchecked_makes_no_such_claim_either_way() {
+    // The disclosure appears because there is something to disclose, and not otherwise. A
+    // sentence printed at nought would be noise, and the snapshot line already carries the
+    // honest framing for a timetable with nothing outstanding.
+    let p = projected("tiny", 0);
+    let document = p
+        .compose(&OutputOptions::for_kind(ScopeKind::Master))
+        .expect("composes");
+    for code in [
+        DisclosureCode::IndeterminateStudentPairs,
+        DisclosureCode::UncheckedCapacities,
+        DisclosureCode::UnenforcedRestrictions,
+    ] {
+        assert!(
+            !document.disclosures.iter().any(|d| d.code == code),
+            "{code:?} was disclosed with nothing to disclose"
+        );
+    }
+}
+
+#[test]
+fn every_unverified_count_reaches_the_document_as_its_own_mandatory_sentence() {
+    // Three counts, three sentences, never merged into one. They are different holes with
+    // different remedies, and `UnverifiedCounts` keeps them apart for that reason.
+    let p = projected("tiny", 0);
+    let identity = an_identity_with_unverified(UnverifiedCounts {
+        indeterminate_student_pairs: 3,
+        unchecked_capacities: 5,
+        shared_entities: 0,
+        unenforced_restrictions: 7,
+    });
+    let document = compose(
+        CompositionInput {
+            problem: &p.problem,
+            projection: &p.projection,
+            labels: &p.labels,
+            identity: &identity,
+            unscheduled: &[],
+            findings: &[],
+        },
+        &OutputOptions::for_kind(ScopeKind::Master),
+    )
+    .expect("composes");
+
+    for (code, count) in [
+        (DisclosureCode::IndeterminateStudentPairs, 3_usize),
+        (DisclosureCode::UncheckedCapacities, 5),
+        (DisclosureCode::UnenforcedRestrictions, 7),
+    ] {
+        let found = document
+            .disclosures
+            .iter()
+            .find(|d| d.code == code)
+            .unwrap_or_else(|| panic!("{code:?} is disclosed"));
+        assert_eq!(found.count, Some(count), "{code:?}");
+        assert!(found.is_mandatory, "{code:?} is not optional");
+    }
+
+    // And every one of them survives into the list a renderer is obliged to print.
+    let mandatory: Vec<DisclosureCode> = document
+        .mandatory_disclosures()
+        .iter()
+        .map(|d| d.code)
+        .collect();
+    for code in [
+        DisclosureCode::IndeterminateStudentPairs,
+        DisclosureCode::UncheckedCapacities,
+        DisclosureCode::UnenforcedRestrictions,
+    ] {
+        assert!(mandatory.contains(&code), "{code:?} must be rendered");
     }
 }
 

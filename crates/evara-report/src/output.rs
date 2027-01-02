@@ -71,8 +71,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::projection::{
-    CellDetail, CellLines, LessonFlags, PinReason, ProjectedDay, ProjectedPeriod, ProjectionScope,
-    ScopeKind,
+    CellDetail, CellLines, CellPart, CellPartKind, LessonFlags, PinReason, ProjectedDay,
+    ProjectedPeriod, ProjectionScope, ScopeKind,
 };
 
 pub use compose::{CompositionInput, DocumentIdentity, UnscheduledOccurrence, compose};
@@ -178,8 +178,21 @@ pub struct DocumentHeader {
     pub timetable_rev: i64,
     /// Engine, seed, status and termination. `None` when no run is recorded.
     pub provenance: Option<RunProvenance>,
-    /// Supplied by the caller. This crate reads no clock.
+    /// When **this file** was produced. Supplied by the caller; this crate reads no clock.
+    ///
+    /// Not the same instant as [`DocumentHeader::timetable_generated_at`], and the two were
+    /// conflated under one label until the MVP acceptance walkthrough exported the same saved
+    /// revision four times and found four different values beside the words *Generated at*.
+    /// Both are worth having and neither may wear the other's name: this one says *how old
+    /// is the file on my desk*, and the other says *which timetable is it a picture of*.
     pub generated_at: String,
+    /// When the **timetable** was generated, as the stored row records it.
+    ///
+    /// `None` only for a caller with no stored row to read — a preview of a solve that has
+    /// not been saved. Never substituted with [`DocumentHeader::generated_at`]: a missing
+    /// value is a missing value, and filling it with the export time would make every
+    /// unsaved preview claim to have been generated just now.
+    pub timetable_generated_at: Option<String>,
     /// Which build composed it.
     pub app_version: String,
     /// The school's logo, when it has one and the options asked for it.
@@ -244,6 +257,23 @@ pub struct OutputSheet {
     /// needs to see which teachers have nothing, and an absent sheet would read as *"this
     /// teacher was not exported"* (§8.4).
     pub panels: Vec<OutputPanel>,
+    /// The parts of a lesson this sheet's own axes already state.
+    ///
+    /// # What a page should not say twice
+    ///
+    /// Every grid carries a period axis, and that axis prints the period's name and its
+    /// times in the row header. A lesson block that also prints *"09:35-10:30"* says it a
+    /// second time -- once per lesson, which on the acceptance school's master grid is a
+    /// hundred and twenty-six extra lines and several pages of paper. A teacher's own sheet
+    /// printing that teacher's name in every block is the same error with a different
+    /// subject.
+    ///
+    /// Decided in `compose`, once, from the scope and from nothing else, because it is a
+    /// judgement about the document and ADR 0060's rule is that a renderer makes none. A
+    /// renderer reads it and skips those parts; it is free to ignore it where the reader
+    /// cannot see the axis -- which is why the CSV does not, since a CSV row is read on its
+    /// own.
+    pub implied: Vec<CellPartKind>,
     /// True when the scope holds no placed occurrence in this timetable at all.
     ///
     /// A state, not an absence. False with empty `panels` means the caller's filters removed
@@ -394,6 +424,28 @@ pub struct CellLesson {
     pub section_id: Uuid,
     /// The already-composed lines, in reading order. The one implementation (§5.2).
     pub lines: CellLines,
+    /// The lines a **printed** block carries, already selected, in order.
+    ///
+    /// # Decided here, so no renderer decides it
+    ///
+    /// Two selections, composed into one. `CellLines::parts` says which parts this
+    /// document's detail level shows — the same rule `CellLines::one_line` joins for a CSV
+    /// field and a narrow workbook cell. [`OutputSheet::implied`] then removes the parts the
+    /// sheet's own axes already state.
+    ///
+    /// Before this existed the printed page showed **every** line always, so the acceptance
+    /// school's master grid carried *"09:35-10:30"* inside each of its 126 blocks under a row
+    /// header that already said so. That is not a rendering bug to be fixed in the renderer:
+    /// *which lines a cell shows* is a judgement about the document, and ADR 0060's rule is
+    /// that the composer makes every judgement once.
+    ///
+    /// [`CellLesson::lines`] is kept beside it, whole: the on-screen grid reads it, a caller
+    /// that wants the unabridged text has it, and nothing here is a substitute for the
+    /// composition itself.
+    ///
+    /// Named `shown` and not `parts` because `CellLesson::parts` is already *how many parts
+    /// of a multi-period run this cell is*, which is a different thing entirely.
+    pub shown: Vec<CellPart>,
     /// The section's label, where the set holds it.
     ///
     /// Carried **beside** the composed lines, not instead of them: the CSV column contract
@@ -608,6 +660,44 @@ pub enum DisclosureCode {
     UnscheduledOmitted,
     /// The caller asked for the findings to be left out, and there are some.
     FindingsOmitted,
+    /// Pairs of student groups whose overlap Evara was never told about.
+    ///
+    /// **Mandatory**, and the reason the four below exist. A Findings appendix reading
+    /// *"nothing to report"* beside 36 unresolved group pairs is the exact sentence the MVP
+    /// acceptance walkthrough was handed, and it is not a true one: *no confirmed clash* and
+    /// *verified clash-free* are different statements, and a document that carries the
+    /// findings but not the disclosures says the second while meaning the first.
+    ///
+    /// Kept apart from [`DisclosureCode::Snapshot`] because it is about the *timetable* and
+    /// not about the file, and apart from the findings because a finding is something a rule
+    /// found and this is something no rule could look at.
+    IndeterminateStudentPairs,
+    /// Lessons whose room capacity was never compared, for want of an expected attendance.
+    UncheckedCapacities,
+    /// Stored availability restrictions this engine does not enforce.
+    UnenforcedRestrictions,
+    /// A day the grid no longer teaches on, which this timetable still places lessons on.
+    ///
+    /// Section 8: a placement on a closed day is surfaced, never hidden and never deleted.
+    /// The column is in the document; this is what tells the reader why.
+    ClosedDayInUse,
+    /// Nothing about this timetable was left unverified, and that still is not *clash-free*.
+    ///
+    /// # The half of the sentence nobody had seen
+    ///
+    /// [`DisclosureCode::IndeterminateStudentPairs`] and the two beside it are emitted when
+    /// there is a hole in what was checked. Every fixture in the catalogue had one, so
+    /// until the acceptance school — which answers all thirty-six of its group pairs — no
+    /// document had ever been composed with **no** verification disclosure at all. What it
+    /// said about verification was then nothing, and silence is exactly the reading those
+    /// three codes exist to prevent: a reader takes an unqualified grid for a guarantee.
+    ///
+    /// So this is the positive counterpart, emitted when and only when the other three are
+    /// not, and mandatory like them. It says the true thing, which is narrower than
+    /// clash-free: Evara checked what it was asked to check. Fourteen of the thirty-one
+    /// rules ship switched off, and a rule that is not running found nothing because it did
+    /// not look.
+    NothingUnverified,
 }
 
 /// The entity a disclosure is about.

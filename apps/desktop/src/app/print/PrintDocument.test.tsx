@@ -24,16 +24,26 @@ import type { OutputDocument } from "@evara/domain";
 
 import { PrintDocument } from "./PrintDocument";
 import {
+  LESSON,
   SCENARIOS,
+  cell,
+  days,
   disclosed,
+  document as composedDocument,
   doublePeriod,
   emptyAndFiltered,
   id,
+  lesson,
+  lines,
   longDay,
   masterGrid,
   missingSlot,
+  panel,
+  periods,
   pinnedCells,
+  rectangle,
   roomGrid,
+  sheet,
   studentRoster,
   teacherSingle,
   teachersBulk,
@@ -755,12 +765,32 @@ describe("the document heading", () => {
     expect(head?.textContent).toContain("revision 7");
   });
 
-  it("carries the provenance the run recorded", () => {
+  it("carries the provenance the run recorded, as a footnote rather than a heading", () => {
+    // Moved, not removed. Section 11.16 asks for internal technical information to come out
+    // of the main school-facing document and section 10D asks for the provenance to be
+    // preserved; both are satisfied by demoting it and only one of them by deleting it.
     render(<PrintDocument document={teacherSingle()} />);
     const head = document.querySelector<HTMLElement>(".pvHead");
-    expect(head?.textContent).toContain("greedy-construction");
-    expect(head?.textContent).toContain("seed 42");
-    expect(head?.textContent).toContain("COMPLETE");
+    expect(head?.textContent).not.toContain("greedy-construction");
+    expect(head?.textContent).not.toContain("seed 42");
+
+    const footnote = document.querySelector<HTMLElement>(".pvProvenance");
+    expect(footnote?.textContent).toContain("greedy-construction");
+    expect(footnote?.textContent).toContain("seed 42");
+    expect(footnote?.textContent).toContain("COMPLETE");
+  });
+
+  it("states the two instants apart, in words a reader can read", () => {
+    // Section 10E: four exports of one saved revision showed four different values under one
+    // heading reading *Generated at*, because the value was when the file was written.
+    render(<PrintDocument document={teacherSingle()} />);
+    const head = document.querySelector<HTMLElement>(".pvHead")?.textContent ?? "";
+    expect(head).toContain("Timetable generated");
+    expect(head).toContain("Printed");
+    // And neither instant is printed in its stored machine form.
+    expect(head).not.toContain("2026-12-10T09:30:00.000Z");
+    expect(head).not.toContain("2026-12-02T16:05:00.000Z");
+    expect(head).toContain("2026");
   });
 
   it("omits the provenance block where no run is recorded, rather than inventing one", () => {
@@ -771,6 +801,43 @@ describe("the document heading", () => {
       />,
     );
     expect(document.querySelector<HTMLElement>(".pvHead")?.textContent).not.toContain("seed");
+    expect(document.querySelector<HTMLElement>(".pvProvenance")?.textContent).not.toContain(
+      "seed",
+    );
+  });
+
+  it("puts a mandatory disclosure on the first page and an advisory one at the end", () => {
+    // The acceptance defect: the unresolved student-overlap warning was the last thing in an
+    // eleven-page document, which is to say nowhere. The list is partitioned, not duplicated.
+    const base = teacherSingle();
+    const mandatory = {
+      code: "indeterminateStudentPairs" as const,
+      message: "36 pair(s) of student groups may share students.",
+      isMandatory: true,
+      entity: null,
+      count: 36,
+    };
+    const advisory = {
+      code: "daysOmitted" as const,
+      message: "2 day(s) of the cycle were not selected.",
+      isMandatory: false,
+      entity: null,
+      count: 2,
+    };
+    render(
+      <PrintDocument
+        document={{ ...base, disclosures: [...base.disclosures, mandatory, advisory] }}
+      />,
+    );
+
+    const upfront = document.querySelector<HTMLElement>(".pvUpfront");
+    expect(upfront?.textContent).toContain("36 pair(s) of student groups may share students.");
+    expect(upfront?.textContent).not.toContain("were not selected");
+
+    const sections = Array.from(document.querySelectorAll<HTMLElement>(".pvDisclosures"));
+    const tail = sections.find((one) => !one.classList.contains("pvUpfront"));
+    expect(tail?.textContent).toContain("were not selected");
+    expect(tail?.textContent).not.toContain("may share students");
   });
 
   it("embeds the school's logo from the bytes the document carries", () => {
@@ -793,80 +860,87 @@ describe("a cell's text", () => {
     // `CellLines` is composed once in Rust and read by the screen, the CSV, the workbook and
     // this page, so "the screen says one thing and the printout says another" is not
     // expressible. §5.2 and §5.6 of the proposal.
+    //
+    // **Which** of those lines a block carries is also the composer's, as `CellLesson.shown`
+    // — so this renders what it is given, in the order it is given, and nothing else.
     render(<PrintDocument document={teacherSingle()} />);
     const block = document.querySelector<HTMLElement>("[data-activity]");
     expect(block?.querySelector(".pvCaption")?.textContent).toBe("Y9 Mathematics B");
-    expect(block?.querySelector(".pvLine--teachers")?.textContent).toBe("A. Okafor");
     expect(block?.querySelector(".pvLine--room")?.textContent).toBe("Room 12");
-    expect(block?.querySelector(".pvLine--time")?.textContent).toBe("09:00–09:50");
+  });
+
+  it("says nothing the sheet's own axes already say", () => {
+    // A teacher's sheet on a period axis. The row header gives the period and its times and
+    // the page is headed with the teacher's name, so a block repeating either would be
+    // saying it once per lesson — which on a master grid of 126 lessons is pages of paper.
+    render(<PrintDocument document={teacherSingle()} />);
+    const block = document.querySelector<HTMLElement>("[data-activity]");
+    expect(block?.querySelector(".pvLine--time")).toBeNull();
+    expect(block?.querySelector(".pvLine--teachers")).toBeNull();
+  });
+
+  it("keeps the teacher line where the sheet is not one teacher's", () => {
+    // The other half, and the reason the first is safe: on a master grid the teacher is not
+    // implied by anything, so it is there.
+    render(<PrintDocument document={masterGrid()} />);
+    const block = document.querySelector<HTMLElement>("[data-activity]");
+    expect(block?.querySelector(".pvLine--teachers")).not.toBeNull();
   });
 
   it("renders every teacher of a lesson, not only the first", () => {
-    const base = teacherSingle();
-    const panel = base.sheets[0]!.panels[0]!;
-    const held = panel.cells.find((one) => one.kind.state === "lesson")!;
-    const multiple = {
-      ...held,
-      lessons: [
-        {
-          ...held.lessons[0]!,
-          lines: { ...held.lessons[0]!.lines, teachers: ["A. Okafor", "B. Nakamura"] },
-        },
-      ],
-    };
+    // Built through the fixture's own `sheet`, which filters `shown` against `implied`
+    // exactly as `compose` does — a document hand-assembled around it would be a document
+    // the composer cannot produce. A **master** sheet, because a teacher's own sheet
+    // implies the teacher and a test of the teacher line must not be run on one.
     render(
       <PrintDocument
-        document={{
-          ...base,
+        document={composedDocument({
           sheets: [
-            {
-              ...base.sheets[0]!,
+            sheet({
+              implied: ["time"],
+              scope: {
+                kind: "master",
+                id: null,
+                name: "Every lesson",
+                secondary: null,
+                lessonCount: 1,
+                rosterDerived: false,
+              },
               panels: [
-                {
-                  ...panel,
-                  cells: panel.cells.map((one) => (one === held ? multiple : one)),
-                },
+                panel({
+                  cells: rectangle(days(5), periods(5, [3]), {
+                    "1:1": cell(1, 1, LESSON, [
+                      lesson({
+                        lines: lines({ teachers: ["A. Okafor", "B. Nakamura"] }),
+                      }),
+                    ]),
+                  }),
+                }),
               ],
-            },
+            }),
           ],
-        }}
+        })}
       />,
     );
     expect(screen.getByText("A. Okafor, B. Nakamura")).toBeTruthy();
   });
 
   it("shows no room line where no room was booked, which is not the same as an unnamed one", () => {
-    const base = teacherSingle();
-    const panel = base.sheets[0]!.panels[0]!;
-    const held = panel.cells.find((one) => one.kind.state === "lesson")!;
     render(
       <PrintDocument
-        document={{
-          ...base,
+        document={composedDocument({
           sheets: [
-            {
-              ...base.sheets[0]!,
+            sheet({
               panels: [
-                {
-                  ...panel,
-                  cells: panel.cells.map((one) =>
-                    one === held
-                      ? {
-                          ...one,
-                          lessons: [
-                            {
-                              ...one.lessons[0]!,
-                              lines: { ...one.lessons[0]!.lines, room: null },
-                            },
-                          ],
-                        }
-                      : one,
-                  ),
-                },
+                panel({
+                  cells: rectangle(days(5), periods(5, [3]), {
+                    "1:1": cell(1, 1, LESSON, [lesson({ lines: lines({ room: null }) })]),
+                  }),
+                }),
               ],
-            },
+            }),
           ],
-        }}
+        })}
       />,
     );
     expect(document.querySelector(".pvLine--room")).toBeNull();

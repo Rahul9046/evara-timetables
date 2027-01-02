@@ -45,6 +45,25 @@ const listGroupsForStudent = vi.fn<(studentId: string) => Promise<StudentGroup[]
 const studentClassCount = vi.fn<(studentId: string) => Promise<number>>();
 const groupClassCount = vi.fn<(groupId: string) => Promise<number>>();
 
+/** A school with no groups and nothing to answer — see the mock below. */
+const EMPTY_RELATIONSHIPS = {
+  groups: [],
+  declarations: [],
+  open: [],
+  openNotListed: 0,
+  contradictions: [],
+  counts: {
+    groups: 0,
+    taughtGroups: 0,
+    reachablePairs: 0,
+    decided: 0,
+    undecided: 0,
+    settledByParents: 0,
+    declarations: 0,
+    overruled: 0,
+  },
+};
+
 vi.mock("../../ipc/setup", () => ({
   listCampuses: () => listCampuses(),
   listYearLevels: () => listYearLevels(),
@@ -127,6 +146,12 @@ vi.mock("../../ipc/setup", () => ({
   listGroupsForStudent: (studentId: string) => listGroupsForStudent(studentId),
   studentClassCount: (studentId: string) => studentClassCount(studentId),
   groupClassCount: (groupId: string) => groupClassCount(groupId),
+  // `V20`'s pairwise panel sits under the member list on this screen. It reads one
+  // projection and writes nothing unless a person presses something, so an empty school
+  // is all these tests need from it.
+  groupRelationships: () => Promise.resolve(EMPTY_RELATIONSHIPS),
+  declareGroupRelationship: vi.fn(() => Promise.resolve({})),
+  withdrawGroupRelationship: vi.fn(() => Promise.resolve()),
   // Stage B. Empty by default: a suite that is about something else should not have
   // to describe a curriculum, and one that is about this panel overrides them.
   listDepartments: vi.fn(() => Promise.resolve([])),

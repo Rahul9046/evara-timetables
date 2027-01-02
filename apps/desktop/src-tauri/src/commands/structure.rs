@@ -64,7 +64,15 @@ pub fn setup_school_create(state: State<'_, AppState>, input: SchoolInput) -> Se
 /// and silently scope every later request to it.
 #[tauri::command]
 pub fn setup_school_list(state: State<'_, AppState>) -> SetupResult<Vec<School>> {
-    let mut ws = workspace(&state)?;
+    list_schools_of(&state)
+}
+
+/// The body of [`setup_school_list`], over a plain `&AppState`.
+///
+/// The seam `transfer.rs` established: a `#[tauri::command]` cannot be called from a test,
+/// and the acceptance workflow has to drive the real one rather than a copy.
+pub(crate) fn list_schools_of(state: &AppState) -> SetupResult<Vec<School>> {
+    let mut ws = workspace(state)?;
     Ok(ws.structure()?.schools()?)
 }
 

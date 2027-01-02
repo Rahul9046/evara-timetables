@@ -136,9 +136,12 @@ pub use evaluation::{Completeness, EvaluationReport, evaluate, evaluate_placemen
 pub use incremental::{IncrementalScorer, PlacementVerdict};
 pub use occupancy::Occupancy;
 pub use params::schema_of;
+pub use recommended::{RECOMMENDED, RecommendedConstraint};
 pub use registry::{Registry, evaluator_for};
 
 mod evaluation;
+/// The configuration most schools want, as rows they could have written themselves.
+mod recommended;
 
 /// What the incremental identity requires beyond arity, and which M14 shapes can meet it.
 #[cfg(test)]

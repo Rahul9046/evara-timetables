@@ -46,6 +46,31 @@ groupIds: Array<string>,
  */
 groups: Array<string>, 
 /**
+ * Every group for which *this lesson is part of that group's own week*.
+ *
+ * [`group_ids`](Self::group_ids) closed **downwards** through `parent_group_id`: each
+ * attending group together with every transitive descendant of it. So a lesson taught to
+ * *Year 9* is in the week of `9A`, `9B` and `9C`, which is what a school means when it
+ * puts a year-group lecture on the timetable.
+ *
+ * # Why downwards and not upwards
+ *
+ * The parent edge is the school's assertion that the child is *part of* the parent
+ * (ADR 0035), so everything the parent attends, the child attends. The converse is
+ * false, and taking it would be an invention: a lesson taught to `9-Mat-1` is attended
+ * by a third of Year 9, and putting it in Year 9's grid would present one set's lesson
+ * as the cohort's.
+ *
+ * # Why it is resolved here rather than at lay-out time
+ *
+ * `in_scope` is documented as the one definition of membership and is a pure function of
+ * a lesson and a scope. The hierarchy lives in the compiled `Problem`, which lay-out does
+ * not hold; resolving it once, here, keeps the predicate pure and keeps the closure off
+ * the inner loop. It is the same reason a lesson carries `teachers` as well as
+ * `teacher_ids`.
+ */
+audienceIds: Array<string>, 
+/**
  * The room booked, where one was.
  */
 roomId: string | null, 

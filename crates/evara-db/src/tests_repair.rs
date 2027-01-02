@@ -938,7 +938,8 @@ fn rewind_to_v17(project: &mut Project) {
             // has to come back to V17 contiguously -- and reopening then re-runs V18 and V19
             // together, which is the real upgrade path a V17 project takes today.
             tx.execute_batch(
-                "DROP TABLE IF EXISTS class_section_resource;
+                "DROP TABLE IF EXISTS student_group_overlap;
+                 DROP TABLE IF EXISTS class_section_resource;
                  DROP TABLE IF EXISTS class_section_room;
                  DROP TABLE IF EXISTS activity_link;
                  DROP TABLE IF EXISTS line_member;
@@ -946,7 +947,7 @@ fn rewind_to_v17(project: &mut Project) {
                  ALTER TABLE class_section DROP COLUMN expected_attendance",
             )?;
             tx.execute(
-                "DELETE FROM refinery_schema_history WHERE version IN (18, 19)",
+                "DELETE FROM refinery_schema_history WHERE version IN (18, 19, 20)",
                 [],
             )?;
             Ok(())

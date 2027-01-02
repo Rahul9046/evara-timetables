@@ -29,13 +29,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use evara_core::scheduling::display::LabelSet;
-use evara_core::scheduling::{Problem, UnplacedCause};
+use evara_core::scheduling::{Problem, UnplacedCause, UnverifiedCounts};
 use uuid::Uuid;
 
 use crate::findings::FindingView;
 use crate::projection::{
-    CellContent, GridPanel, ProjectedDay, ProjectedLesson, ProjectedPeriod, ProjectionScope,
-    ScopeGrid, ScopeKind, TimetableProjection, lay_out_many,
+    CellContent, CellDetail, CellPartKind, GridPanel, ProjectedDay, ProjectedLesson,
+    ProjectedPeriod, ProjectionScope, ScopeGrid, ScopeKind, TimetableProjection, lay_out_many,
 };
 
 use super::{
@@ -60,12 +60,23 @@ pub struct DocumentIdentity {
     pub timetable_rev: i64,
     /// How it came to be, where a run is recorded.
     pub provenance: Option<RunProvenance>,
-    /// ISO-8601 UTC, supplied by the caller.
+    /// When this file is being produced. ISO-8601 UTC, supplied by the caller.
     pub generated_at: String,
+    /// When the timetable itself was generated, from its stored row. See
+    /// [`DocumentHeader::timetable_generated_at`].
+    pub timetable_generated_at: Option<String>,
     /// Which build composed it.
     pub app_version: String,
     /// The school's logo, where it has one.
     pub logo: Option<DocumentLogo>,
+    /// What this timetable could not check.
+    ///
+    /// Carried on the identity rather than derived here because it is a **stored** property
+    /// of the saved version — `timetable_evaluation` holds the four counts — and this crate
+    /// must not recompute one of them from the problem and agree with the database by
+    /// coincidence. `UnverifiedCounts::NONE` is the honest value for a caller that has none,
+    /// and is what the fixtures use.
+    pub unverified: UnverifiedCounts,
 }
 
 /// One occurrence the caller's run could not place.
@@ -195,6 +206,7 @@ pub fn compose(
     let disclosures = document_disclosures(
         identity,
         options,
+        projection,
         &sheets,
         unscheduled.len(),
         findings.len(),
@@ -215,6 +227,7 @@ pub fn compose(
             timetable_rev: identity.timetable_rev,
             provenance: identity.provenance.clone(),
             generated_at: identity.generated_at.clone(),
+            timetable_generated_at: identity.timetable_generated_at.clone(),
             app_version: identity.app_version.clone(),
             logo: if options.include_logo {
                 identity.logo.clone()
@@ -366,6 +379,7 @@ fn select_schedules(
 const fn kind_word(kind: ScopeKind) -> &'static str {
     match kind {
         ScopeKind::Section => "class sections",
+        ScopeKind::Group => "student groups",
         ScopeKind::Teacher => "teachers",
         ScopeKind::Room => "rooms",
         ScopeKind::Student => "students",
@@ -401,6 +415,9 @@ fn compose_sheet(
         }
     }
 
+    // What this sheet's own axes already state, decided once before any cell is built.
+    let implied = implied_parts(grid.scope.kind);
+
     let mut panels = Vec::new();
     let mut panels_dropped = 0_usize;
     let mut rows_dropped = 0_usize;
@@ -424,7 +441,15 @@ fn compose_sheet(
             continue;
         }
 
-        let cells = compose_cells(projection, panel, &kept_days, &periods, &mut present);
+        let cells = compose_cells(
+            projection,
+            panel,
+            &kept_days,
+            &periods,
+            options.detail,
+            &implied,
+            &mut present,
+        );
         panels.push(OutputPanel {
             schedule_id: panel.schedule_id,
             schedule_name: panel.schedule_name.clone(),
@@ -445,9 +470,37 @@ fn compose_sheet(
         defective: defect_lines(projection, grid, &kept_schedules, &day_ordinals, days),
         lesson_count: present.len(),
         omitted_lesson_count: held.len().saturating_sub(present.len()),
+        implied,
         panels,
     };
     (sheet, panels_dropped, rows_dropped)
+}
+
+/// Which parts of a lesson one sheet's own axes already state.
+///
+/// [`CellPartKind::Time`] for **every** sheet: a grid has a period axis and the row header
+/// carries the period's name and its times, so a block that repeats them is saying the same
+/// thing once per lesson.
+///
+/// And the scope's own entity, where the scope is one: a teacher's sheet is already
+/// *"A. Goodliffe"* at the top of every page, a room's sheet is already *"Laboratory 1"*. A
+/// **group's** sheet is deliberately not in that list -- a lesson reaches 9A's week because
+/// its audience names 9A *or an ancestor of 9A* (ADR 0035), so the groups line is what
+/// distinguishes a lesson taught to 9A from one taught to the whole of Year 9, and dropping
+/// it would hide a real difference to save a line.
+///
+/// `Master`, `Section` and `Student` add nothing: a master grid's whole content is which
+/// entities are involved, a section's sheet is one section and what repeats there is the
+/// caption rather than a line, and a student's roster names no single entity the blocks
+/// repeat.
+fn implied_parts(kind: ScopeKind) -> Vec<CellPartKind> {
+    let mut out = vec![CellPartKind::Time];
+    match kind {
+        ScopeKind::Teacher => out.push(CellPartKind::Teachers),
+        ScopeKind::Room => out.push(CellPartKind::Room),
+        ScopeKind::Master | ScopeKind::Section | ScopeKind::Group | ScopeKind::Student => {}
+    }
+    out
 }
 
 /// One sheet's clashes, by stored identifier, narrowed to the positions the document holds.
@@ -554,6 +607,8 @@ fn compose_cells(
     panel: &GridPanel,
     days: &[ProjectedDay],
     periods: &[ProjectedPeriod],
+    detail: CellDetail,
+    implied: &[CellPartKind],
     present: &mut BTreeSet<Uuid>,
 ) -> Vec<OutputCell> {
     let mut cells = Vec::with_capacity(periods.len() * days.len());
@@ -596,7 +651,7 @@ fn compose_cells(
                 .filter_map(|ix| projection.lessons.get(*ix))
                 .map(|lesson| {
                     present.insert(lesson.activity_id);
-                    cell_lesson(lesson, day.ordinal, period.ordinal)
+                    cell_lesson(lesson, day.ordinal, period.ordinal, detail, implied)
                 })
                 .collect();
 
@@ -644,7 +699,13 @@ fn covering_lesson(panel: &GridPanel, day_ordinal: u16, period_ordinal: u16) -> 
 }
 
 /// One occurrence as this cell carries it.
-fn cell_lesson(lesson: &ProjectedLesson, day_ordinal: u16, period_ordinal: u16) -> CellLesson {
+fn cell_lesson(
+    lesson: &ProjectedLesson,
+    day_ordinal: u16,
+    period_ordinal: u16,
+    detail: CellDetail,
+    implied: &[CellPartKind],
+) -> CellLesson {
     let parts = u16::try_from(lesson.occupies.len()).unwrap_or(u16::MAX);
     // One search of the run, answering both questions it can answer about this position: which
     // part of the run this cell is, and which stored slot it is. Two searches could disagree.
@@ -659,6 +720,12 @@ fn cell_lesson(lesson: &ProjectedLesson, day_ordinal: u16, period_ordinal: u16) 
     CellLesson {
         activity_id: lesson.activity_id,
         section_id: lesson.section_id,
+        shown: lesson
+            .lines
+            .parts(detail)
+            .into_iter()
+            .filter(|part| !implied.contains(&part.kind))
+            .collect(),
         lines: lesson.lines.clone(),
         label: lesson.label.clone(),
         teacher_ids: lesson.teacher_ids.clone(),
@@ -820,6 +887,118 @@ const fn kind_possessive(kind: ScopeKind) -> &'static str {
     }
 }
 
+/// What the timetable could not check, as the sentences every format must print.
+///
+/// Split out of [`document_disclosures`] because that function is a list of *filters the
+/// caller applied* and this is a list of *holes in what was checked* — different questions
+/// with different sources, and together they were over the line-count lint.
+///
+/// Mandatory, every one of them. A Findings appendix reading "nothing to report" beside 36
+/// undecided group pairs is what the MVP acceptance walkthrough was handed, and the two
+/// statements it conflates are not the same: *no confirmed clash within this school* is what
+/// Evara can say, and *verified clash-free* is what a document with no disclosures implies.
+/// `SCHEDULING-ARCHITECTURE-DECISIONS.md` §5 rule 4.
+///
+/// The counts are the **stored** ones, carried on the identity. Nothing here recomputes one.
+fn unchecked_disclosures(
+    identity: &DocumentIdentity,
+    projection: &TimetableProjection,
+) -> Vec<Disclosure> {
+    let mut out = Vec::new();
+    let unverified = &identity.unverified;
+
+    // The positive counterpart, first, and only where there is no hole to report. Until the
+    // acceptance school every fixture had one, so a document with **no** verification
+    // disclosure had never been composed — and what it said about verification was nothing,
+    // which is the reading the three codes below exist to prevent.
+    if unverified.indeterminate_student_pairs == 0
+        && unverified.unchecked_capacities == 0
+        && unverified.unenforced_restrictions == 0
+    {
+        out.push(Disclosure {
+            code: DisclosureCode::NothingUnverified,
+            message: String::from(
+                "Evara was able to check every lesson in this timetable against every rule \
+                 this school has in force, and found no clash. That is not the same as \
+                 clash-free: a rule that is switched off found nothing because it did not \
+                 look.",
+            ),
+            is_mandatory: true,
+            entity: None,
+            count: None,
+        });
+    }
+
+    if unverified.indeterminate_student_pairs > 0 {
+        let pairs = usize::try_from(unverified.indeterminate_student_pairs).unwrap_or(usize::MAX);
+        out.push(Disclosure {
+            code: DisclosureCode::IndeterminateStudentPairs,
+            message: format!(
+                "{pairs} pair(s) of student groups may share students and Evara has not been \
+                 told whether they do, so lessons for a pair that does may appear at the same \
+                 time in this document. This timetable has no confirmed clash; it is not \
+                 verified clash-free. Answering \"do its subdivisions share students?\" on the \
+                 parent groups, under Student groups, is what settles it."
+            ),
+            is_mandatory: true,
+            entity: None,
+            count: Some(pairs),
+        });
+    }
+    if unverified.unchecked_capacities > 0 {
+        let lessons = usize::try_from(unverified.unchecked_capacities).unwrap_or(usize::MAX);
+        out.push(Disclosure {
+            code: DisclosureCode::UncheckedCapacities,
+            message: format!(
+                "{lessons} lesson(s) have no expected attendance recorded, so no room \
+                 capacity was compared for them."
+            ),
+            is_mandatory: true,
+            entity: None,
+            count: Some(lessons),
+        });
+    }
+    if unverified.unenforced_restrictions > 0 {
+        let rules = usize::try_from(unverified.unenforced_restrictions).unwrap_or(usize::MAX);
+        out.push(Disclosure {
+            code: DisclosureCode::UnenforcedRestrictions,
+            message: format!(
+                "{rules} stored availability restriction(s) are of a kind this engine does \
+                 not yet enforce, so this timetable was checked against less than the school \
+                 entered."
+            ),
+            is_mandatory: true,
+            entity: None,
+            count: Some(rules),
+        });
+    }
+
+    // A column the grid no longer teaches on, which this timetable still uses. The days are
+    // in the document either way — `applicable_days` keeps a day a lesson is placed on — and
+    // this is what stops the reader taking the column for an ordinary one.
+    let closed: Vec<&str> = projection
+        .days
+        .iter()
+        .filter(|day| !day.is_teaching && day.has_placements)
+        .map(|day| day.label.as_str())
+        .collect();
+    if !closed.is_empty() {
+        out.push(Disclosure {
+            code: DisclosureCode::ClosedDayInUse,
+            message: format!(
+                "This timetable places lessons on {}, which the school's grid no longer holds \
+                 teaching periods for. Those columns are kept so the lessons are visible.",
+                closed.join(", ")
+            ),
+            is_mandatory: true,
+            entity: None,
+            count: Some(closed.len()),
+        });
+    }
+
+    out
+}
+
 /// The document-wide disclosures, mandatory ones first.
 #[allow(
     clippy::too_many_arguments,
@@ -830,6 +1009,7 @@ const fn kind_possessive(kind: ScopeKind) -> &'static str {
 fn document_disclosures(
     identity: &DocumentIdentity,
     options: &OutputOptions,
+    projection: &TimetableProjection,
     sheets: &[OutputSheet],
     unscheduled: usize,
     findings: usize,
@@ -848,6 +1028,8 @@ fn document_disclosures(
         entity: None,
         count: None,
     }];
+
+    out.extend(unchecked_disclosures(identity, projection));
 
     // Every sheet's mandatory sentences reach the cover as well, deduplicated: §9.3 asks for
     // the cross-campus sentence on the cover "when any selected entity is shared", and a

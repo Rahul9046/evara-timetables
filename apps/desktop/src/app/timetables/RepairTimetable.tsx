@@ -37,6 +37,18 @@
  *
  * And a pre-existing problem outside the scope is labelled as such rather than counted against
  * the repair, because it is not the repair's doing and does not stop it being applied.
+ *
+ * ## A run is followed by polling, not by catching an event
+ *
+ * ADR 0082's rule, which this screen did not hold to. `startRepair` spawns its worker before
+ * it returns the `runId` this screen needs in order to subscribe to that run's events, so a
+ * repair of one movable occurrence — the acceptance scope exactly — finishes before any
+ * listener exists. The `repair://finished` event is emitted to nobody and the screen waits
+ * for ever on a repair that succeeded.
+ *
+ * So `repairStatus` is polled while a run is live and its `phase` is **authoritative**. The
+ * events are kept and are still subscribed to: they make the progress figure smooth between
+ * polls, which a 250 ms tick alone does not. Nothing depends on receiving one.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -61,6 +73,7 @@ import {
   repairPreflight,
   repairResult,
   repairScopes,
+  repairStatus,
   startRepair,
 } from "../../ipc/repair";
 import type { Selection } from "../../ipc/timetables";
@@ -71,14 +84,41 @@ import { UsabilityLine } from "./Disclosure";
 type Stage = "choosing" | "running" | "finished" | "applied";
 
 /** The kinds, in the order the picker offers them. */
+/**
+ * What each repair scope is, in the words the rest of the application uses.
+ *
+ * `classSection` is *One class section* and not *One class*: since the Timetables area began
+ * offering a student group's whole week, **class** on its own is the ambiguous word — a
+ * school hearing "repair one class" means 9A's day, and this scope moves the lessons of one
+ * course taught to one audience. `ScopeView`'s `KINDS` makes the same distinction for the
+ * same reason; the two lists must keep agreeing.
+ */
 const KIND_LABELS: Readonly<Record<string, string>> = {
   whole: "Whole timetable",
-  classSection: "One class",
+  classSection: "One class section",
   teacher: "One teacher",
   room: "One room",
   cycleDay: "One day",
   occurrences: "Selected lessons",
 };
+
+/**
+ * Above this many choices, the list gets a filter box.
+ *
+ * The acceptance campus offers 54 class sections plus 12 teachers plus 11 rooms plus the
+ * days and the whole timetable: eighty-odd radio rows to scroll for the one named *Year 10
+ * Art 10-ART*. Below the threshold a filter is a control in the way of a short list, which
+ * is why it appears rather than being always present.
+ */
+const FILTER_FROM = 12;
+
+/**
+ * How often a live repair is reconciled against the backend.
+ *
+ * The same 250 ms the Generate screen uses. Fast enough that a repair finishing between two
+ * ticks is noticed immediately, and slow enough to cost nothing.
+ */
+const POLL_INTERVAL_MS = 250;
 
 export function RepairTimetable(props: {
   selection: Selection;
@@ -98,6 +138,14 @@ export function RepairTimetable(props: {
   const [stage, setStage] = useState<Stage>("choosing");
   const [runId, setRunId] = useState<string | null>(null);
   const [progress, setProgress] = useState({ placed: 0, total: 0 });
+  /**
+   * What the last poll said went wrong, where one did.
+   *
+   * Shown as a banner beside the running repair rather than instead of it. A poll that fails
+   * is not evidence the repair failed, so the screen keeps following it and says what it has
+   * lost sight of; the next tick clears this.
+   */
+  const [pollFailure, setPollFailure] = useState<string | null>(null);
   const [result, setResult] = useState<RepairResult | null>(null);
 
   const [name, setName] = useState(`${timetableName} (repaired)`);
@@ -150,6 +198,30 @@ export function RepairTimetable(props: {
 
   // ---------------------------------------------------------------- the run
 
+  /**
+   * Reads the finished run exactly once, whichever of the two routes noticed it first.
+   *
+   * A repair that is over is noticed by the event **and** by the next poll, and both call
+   * this. `collected` is what stops the second one re-reading a session the first has already
+   * moved the screen off — the same guard `Generate`'s `collect` carries, and for the same
+   * reason.
+   */
+  const collected = useRef<string | null>(null);
+  const collect = useCallback(async (id: string) => {
+    if (collected.current === id) return;
+    collected.current = id;
+    try {
+      const found = await repairResult(id);
+      setResult(found);
+      setStage("finished");
+      setDefect(found.defect !== null);
+    } catch (caught) {
+      collected.current = null;
+      setError(describeRepairError(caught));
+    }
+  }, []);
+
+  // The events. Kept for smoothness, depended on for nothing — see the note at the top.
   useEffect(() => {
     if (runId === null) return undefined;
     let unlistenProgress: (() => void) | null = null;
@@ -161,19 +233,7 @@ export function RepairTimetable(props: {
         if (!cancelled) setProgress({ placed: event.placed, total: event.total });
       });
       unlistenFinished = await onRepairFinished(runId, () => {
-        if (cancelled) return;
-        void (async () => {
-          try {
-            const found = await repairResult(runId);
-            if (!cancelled) {
-              setResult(found);
-              setStage("finished");
-              setDefect(found.defect !== null);
-            }
-          } catch (caught) {
-            if (!cancelled) setError(describeRepairError(caught));
-          }
-        })();
+        if (!cancelled) void collect(runId);
       });
     })();
 
@@ -182,7 +242,39 @@ export function RepairTimetable(props: {
       unlistenProgress?.();
       unlistenFinished?.();
     };
-  }, [runId]);
+  }, [runId, collect]);
+
+  // The reconciliation, and the whole of the fix for a fast repair that never finishes on
+  // screen. `phase` is authoritative: a run that left `running` is read whether or not this
+  // client ever heard the event that said so.
+  useEffect(() => {
+    if (runId === null || stage !== "running") return undefined;
+    let live = true;
+    const tick = async () => {
+      if (!live) return;
+      try {
+        const status = await repairStatus(runId);
+        if (!live) return;
+        setProgress({ placed: status.placed, total: status.total });
+        setPollFailure(null);
+        if (status.phase !== "running") void collect(runId);
+      } catch (caught) {
+        if (!live) return;
+        // Unlike generation, a missing repair session has no typed predicate of its own, and
+        // inventing one here would be a second opinion about an error the backend already
+        // phrases. So the screen keeps following the run and says plainly that it has lost
+        // sight of the figures — going quietly idle would both abandon a live repair and
+        // look exactly like success.
+        setPollFailure(describeRepairError(caught));
+      }
+    };
+    const timer = setInterval(() => void tick(), POLL_INTERVAL_MS);
+    void tick();
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [runId, stage, collect]);
 
   const begin = useCallback(async () => {
     if (chosen === null) return;
@@ -391,6 +483,13 @@ export function RepairTimetable(props: {
             value={progress.placed}
             aria-label="Repair progress"
           />
+          {pollFailure === null ? null : (
+            <Banner tone="warning">
+              <strong>Evara has lost sight of this repair</strong> {pollFailure} The repair
+              itself may still be running. Nothing has been written, and the next check may
+              succeed.
+            </Banner>
+          )}
           <p className="ttRepairHint">
             Cancelling asks the repair to stop. It may already have finished, in which case
             nothing is cancelled — and nothing is written either way.
@@ -437,12 +536,37 @@ function ScopeRadioGroup(props: {
 }) {
   const { scopes, chosen, onChoose } = props;
   const options = scopes?.options ?? [];
+  const [filter, setFilter] = useState("");
+
+  /**
+   * The rows actually offered.
+   *
+   * Matched against the kind word as well as the name, so typing *room* narrows to the rooms
+   * and typing *10-ART* narrows to the section — a school looking for one scope out of eighty
+   * knows one of the two and should not have to know which.
+   *
+   * The whole-timetable scope is **never filtered out**. It is the scope somebody reaches for
+   * when a search has failed, and hiding it behind a cleared box is the one way this control
+   * could make the screen harder to use than the unfiltered list it replaces.
+   */
+  const shown = useMemo(() => {
+    const needle = filter.trim().toLowerCase();
+    if (needle === "") return options;
+    return options.filter(
+      (option) =>
+        option.key === "whole" ||
+        option.label.toLowerCase().includes(needle) ||
+        (KIND_LABELS[option.key] ?? option.key).toLowerCase().includes(needle),
+    );
+  }, [options, filter]);
 
   const move = useCallback(
     (from: number, delta: number) => {
-      if (options.length === 0) return;
-      const next = (from + delta + options.length) % options.length;
-      const option = options[next];
+      // Over the **shown** rows, so arrow keys walk what the reader can see rather than
+      // stepping through filtered-out choices invisibly.
+      if (shown.length === 0) return;
+      const next = (from + delta + shown.length) % shown.length;
+      const option = shown[next];
       if (option === undefined) return;
       onChoose(option);
       // The newly selected radio is the only tab stop, so focus follows selection — which is
@@ -450,7 +574,7 @@ function ScopeRadioGroup(props: {
       const node = document.getElementById(`ttRepairScope-${next}`);
       node?.focus();
     },
-    [options, onChoose],
+    [shown, onChoose],
   );
 
   if (scopes === null) return null;
@@ -464,7 +588,7 @@ function ScopeRadioGroup(props: {
     );
   }
 
-  const selectedAt = options.findIndex((option) => sameScope(option.scope, chosen?.scope));
+  const selectedAt = shown.findIndex((option) => sameScope(option.scope, chosen?.scope));
 
   return (
     <fieldset className="ttRepairScopes">
@@ -473,8 +597,37 @@ function ScopeRadioGroup(props: {
         Nothing is chosen for you. {scopes.total} lessons in total,{" "}
         {scopes.unplaced} unscheduled.
       </p>
+      {options.length < FILTER_FROM ? null : (
+        <label className="ttRepairFilter">
+          <span>Find</span>
+          <input
+            type="search"
+            value={filter}
+            placeholder="A class section, a teacher, a room…"
+            onChange={(event) => setFilter(event.target.value)}
+          />
+          {/*
+            The count is what tells a reader that a filter is hiding things, which an empty
+            list does not: *no matches* and *nothing to repair* look the same otherwise, and
+            this screen already has a real "there is nothing to repair" state above.
+          */}
+          <span className="ttRepairFilterCount" role="status">
+            {shown.length === options.length
+              ? `${options.length} to choose from`
+              : `${shown.length} of ${options.length}`}
+          </span>
+        </label>
+      )}
+
+      {shown.length === 0 ? (
+        <p className="ttRepairHint">
+          Nothing matches “{filter}”. The timetable still has {options.length} scopes you
+          could repair.
+        </p>
+      ) : null}
+
       <div role="radiogroup" aria-labelledby="ttRepairScopeHint" className="ttRepairScopeList">
-        {options.map((option, at) => {
+        {shown.map((option, at) => {
           const selected = at === selectedAt;
           return (
             <label
@@ -594,35 +747,37 @@ function RepairPreview(props: {
         title="Score"
         note="Three levels, compared in order. Lower is worse; zero is the best reachable."
       >
-        <table className="ttRepairScore">
-          <caption className="srOnly">
-            The timetable&rsquo;s score before and after this repair, at three levels
-          </caption>
-          <thead>
-            <tr>
-              <th scope="col">Level</th>
-              <th scope="col">Before</th>
-              <th scope="col">After</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <th scope="row">Hard</th>
-              <td>{diff.scoreBefore.hard}</td>
-              <td>{diff.scoreAfter.hard}</td>
-            </tr>
-            <tr>
-              <th scope="row">Medium</th>
-              <td>{diff.scoreBefore.medium}</td>
-              <td>{diff.scoreAfter.medium}</td>
-            </tr>
-            <tr>
-              <th scope="row">Soft</th>
-              <td>{diff.scoreBefore.soft}</td>
-              <td>{diff.scoreAfter.soft}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div className="tableScroll">
+          <table className="ttRepairScore">
+            <caption className="srOnly">
+              The timetable&rsquo;s score before and after this repair, at three levels
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Level</th>
+                <th scope="col">Before</th>
+                <th scope="col">After</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Hard</th>
+                <td>{diff.scoreBefore.hard}</td>
+                <td>{diff.scoreAfter.hard}</td>
+              </tr>
+              <tr>
+                <th scope="row">Medium</th>
+                <td>{diff.scoreBefore.medium}</td>
+                <td>{diff.scoreAfter.medium}</td>
+              </tr>
+              <tr>
+                <th scope="row">Soft</th>
+                <td>{diff.scoreBefore.soft}</td>
+                <td>{diff.scoreAfter.soft}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <p className="ttRepairHint">
           {diff.improved
             ? "This repair improves the score."
@@ -659,41 +814,43 @@ function RepairPreview(props: {
       {changes.length > 0 && (
         <Panel title="Every change">
           <div className="ttRepairTableWrap">
-            <table className="ttRepairChanges">
-              <caption className="srOnly">
-                Each lesson this repair would change, with where it was and where it would go
-              </caption>
-              <thead>
-                <tr>
-                  <th scope="col">Lesson</th>
-                  <th scope="col">Change</th>
-                  <th scope="col">Was</th>
-                  <th scope="col">Would be</th>
-                </tr>
-              </thead>
-              <tbody>
-                {changes.map((change) => (
-                  <tr
-                    key={change.activityId}
-                    className={`ttRepairChange ttRepairChange--${change.kind}`}
-                  >
-                    <th scope="row">
-                      {change.lesson ?? change.activityId}
-                      {change.isLocked && (
-                        <span className="ttRepairLocked"> (locked)</span>
-                      )}
-                    </th>
-                    {/* The change is text first, and the aria-label carries it in full so a
-                        screen reader is never relying on the row's tint. */}
-                    <td aria-label={describeChange(change.kind)}>
-                      {describeChange(change.kind)}
-                    </td>
-                    <td>{change.before === null ? "—" : placeOf(change.before)}</td>
-                    <td>{change.after === null ? "—" : placeOf(change.after)}</td>
+            <div className="tableScroll">
+              <table className="ttRepairChanges">
+                <caption className="srOnly">
+                  Each lesson this repair would change, with where it was and where it would go
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Lesson</th>
+                    <th scope="col">Change</th>
+                    <th scope="col">Was</th>
+                    <th scope="col">Would be</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {changes.map((change) => (
+                    <tr
+                      key={change.activityId}
+                      className={`ttRepairChange ttRepairChange--${change.kind}`}
+                    >
+                      <th scope="row">
+                        {change.lesson ?? change.activityId}
+                        {change.isLocked && (
+                          <span className="ttRepairLocked"> (locked)</span>
+                        )}
+                      </th>
+                      {/* The change is text first, and the aria-label carries it in full so a
+                          screen reader is never relying on the row's tint. */}
+                      <td aria-label={describeChange(change.kind)}>
+                        {describeChange(change.kind)}
+                      </td>
+                      <td>{change.before === null ? "—" : placeOf(change.before)}</td>
+                      <td>{change.after === null ? "—" : placeOf(change.after)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </Panel>
       )}

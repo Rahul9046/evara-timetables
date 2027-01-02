@@ -71,8 +71,20 @@ const { EditTimetable } = await import("./EditTimetable");
 // ---------------------------------------------------------------- fixtures
 
 const DAYS: ProjectedDay[] = [
-  { cycleDayId: "d1", ordinal: 1, label: "Day A" },
-  { cycleDayId: "d2", ordinal: 2, label: "Day B" },
+  {
+    cycleDayId: "d1",
+    ordinal: 1,
+    label: "Day A",
+    isTeaching: true,
+    hasPlacements: true,
+  },
+  {
+    cycleDayId: "d2",
+    ordinal: 2,
+    label: "Day B",
+    isTeaching: true,
+    hasPlacements: true,
+  },
 ];
 
 const PERIODS: ProjectedPeriod[] = [
@@ -96,6 +108,7 @@ const LESSON: ProjectedLesson = {
   teacherIds: ["t1"],
   teachers: ["A. Okafor"],
   groupIds: ["g1"],
+  audienceIds: ["g1"],
   groups: ["9B"],
   roomId: "r1",
   room: { roomId: "r1", name: "Room B12", building: "Main" },
@@ -1010,5 +1023,287 @@ describe("historical provenance", () => {
     // undated score beside the current findings.
     expect(screen.queryByText("As generated")).toBeNull();
     expect(screen.queryByRole("region", { name: "Scoring" })).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------- the two input paths
+
+/**
+ * Driving the grid the way a person does: a real drag sequence, and the keyboard.
+ *
+ * ## Why this block exists
+ *
+ * Everything above acts through a named button, which is the right way to assert *what the
+ * screen asks the backend for* and says nothing about whether the two ways into the grid
+ * work. The editor has two, deliberately — `TimetableGrid` carries `draggable`, `onDragOver`
+ * and `onDrop` on every cell, and a full set of keyboard accelerators beside them — and
+ * until now **no test performed either**. The only drag assertions in the suite were that
+ * the *read-only* grid has no drag affordance, and the two `drop` cases above dispatch a
+ * bare `MouseEvent` rather than a drag sequence, so they never exercised `onDragStart` or
+ * `onDragOver` at all.
+ *
+ * ## `dragOver` is the assertion, not a step on the way to one
+ *
+ * An HTML5 drop target is one whose `dragover` handler calls `preventDefault`. A cell that
+ * does not is not a drop target, whatever its `onDrop` says — the browser will never deliver
+ * the drop. `fireEvent` returns `false` when the event was cancelled, so *"this cell accepts
+ * the lesson"* and *"this cell refuses it"* are both directly observable, and the refusal is
+ * the half that would otherwise pass while silently accepting every illegal move.
+ */
+describe("the grid takes a lesson by drag", () => {
+  /** The `<li>` carrying the lesson, which is the draggable thing. */
+  function lessonItem() {
+    const held = document.querySelector(".ttLesson");
+    if (held === null) throw new Error("no lesson rendered in the grid");
+    return held;
+  }
+
+  /** One cell of the first panel, by day and period index. */
+  function cell(day: number, period: number) {
+    const found = document.querySelector(`[data-cell="0-${day}-${period}"]`);
+    if (found === null) throw new Error(`no cell 0-${day}-${period}`);
+    return found;
+  }
+
+  it("picks the lesson up when the drag starts", async () => {
+    await open();
+    candidatesFor.mockResolvedValue(aCandidateGrid());
+    fireEvent.dragStart(lessonItem());
+    await screen.findByText(/will take it/);
+    expect(candidatesFor).toHaveBeenCalledWith("se-1", "a1", "r1");
+  });
+
+  it("accepts the drag over a cell the backend allows", async () => {
+    await open();
+    candidatesFor.mockResolvedValue(aCandidateGrid());
+    fireEvent.dragStart(lessonItem());
+    await screen.findByText(/will take it/);
+    // `false` means the event was cancelled, which is what makes the cell a drop target.
+    expect(fireEvent.dragOver(cell(1, 0))).toBe(false);
+  });
+
+  it("refuses the drag over a cell the backend does not allow", async () => {
+    await open();
+    candidatesFor.mockResolvedValue(aCandidateGrid());
+    fireEvent.dragStart(lessonItem());
+    await screen.findByText(/will take it/);
+    // Not cancelled, so the browser will not deliver a drop here at all. The refusal is a
+    // property of the cell rather than something `onDrop` decides after the fact.
+    expect(fireEvent.dragOver(cell(1, 1))).toBe(true);
+  });
+
+  it("applies the move when the lesson is dropped on a legal cell", async () => {
+    await open();
+    candidatesFor.mockResolvedValue(aCandidateGrid());
+    applyMove.mockResolvedValue(aState({ version: 1 }));
+    fireEvent.dragStart(lessonItem());
+    await screen.findByText(/will take it/);
+
+    fireEvent.dragOver(cell(1, 0));
+    fireEvent.drop(cell(1, 0));
+
+    await waitFor(() =>
+      expect(applyMove).toHaveBeenCalledWith(
+        "se-1",
+        { activityId: "a1", timeslotId: "ts-legal", roomId: "r1" },
+        5,
+      ),
+    );
+  });
+
+  it("writes nothing when the lesson is dropped on an illegal cell", async () => {
+    await open();
+    candidatesFor.mockResolvedValue(aCandidateGrid());
+    fireEvent.dragStart(lessonItem());
+    await screen.findByText(/will take it/);
+
+    fireEvent.drop(cell(1, 1));
+
+    expect(applyMove).not.toHaveBeenCalled();
+    // And the lesson is still in hand, so the next cell can be tried.
+    expect(screen.getByText(/will take it/)).toBeTruthy();
+  });
+
+  it("puts the lesson down when the drag ends without a drop", async () => {
+    await open();
+    candidatesFor.mockResolvedValue(aCandidateGrid());
+    fireEvent.dragStart(lessonItem());
+    await screen.findByText(/will take it/);
+
+    fireEvent.dragEnd(lessonItem());
+
+    await screen.findByText(/Pick a lesson up to see where it can go/);
+    expect(applyMove).not.toHaveBeenCalled();
+  });
+
+  it("offers no drag on a locked placement, so the lock is not a refusal after the fact", async () => {
+    await open(
+      aState({
+        lessons: [{ activityId: "a1", entryId: "e1", rev: 5, isLocked: true, isManual: false }],
+        projection: {
+          ...PROJECTION,
+          lessons: [{ ...LESSON, flags: { isLocked: true, isManual: false } }],
+        },
+        locked: 1,
+      }),
+    );
+    expect(lessonItem().getAttribute("draggable")).toBe("false");
+  });
+});
+
+describe("the grid takes a lesson by keyboard", () => {
+  function cell(day: number, period: number) {
+    const found = document.querySelector(`[data-cell="0-${day}-${period}"]`);
+    if (found === null) throw new Error(`no cell 0-${day}-${period}`);
+    return found;
+  }
+
+  it("picks up with Enter on the cell holding the lesson", async () => {
+    await open();
+    candidatesFor.mockResolvedValue(aCandidateGrid());
+    fireEvent.keyDown(cell(0, 0), { key: "Enter" });
+    await screen.findByText(/will take it/);
+    expect(candidatesFor).toHaveBeenCalledWith("se-1", "a1", "r1");
+  });
+
+  it("drops with Enter on a legal cell, which is the whole keyboard path", async () => {
+    await open();
+    candidatesFor.mockResolvedValue(aCandidateGrid());
+    applyMove.mockResolvedValue(aState({ version: 1 }));
+
+    fireEvent.keyDown(cell(0, 0), { key: "Enter" });
+    await screen.findByText(/will take it/);
+    fireEvent.keyDown(cell(1, 0), { key: "Enter" });
+
+    await waitFor(() =>
+      expect(applyMove).toHaveBeenCalledWith(
+        "se-1",
+        { activityId: "a1", timeslotId: "ts-legal", roomId: "r1" },
+        5,
+      ),
+    );
+  });
+
+  it("writes nothing when Enter lands on a cell the backend refused", async () => {
+    await open();
+    candidatesFor.mockResolvedValue(aCandidateGrid());
+    fireEvent.keyDown(cell(0, 0), { key: "Enter" });
+    await screen.findByText(/will take it/);
+    fireEvent.keyDown(cell(1, 1), { key: "Enter" });
+    expect(applyMove).not.toHaveBeenCalled();
+  });
+
+  it("puts the lesson down on Escape", async () => {
+    await open();
+    candidatesFor.mockResolvedValue(aCandidateGrid());
+    fireEvent.keyDown(cell(0, 0), { key: "Enter" });
+    await screen.findByText(/will take it/);
+    fireEvent.keyDown(cell(1, 0), { key: "Escape" });
+    await screen.findByText(/Pick a lesson up to see where it can go/);
+  });
+
+  it("unschedules on Delete, with the entry's revision", async () => {
+    await open();
+    unscheduleLesson.mockResolvedValue(aState({ version: 1, lessons: [] }));
+    fireEvent.keyDown(cell(0, 0), { key: "Delete" });
+    await waitFor(() => expect(unscheduleLesson).toHaveBeenCalledWith("se-1", "a1", 5));
+  });
+
+  it("toggles the lock on L, asking for the state it is not in", async () => {
+    await open();
+    setLessonLock.mockResolvedValue(aState({ version: 1, locked: 1 }));
+    fireEvent.keyDown(cell(0, 0), { key: "l" });
+    await waitFor(() => expect(setLessonLock).toHaveBeenCalledWith("se-1", "a1", true, 5));
+  });
+
+  it("moves between cells with the arrow keys and keeps one tab stop", async () => {
+    await open();
+    const first = cell(0, 0) as HTMLElement;
+    first.focus();
+    expect(first.getAttribute("tabindex")).toBe("0");
+
+    fireEvent.keyDown(first, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(cell(1, 0));
+
+    // Exactly one stop in the whole grid, whichever cell holds it, so Tab leaves the grid
+    // rather than walking every cell of a ten-day fortnight.
+    const stops = document.querySelectorAll('[data-cell][tabindex="0"]');
+    expect(stops).toHaveLength(1);
+  });
+});
+
+describe("undoing and redoing one edit, end to end", () => {
+  it("applies, undoes and redoes through the session, in that order", async () => {
+    const user = userEvent.setup();
+    await open();
+    candidatesFor.mockResolvedValue(aCandidateGrid());
+    applyMove.mockResolvedValue(
+      aState({ version: 1, history: { undo: "move 9 Mathematics B", redo: null, depth: 1 } }),
+    );
+
+    fireEvent.dragStart(document.querySelector(".ttLesson")!);
+    await screen.findByText(/will take it/);
+    fireEvent.drop(document.querySelector('[data-cell="0-1-0"]')!);
+    await waitFor(() => expect(applyMove).toHaveBeenCalled());
+
+    // The move happened, so Undo is offered and says what it would undo.
+    const undo = await screen.findByRole("button", { name: "Undo" });
+    await waitFor(() => expect(undo).toHaveProperty("disabled", false));
+
+    undoEdit.mockResolvedValue(
+      aState({ version: 2, history: { undo: null, redo: "move 9 Mathematics B", depth: 1 } }),
+    );
+    await user.click(undo);
+    await waitFor(() => expect(undoEdit).toHaveBeenCalledWith("se-1"));
+
+    // And then Redo — the defect round 2 found was that redoing applied the *inverse* a
+    // second time, so this asserts the session is asked to redo exactly once, after exactly
+    // one undo, and that the screen never calls `applyMove` again on its own.
+    const redo = await screen.findByRole("button", { name: "Redo" });
+    await waitFor(() => expect(redo).toHaveProperty("disabled", false));
+    redoEdit.mockResolvedValue(aState({ version: 3 }));
+    await user.click(redo);
+    await waitFor(() => expect(redoEdit).toHaveBeenCalledWith("se-1"));
+
+    expect(undoEdit).toHaveBeenCalledTimes(1);
+    expect(redoEdit).toHaveBeenCalledTimes(1);
+    expect(applyMove).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("what the editor could not check", () => {
+  it("discloses the unverified counts, where the move is being made", async () => {
+    // The viewer showed these and the editor did not, which is the wrong way round: the
+    // editor is where a person puts two lessons into one slot and is told it is legal, and
+    // an undecided student-group pair is exactly the case where that answer means "nothing
+    // proves they collide" rather than "they do not".
+    await open(
+      aState({
+        timetable: {
+          ...SUMMARY,
+          unverified: {
+            indeterminateStudentPairs: 3,
+            uncheckedCapacities: 0,
+            sharedEntities: 0,
+            unenforcedRestrictions: 0,
+          },
+        },
+      }),
+    );
+    const panel = screen.getByRole("region", { name: /could not check/i });
+    expect(
+      within(panel).getByText(/3 pairs of student groups may share students/),
+    ).toBeTruthy();
+    // And the remedy names the screen that can answer them.
+    expect(panel.textContent).toMatch(/Which groups share students/);
+  });
+
+  it("says so when there is nothing undisclosed, rather than hiding the panel", async () => {
+    // A panel that disappeared when it had nothing to say would make its absence
+    // unreadable — `Disclosure.tsx`'s own rule, and it has to hold here too.
+    await open();
+    const panel = screen.getByRole("region", { name: /could not check/i });
+    expect(panel.textContent).toMatch(/Nothing undisclosed/);
+    expect(panel.textContent).toMatch(/no confirmed clash/);
   });
 });

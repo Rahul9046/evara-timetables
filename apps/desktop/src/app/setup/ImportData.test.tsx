@@ -223,7 +223,7 @@ describe("before a file is chosen", () => {
   });
 
   it("groups the record types by the part of the setup they belong to", async () => {
-    // Thirty kinds in one flat list is not a chooser. The groups and their labels are the
+    // Thirty-one kinds in one flat list is not a chooser. The groups and their labels are
     // backend's — `ImportKind::group` — so a kind moved between areas moves here with it.
     route(BASE);
     render(<ImportData school={SCHOOL} />);

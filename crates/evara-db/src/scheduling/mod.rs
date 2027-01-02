@@ -48,6 +48,7 @@
 //! [`SCHEDULING-PROBLEM-ASSEMBLY.md`](../../../docs/SCHEDULING-PROBLEM-ASSEMBLY.md) §18.
 
 mod context;
+mod declarations;
 mod facilities;
 mod findings;
 pub(crate) mod index;
@@ -69,6 +70,10 @@ use crate::Database;
 use crate::change_log::{self, Watermark};
 use crate::error::{DbError, Result};
 
+pub use declarations::{
+    DeclarationContradiction, DeclarationCounts, GroupDeclaration, GroupRelationshipOverview,
+    OPEN_PAIR_LIMIT, OpenGroupPair, RelatedGroup,
+};
 pub use findings::PRODUCED as LOADER_DIAGNOSTICS;
 pub use index::{ProblemIndex, ProblemIndexCounts};
 pub use report::AssemblyReport;
@@ -313,6 +318,21 @@ impl Scheduling<'_> {
         self.db.read(|conn| labels::labels(conn, selection))
     }
 
+    /// What one school has said about which of its groups share students.
+    ///
+    /// School-scoped and cycle-free, because the screen that reads it is in School Setup: a
+    /// group's relationships are a property of the groups and not of any grid. Every answer
+    /// in it comes from [`evara_core::scheduling::overlap`], so the screen, the pre-flight
+    /// finding and a generated timetable's disclosure cannot disagree about a pair.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::CorruptIdentifier`] if a stored identifier or enumeration value cannot be
+    /// read, and any SQLite failure as [`DbError::Internal`].
+    pub fn group_relationships(&self, school_id: Uuid) -> Result<GroupRelationshipOverview> {
+        self.db.read(|conn| declarations::overview(conn, school_id))
+    }
+
     /// The stored `is_locked` / `is_manual` flags of one timetable's entries.
     ///
     /// Keyed by `activity_id`, which is what a projection joins on. Both are `0` for
@@ -395,7 +415,8 @@ fn assemble(conn: &Connection, selection: &SchedulingSelection) -> Result<Assemb
     let resources = relationships::resources(conn, selection, &mut index)?;
     let (section_rows, subjects) = lessons::section_rows(conn, selection, &mut index)?;
     let teachers = population::teachers(conn, selection, &mut index)?;
-    let (mut groups, mut members, students) = population::groups(conn, selection, &mut index)?;
+    let (mut groups, mut members, students) =
+        population::groups(conn, selection.school_id, &mut index)?;
     let staffing = lessons::staffing(conn, selection, &index)?;
     let audience = lessons::audience(conn, selection, &index)?;
     let activities = lessons::activities(conn, selection, &mut index)?;
@@ -405,9 +426,11 @@ fn assemble(conn: &Connection, selection: &SchedulingSelection) -> Result<Assemb
     let (relationship_facts, unimplemented_kinds) =
         relationships::relationships(conn, selection, &mut index, &activities)?;
 
-    // ADR 0035 §3's seven rules, evaluated once per solve by the one implementation of them.
-    // Writes `effective_members` from the same sets rule 3 intersected.
-    let overlap = population::overlap(&mut groups, &mut members);
+    // ADR 0035 §3's rules, evaluated once per solve by the one implementation of them.
+    // Writes `effective_members` from the same sets rule 3 intersected. `V20`'s declared
+    // pairs are an input to those rules and never a short-circuit around them — ADR 0085.
+    let declared = population::declared_relationships(conn, selection.school_id, &index)?;
+    let overlap = population::overlap(&mut groups, &mut members, &declared);
     let compiled = rules::load(conn, selection, &index, &timeslots)?;
 
     // Assembled with no sections so that `MaterialisedGrid::of` can derive `G` from the

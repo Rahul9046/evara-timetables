@@ -28,8 +28,17 @@
  * carry a message alone.
  */
 
+/*
+ * The area rail is chrome, so it is as tall as three tabs and never taller. `align-items:
+ * center` is not cosmetic here: a flex container's default is `stretch`, so before the shell's
+ * track list was corrected the rail's own buttons grew with it and the band that measured
+ * 569px was 569px of *tab*. Holding the items to their content height means that even if a
+ * future track list regresses, the damage is a gap rather than three enormous buttons.
+ */
 .workspaceRail {
   display: flex;
+  align-items: center;
+  flex: 0 0 auto;
   gap: 4px;
   padding: 0 24px;
   border-bottom: 1px solid var(--border);
@@ -52,10 +61,15 @@
   border-bottom-color: var(--accent);
 }
 
+/*
+ * Fills the shell's content track and does not itself scroll: the head is fixed and the open
+ * screen below it is the scroll owner. See `styles.css`'s layout contract.
+ */
 .ttArea {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  height: 100%;
 }
 
 /*
@@ -69,6 +83,7 @@
  * `space-between` is what stops the scope drifting into the middle of a wide window.
  */
 .ttAreaHead {
+  flex: 0 0 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -137,12 +152,28 @@
   color: var(--text-muted);
 }
 
+/*
+ * The Timetables area's vertical scroll owner.
+ *
+ * Every one of the area's screens — the saved list, an open timetable, the editor, repair,
+ * generation — renders one of these as the area's only flexible child, so saying it once here
+ * is what makes "no action is ever below the fold" a property of the area rather than of five
+ * separate screens that each had to remember. Before this, nothing in the area scrolled at
+ * all: the shell clipped it, and Repair's buttons, the editor's grid and the saved grid were
+ * simply unreachable.
+ *
+ * `min-height: 0` is load-bearing — a flex item's automatic minimum is its content, so without
+ * it the screen grows to its content and the overflow moves back up to the clipped ancestor.
+ */
 .ttScreen {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 16px 24px 48px;
+  padding: var(--page-top-space) var(--page-inline-space) var(--page-bottom-space);
   min-width: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   /* Not on the screen itself: the grid opts out below, and a `max-width` here would cap it
      through the flex column whatever the grid said. */
   max-width: none;
@@ -155,7 +186,7 @@
  * every column it can show is a column nobody has to scroll to.
  */
 .ttScreen > * {
-  max-width: 1180px;
+  max-width: var(--wide-max-width);
 }
 
 .ttScreen > .ttPanel--wide {
@@ -365,7 +396,7 @@
     rgba(200, 60, 60, 0.12) 0 6px,
     transparent 6px 12px
   );
-  box-shadow: inset 2px 0 0 #c83c3c;
+  box-shadow: inset 2px 0 0 var(--bad);
 }
 
 .ttCell--broken {
@@ -418,7 +449,7 @@
 
 .ttLessonDefect {
   font-size: 11px;
-  color: #c83c3c;
+  color: var(--bad);
 }
 
 .ttLessonFlag {
@@ -532,7 +563,7 @@
 }
 
 .ttVerdict--hard {
-  color: #c83c3c;
+  color: var(--bad);
   font-weight: 600;
 }
 
@@ -573,7 +604,7 @@
 }
 
 .ttFinding--hard .ttFindingLevel {
-  color: #c83c3c;
+  color: var(--bad);
 }
 
 .ttFindingBody {
@@ -645,14 +676,14 @@
 .ttNotSaveable,
 .ttBlocking {
   margin-top: 12px;
-  border-left: 2px solid #c83c3c;
+  border-left: 2px solid var(--bad);
   padding-left: 12px;
 }
 
 .ttNotSaveable h4,
 .ttBlocking h4 {
   margin: 0 0 4px;
-  color: #c83c3c;
+  color: var(--bad);
 }
 
 .ttRemedy {
@@ -998,7 +1029,7 @@
 /* The selected row, driven by the input rather than by a class: a keyboard arrow-key move
  * changes :checked, and styling off the class would have left the highlight behind. */
 .ttRepairScope:has(input:checked) {
-  background: var(--surface-selected, var(--surface-hover));
+  background: var(--surface-selected);
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -1029,6 +1060,18 @@
   gap: 6px;
   font-size: 13px;
   line-height: 1.6;
+}
+
+/*
+ * A finding is two sentences with two jobs: what is wrong, and what to do about it. The
+ * remedy is toned down so the fact reads first; the fact is weighted so the pair is
+ * distinguishable at a glance in a list of six.
+ *
+ * `.ttRepairFindingMessage` was emitted beside the remedy and matched by nothing, so the
+ * two halves rendered identically and the distinction the markup draws was invisible.
+ */
+.ttRepairFindingMessage {
+  font-weight: 600;
 }
 
 .ttRepairFindingRemedy {
@@ -1084,7 +1127,7 @@
 .ttRepairChanges th,
 .ttRepairChanges td {
   padding: 5px 10px;
-  border-bottom: 1px solid var(--border-faint, var(--border));
+  border-bottom: 1px solid var(--border-faint);
   text-align: left;
   vertical-align: baseline;
 }
@@ -1149,10 +1192,16 @@
  * one place in the application where every option of a document is chosen, and a scroll inside
  * the dialogue is better than a dialogue taller than the window.
  */
+/*
+ * Wider than the shared dialogue, and **no `overflow-y` of its own**: the element scrolling
+ * would carry the footer away with it, and Download/Print is the dialogue whose body is
+ * longest. `dialog.confirm` in `styles.css` already scrolls `.confirmBody` alone and pins
+ * `.actions` below it, which is what keeps the one button that writes the file on screen on a
+ * 768-pixel window.
+ */
 dialog.confirm.ttDownload {
   max-width: 660px;
-  max-height: min(88vh, 960px);
-  overflow-y: auto;
+  max-height: min(88svh, 960px);
 }
 
 .ttDownloadWhat {
@@ -1300,4 +1349,180 @@ dialog.confirm.ttDownload {
 
 .ttDownloadCaveats li {
   margin-bottom: 3px;
+}
+
+/* ---- an open timetable: the grid first, the diagnostics under a disclosure ---- *
+ *
+ * The information hierarchy this section implements is section 4 of the MVP stabilisation
+ * brief. The timetable used to be the eighth block on the screen; it is now the first thing
+ * under the actions, and the six diagnostic panels that were above it are in one closed
+ * `<details>` below it. Nothing was deleted: the brief asks for advanced diagnostics to stay
+ * accessible without dominating the screen, and a disclosure is exactly that trade.
+ */
+
+/*
+ * The grid panel is the screen's flexible one, and its scroller is bounded so that the
+ * sticky day and period headers have something to stick to.
+ *
+ * `.ttScroll` declares `overflow-x: auto`, which per spec makes `overflow-y` compute to
+ * `auto` as well — so it has always been a scroll container in both axes, and a `thead` with
+ * `position: sticky; top: 0` inside it sticks to *it*. With no height bound it never
+ * scrolled vertically, so the header was always already at the top of its own container and
+ * the sticky declaration did nothing: the day names scrolled away with the page. That is the
+ * "day and period headers must stay readable" defect, and it is why this bound exists.
+ *
+ * The bound is **proportional**, not a pixel offset and not a `calc(100vh - 17rem)` tuned to
+ * one window. `svh` is the small viewport height, so it is stable while a browser chrome
+ * retracts; 68% leaves the actions above and the disclosure below visible at every size
+ * measured, and a shorter grid is unaffected because this is a maximum and not a height.
+ */
+.ttGridPanel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.ttGridPanel .ttScroll {
+  max-height: 68svh;
+  overflow: auto;
+  /* The sticky period column paints over the cells beside it, so the scroller needs the
+     containing block. */
+  position: relative;
+}
+
+/*
+ * The diagnostics disclosure.
+ *
+ * A `<details>`, not a panel that collapses itself from script: the element already carries
+ * the open/closed state, the keyboard behaviour and the accessibility semantics, and the
+ * browser's find-in-page can open it. `Disclosure.tsx` makes the same choice for the same
+ * reason.
+ */
+.ttDiagnostics {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.ttDiagnosticsSummary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  /* A summary is a focus target; the default marker alone is a poor one. */
+  border-radius: var(--radius);
+}
+
+.ttDiagnosticsSummary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/*
+ * What is inside, said outside.
+ *
+ * A closed disclosure that gave no count would hide the one number a reader opens it for, so
+ * the summary carries the three finding counts — or the word "no findings", which is a
+ * statement and not an empty string.
+ */
+.ttDiagnosticsCounts {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ttDiagnosticsBody {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 14px 14px;
+}
+
+/* The engine name, the seed and the build: kept, and one more click down. */
+.ttProvenance {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.ttProvenance > summary {
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+/* Which saved version, beside when it was generated. */
+.ttOpenRev {
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * One line saying what a scope *is*, under the kind buttons.
+ *
+ * Student groups and class sections are the pair this exists for: the acceptance walkthrough
+ * exported Classes expecting a group's week, and got one worksheet per subject. Two buttons
+ * whose names are both true and easily confused need a sentence, not a better adjective.
+ */
+.ttScopeNote {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  max-width: 78ch;
+}
+
+
+/*
+ * The repair scope filter.
+ *
+ * Appears above twelve choices. The acceptance campus offers eighty-odd scopes — 54 class
+ * sections, 12 teachers, 11 rooms, 5 days and the whole timetable — and finding
+ * *Year 10 Art 10-ART* among them by scrolling is the interaction section 13 asks to be
+ * improved.
+ */
+.ttRepairFilter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ttRepairFilter input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/*
+ * How many rows the filter is hiding. A count rather than nothing: an empty list with no
+ * count reads as *there is nothing to repair*, which is a different state this screen
+ * already renders differently.
+ */
+.ttRepairFilterCount {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+/*
+ * Back navigation, left-aligned.
+ *
+ * `.ttScreen` is a flex column, so a bare button stretches to the column width and its own
+ * centred label ends up in the middle of the screen — which is what the MVP acceptance
+ * walkthrough reported as *“All timetables and Back to this timetable appear awkwardly
+ * positioned toward the middle of the content area”*. It was never a margin: it was a
+ * full-width button with a centred label, and the fix is to stop it being full-width.
+ *
+ * `align-self` rather than `margin-right: auto`, because the latter leaves the button a
+ * stretched box whose focus ring still spans the screen.
+ */
+.ttScreen > button.linkish {
+  align-self: flex-start;
 }

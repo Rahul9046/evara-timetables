@@ -57,6 +57,7 @@ import type {
   UnscheduledLine,
 } from "@evara/domain";
 
+import { formatInstant } from "../instants";
 import {
   cellAt,
   cellsByPosition,
@@ -69,6 +70,9 @@ import {
 /** What one sheet is a grid *of*, for the sentences that have to name it. */
 const SCOPE_NOUN: Record<ScopeKind, string> = {
   section: "class section",
+  // "student group", never "class": a printed sheet headed *Class 9A* beside 54 sheets headed
+  // *Year 9 Mathematics 9A* is the confusion section 5 of the stabilisation brief is about.
+  group: "student group",
   teacher: "teacher",
   room: "room",
   student: "student",
@@ -93,24 +97,30 @@ function lessons(n: number): string {
  */
 function Lesson(props: { lesson: CellLesson }) {
   const { lesson } = props;
-  const { lines } = lesson;
 
   return (
     <span className="pvLesson" data-activity={lesson.activityId}>
-      <span className="pvCaption">{lines.caption}</span>
-      {lines.activityName === null ? null : (
-        <span className="pvLine">{lines.activityName}</span>
+      {/*
+        `shown` is the lines this block carries, already selected: `CellLines::parts` for
+        the document's detail level — the same rule `one_line` joins for a CSV field and a
+        narrow workbook cell — with the parts the sheet's own axes already state removed.
+        Both decisions are `compose`'s, which is why this reads a list and chooses nothing.
+
+        Before it existed this component printed every line always, so the acceptance
+        school's master grid carried "09:35-10:30" inside each of its 126 blocks, under a
+        row header that already gave the period and its times.
+      */}
+      {lesson.shown.map((part) =>
+        part.kind === "caption" ? (
+          <span key={part.kind} className="pvCaption">
+            {part.text}
+          </span>
+        ) : (
+          <span key={part.kind} className={`pvLine pvLine--${part.kind}`}>
+            {part.text}
+          </span>
+        ),
       )}
-      {lines.teachers.length === 0 ? null : (
-        <span className="pvLine pvLine--teachers">{lines.teachers.join(", ")}</span>
-      )}
-      {lines.groups.length === 0 ? null : (
-        <span className="pvLine pvLine--groups">{lines.groups.join(", ")}</span>
-      )}
-      {lines.room === null ? null : (
-        <span className="pvLine pvLine--room">{lines.room}</span>
-      )}
-      <span className="pvLine pvLine--time">{lines.time}</span>
       {lesson.parts > 1 ? (
         <span className="pvLine pvLine--part">
           Part {lesson.part} of {lesson.parts}
@@ -435,12 +445,17 @@ function Findings(props: { findings: readonly DocumentFinding[] }) {
  * A mandatory disclosure is prefixed in the **markup**, so losing the stylesheet loses the
  * emphasis and not the fact. No option clears one; there is nothing here that could.
  */
-function Disclosures(props: { disclosures: readonly Disclosure[]; title: string }) {
-  const { disclosures, title } = props;
+function Disclosures(props: {
+  disclosures: readonly Disclosure[];
+  title: string;
+  /** Extra class, for the copy that sits above the grids rather than after them. */
+  className?: string;
+}) {
+  const { disclosures, title, className } = props;
   if (disclosures.length === 0) return null;
 
   return (
-    <section className="pvDisclosures">
+    <section className={className === undefined ? "pvDisclosures" : `pvDisclosures ${className}`}>
       <h3>{title}</h3>
       {disclosures.map((disclosure, at) => (
         <p key={`${disclosure.code}-${at}`} data-disclosure={disclosure.code}>
@@ -580,18 +595,35 @@ export function PrintDocument(props: { document: OutputDocument }) {
             {header.termName === null ? "" : ` · ${header.termName}`} · revision{" "}
             {header.timetableRev}
           </p>
+          {/*
+            Two instants, named apart and written for a person.
+            `2027-01-01T09:14:22.418Z` is a correct value and an unreadable one, and printing
+            the export's instant under the word *Generated* made four prints of one saved
+            revision look like four timetables. Section 10E and section 11.15.
+          */}
           <p>
-            Generated {header.generatedAt} by Evara {header.appVersion}
-            {provenance === null ? null : (
-              <>
-                {" "}
-                · {provenance.engine}, seed {provenance.seed}, {provenance.status},{" "}
-                {provenance.termination}
-              </>
-            )}
+            {header.timetableGeneratedAt === null
+              ? null
+              : `Timetable generated ${formatInstant(header.timetableGeneratedAt)} · `}
+            Printed {formatInstant(header.generatedAt)}
           </p>
         </div>
       </header>
+
+      {/*
+        What a reader must see, on the first page.
+
+        The mandatory disclosures used to be at the end, which is right for a one-page
+        teacher sheet and wrong for an eleven-page master grid: the unresolved student
+        overlap warning was on the last page of the acceptance dataset's print, which is to
+        say nowhere. The list is **partitioned**, not duplicated — the advisory ones are
+        still at the end, where they started.
+      */}
+      <Disclosures
+        disclosures={doc.disclosures.filter((one) => one.isMandatory)}
+        title="Please read"
+        className="pvUpfront"
+      />
 
       {doc.sheets.length === 0 ? (
         <p className="pvNothing" data-state="noSheets">
@@ -609,7 +641,24 @@ export function PrintDocument(props: { document: OutputDocument }) {
 
       <Unscheduled unscheduled={doc.unscheduled} />
       <Findings findings={doc.findings} />
-      <Disclosures disclosures={doc.disclosures} title="Please read" />
+      {/* The advisory half. The mandatory half is on the first page, above. */}
+      <Disclosures
+        disclosures={doc.disclosures.filter((one) => !one.isMandatory)}
+        title="Also worth knowing"
+      />
+
+      {/*
+        Engine, seed and build: a footnote, because section 11.16 asks for internal technical
+        information to come out of the main school-facing document and section 10D asks for
+        the provenance to be preserved. Both are satisfied by moving it, and only one of them
+        by deleting it.
+      */}
+      <p className="pvProvenance">
+        Evara {header.appVersion}
+        {provenance === null
+          ? null
+          : ` · ${provenance.engine} · seed ${provenance.seed} · ${provenance.status} · ${provenance.termination}`}
+      </p>
     </div>
   );
 }

@@ -195,8 +195,8 @@ fn the_realistic_upper_end_projects_within_budget() {
     assert_eq!(projection.days.len(), 5);
     assert_eq!(
         projection.scopes.len(),
-        1 + 500 + 80 + 40,
-        "master, then every section, teacher and room"
+        1 + 500 + 60 + 80 + 40,
+        "master, then every section, student group, teacher and room"
     );
 
     // The four grids a reader actually opens, laid out from the one projection. No reload,
@@ -383,8 +383,8 @@ fn every_student_grid_of_a_large_school_lays_out_within_budget() {
     );
     assert_eq!(
         projection.scopes.len(),
-        1 + 500 + 80 + 40 + 3_000,
-        "master, then every section, teacher, room and student"
+        1 + 500 + 60 + 80 + 40 + 3_000,
+        "master, then every section, student group, teacher, room and student"
     );
 
     let started = Instant::now();
@@ -479,6 +479,11 @@ fn the_index_answers_membership_exactly_as_the_scan_did() {
                 .lessons
                 .iter()
                 .filter(|l| l.section_id == id)
+                .count(),
+            (ScopeKind::Group, Some(id)) => projection
+                .lessons
+                .iter()
+                .filter(|l| l.audience_ids.contains(&id))
                 .count(),
             (ScopeKind::Teacher, Some(id)) => projection
                 .lessons

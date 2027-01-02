@@ -1183,7 +1183,8 @@ fn a_v16_project_upgrades_to_v17_with_the_new_tables_empty() {
         .db()
         .write(|tx| {
             tx.execute_batch(
-                "DROP TABLE IF EXISTS class_section_resource;
+                "DROP TABLE IF EXISTS student_group_overlap;
+                 DROP TABLE IF EXISTS class_section_resource;
                  DROP TABLE IF EXISTS class_section_room;
                  DROP TABLE IF EXISTS activity_link;
                  DROP TABLE IF EXISTS line_member;
@@ -1204,7 +1205,7 @@ fn a_v16_project_upgrades_to_v17_with_the_new_tables_empty() {
             // because its four tables and its one column are its own and nothing else drops
             // them; its history row goes for the same reason V18's does.
             tx.execute(
-                "DELETE FROM refinery_schema_history WHERE version IN (17, 18, 19)",
+                "DELETE FROM refinery_schema_history WHERE version IN (17, 18, 19, 20)",
                 [],
             )?;
             Ok(())

@@ -152,6 +152,7 @@ fn write_all() -> (Vec<Generated>, Vec<String>) {
         transfer(),
         constraint_configuration(),
         relationships(),
+        group_relationships(),
     ] {
         files.extend(more_files);
         errors.extend(more_errors);
@@ -160,6 +161,33 @@ fn write_all() -> (Vec<Generated>, Vec<String>) {
 
     errors.extend(check_dependencies_are_listed(&files, &required));
     (files, errors)
+}
+
+/// `V20`'s declared group relationships, as the Student groups screen reads them.
+///
+/// A group of its own rather than an addition to [`entities`], because none of these is a
+/// repository record: they are one projection of
+/// [`evara_core::scheduling::overlap`]'s answer for one school, and the screen's whole job is
+/// to let a person act on it. `Overlap` is in the list because the projection reports the
+/// engine's verdict per declaration, and a three-state answer retyped in TypeScript as
+/// `"overlaps" | "disjoint" | "indeterminate"` is the second vocabulary ADR 0035 §6 exists to
+/// prevent.
+fn group_relationships() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
+    use evara_core::scheduling::Overlap;
+    use evara_db::{
+        DeclarationContradiction, DeclarationCounts, GroupDeclaration, GroupRelationshipOverview,
+        OpenGroupPair, RelatedGroup,
+    };
+
+    contract![
+        Overlap,
+        RelatedGroup,
+        GroupDeclaration,
+        OpenGroupPair,
+        DeclarationContradiction,
+        DeclarationCounts,
+        GroupRelationshipOverview,
+    ]
 }
 
 /// M15's structures: lines, lesson relationships, permitted rooms and resource demand.
@@ -328,11 +356,11 @@ fn entities() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
         GroupKind, QualifiedSubject, QualifiedTeacher, Resource, ResourceInput, Room, RoomInput,
         RoomType, RoomTypeInput, RoomWithCampuses, School, SchoolDependents, SchoolInput, Student,
         StudentEnrolment, StudentEnrolmentInput, StudentGroup, StudentGroupInput,
-        StudentGroupMember, StudentGroupMemberInput, StudentInSchool, StudentInput, Subject,
-        SubjectDependents, SubjectInput, Teacher, TeacherCampus, TeacherCampusInput,
-        TeacherDepartment, TeacherDepartmentInput, TeacherDepartmentView, TeacherInSchool,
-        TeacherInput, TeacherQualification, TeacherQualificationInput, TeacherSchool,
-        TeacherSchoolInput, Term, TermInput, YearLevel, YearLevelInput,
+        StudentGroupMember, StudentGroupMemberInput, StudentGroupOverlap, StudentInSchool,
+        StudentInput, Subject, SubjectDependents, SubjectInput, Teacher, TeacherCampus,
+        TeacherCampusInput, TeacherDepartment, TeacherDepartmentInput, TeacherDepartmentView,
+        TeacherInSchool, TeacherInput, TeacherQualification, TeacherQualificationInput,
+        TeacherSchool, TeacherSchoolInput, Term, TermInput, YearLevel, YearLevelInput,
     };
 
     contract![
@@ -368,6 +396,7 @@ fn entities() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
         GroupKind,
         StudentGroupMember,
         StudentGroupMemberInput,
+        StudentGroupOverlap,
         // Shared identities — Stage 0B.
         TeacherSchool,
         TeacherSchoolInput,
@@ -545,6 +574,9 @@ fn constraint_configuration() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf
         cmd::EffectiveConstraintView,
         cmd::ConstraintRefusalView,
         cmd::ConstraintCheckView,
+        // What Evara suggests a school switch on, and what applying it would change.
+        cmd::RecommendedRuleView,
+        cmd::ConstraintRecommendationView,
         // The half of the error contract that is the registry's rather than the project's.
         evara_desktop_lib::commands::error::ConstraintRefusedPart,
     ]
@@ -745,9 +777,9 @@ fn timetables() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
     use evara_report::breakdown::{BreakdownTotal, FamilyScore};
     use evara_report::findings::{FindingCounts, FindingEntity, FindingSource, FindingView};
     use evara_report::projection::{
-        CellContent, CellLines, GridConflict, GridPanel, LessonFlags, PinReason, ProjectedCellRef,
-        ProjectedDay, ProjectedLesson, ProjectedPeriod, ProjectionScope, ScheduleAxis, ScopeGrid,
-        ScopeKind, TimetableCell, TimetableProjection,
+        CellContent, CellLines, CellPart, CellPartKind, GridConflict, GridPanel, LessonFlags,
+        PinReason, ProjectedCellRef, ProjectedDay, ProjectedLesson, ProjectedPeriod,
+        ProjectionScope, ScheduleAxis, ScopeGrid, ScopeKind, TimetableCell, TimetableProjection,
     };
 
     contract![
@@ -766,6 +798,10 @@ fn timetables() -> (Vec<Generated>, Vec<String>, BTreeSet<(PathBuf, String)>) {
         // The cell caption, composed in Rust so the screen and every output format read one
         // text rather than each joining its own. M11 Stage 1, and §5.6 of the output proposal.
         CellLines,
+        // One line of a cell, and which part of a lesson it is. `CellLesson::shown` is a
+        // list of these: the selection a printed block renders, decided in `compose`.
+        CellPart,
+        CellPartKind,
         LessonFlags,
         SpanDefect,
         ProjectionScope,

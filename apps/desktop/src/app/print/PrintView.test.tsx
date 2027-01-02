@@ -459,9 +459,15 @@ describe("what reaches the paper", () => {
   });
 
   it("declares one stylesheet with modifiers rather than one rule set per scope", () => {
-    for (const scope of ["master", "room", "student"]) {
+    // `room` is deliberately not in this list any more. It was here for one rule, which
+    // de-emphasised the room line in every cell of a room's own grid — and that line is now
+    // **absent**, because `OutputSheet::implied` is the composer saying which parts a
+    // sheet's axes already state. A modifier kept alive to satisfy this assertion would be
+    // the dead CSS this repository has met before.
+    for (const scope of ["master", "student"]) {
       expect(rules).toContain(`.pvRoot--${scope}`);
     }
+    expect(rules).not.toContain(".pvRoot--room");
   });
 });
 

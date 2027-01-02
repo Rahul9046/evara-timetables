@@ -262,8 +262,14 @@ fn compose_one(
             termination: run.termination.clone(),
         }),
         generated_at: evara_db::now_iso8601(),
+        timetable_generated_at: Some(timetable.generated_at.clone()),
         app_version: VERSION.to_owned(),
         logo,
+        // The stored counts, read off the timetable row rather than recomputed. Every
+        // format renders these as mandatory disclosures: a Findings appendix saying
+        // "nothing to report" beside undecided group pairs is the conflation ADR 0032
+        // rule 4 exists to prevent.
+        unverified: timetable.unverified(),
     };
 
     let document = compose(
@@ -796,7 +802,7 @@ fn required(
     })?;
     let scope_kind = view.ok_or_else(|| {
         format!(
-            "report needs --view master|section|teacher|room|student
+            "report needs --view master|section|group|teacher|room|student
 
 {USAGE}"
         )
@@ -844,11 +850,14 @@ fn scope_kind(key: &str) -> Result<ScopeKind, String> {
     match key {
         "master" => Ok(ScopeKind::Master),
         "section" | "class" => Ok(ScopeKind::Section),
+        // "group" is the documented key; "class" is already taken by a section, so the
+        // long form is spelled out rather than abbreviated into the same word twice.
+        "group" | "student-group" => Ok(ScopeKind::Group),
         "teacher" => Ok(ScopeKind::Teacher),
         "room" => Ok(ScopeKind::Room),
         "student" => Ok(ScopeKind::Student),
         other => Err(format!(
-            "{other:?} is not a view; use master, section, teacher, room or student"
+            "{other:?} is not a view; use master, section, group, teacher, room or student"
         )),
     }
 }
@@ -858,6 +867,7 @@ const fn kind_key(kind: ScopeKind) -> &'static str {
     match kind {
         ScopeKind::Master => "master",
         ScopeKind::Section => "section",
+        ScopeKind::Group => "group",
         ScopeKind::Teacher => "teacher",
         ScopeKind::Room => "room",
         ScopeKind::Student => "student",
@@ -904,7 +914,7 @@ const USAGE: &str = "\
 Write a stored timetable out as a spreadsheet.
 
 Usage: evara report --project <path.evaraproj> --timetable <id> \\
-                    --view master|section|teacher|room|student \\
+                    --view master|section|group|teacher|room|student \\
                     [--entity <id>]... | --all \\
                     --format csv|xlsx --to <file> [options]
 
@@ -923,7 +933,9 @@ Options:
   --project, -p    The .evaraproj to read. Required.
   --list           List this project's timetables and their identifiers.
   --timetable, -t  Which timetable. Required unless --list.
-  --view, -v       master, section, teacher, room or student. Required.
+  --view, -v       master, section, group, teacher, room or student. Required.
+                   A group is a student group's whole week across every subject;
+                   a section is one course taught to one audience.
   --entity, -e     Which entity. Repeatable. Required unless --all or --view master.
   --all            Every entity of that kind.
   --format, -f     csv or xlsx. Required.

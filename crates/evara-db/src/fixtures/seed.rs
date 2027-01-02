@@ -42,7 +42,7 @@ use evara_core::calendar::WorkingDays;
 use uuid::Uuid;
 
 use crate::repo::availability::{AvailabilityEntity, AvailabilityRuleInput, AvailabilityStatus};
-use crate::repo::people::GroupKind;
+use crate::repo::people::{DeclaredRelation, GroupKind};
 use crate::repo::time_model::{CycleKind, MaterialisationRequest, PeriodKind};
 use crate::scheduling::SchedulingSelection;
 use crate::workspace::PROJECT_EXTENSION;
@@ -625,6 +625,39 @@ impl School {
             .expect("declare children disjointness");
     }
 
+    /// States that two groups share no student — `V20`, ADR 0085.
+    ///
+    /// The pairwise half of ADR 0035 §4's question, and the half a parent declaration can
+    /// already reach. A fixture uses it where there is no common parent to hang the answer
+    /// on, which for a school of nine flat classes is everywhere.
+    pub fn declare_disjoint(&mut self, project: &mut Project, a: Uuid, b: Uuid) {
+        self.declare_relationship(project, a, b, DeclaredRelation::Disjoint);
+    }
+
+    /// States that two groups **do** share a student — `V20`, ADR 0085.
+    ///
+    /// The half nothing before `V20` could express: no rule can prove an overlap between an
+    /// option group and a form class without naming a child, and leaving it unproved lets the
+    /// solver run the two at once.
+    pub fn declare_overlapping(&mut self, project: &mut Project, a: Uuid, b: Uuid) {
+        self.declare_relationship(project, a, b, DeclaredRelation::Overlaps);
+    }
+
+    /// The body the two share.
+    fn declare_relationship(
+        &mut self,
+        project: &mut Project,
+        a: Uuid,
+        b: Uuid,
+        relation: DeclaredRelation,
+    ) {
+        project
+            .db()
+            .people()
+            .declare_group_relationship(self.id, a, b, relation, None)
+            .expect("declare a group relationship");
+    }
+
     /// Adds a student and puts them in a group.
     ///
     /// `create_student` writes the `student_school_enrolment` spell itself — a student created
@@ -693,23 +726,24 @@ impl School {
             .id
     }
 
-    /// Adds a course of `subject_id` and one class section of it, and returns the section.
+    /// Adds a course of `subject_id`, with no section of it yet.
     ///
-    /// One call because the rest of the chain has no branches in a fixture: `course →
-    /// class_section`, and neither carries a `school_id` — ownership is resolved through
-    /// `subject`, which is what `create_course` and `create_class_section` check.
-    #[allow(clippy::too_many_arguments)]
-    pub fn section(
+    /// Split out of [`School::section`] for the fixture that has to describe a school whose
+    /// *courses* are counted: a school offering `Year 9 Mathematics` to three form classes
+    /// holds **one** course and three sections, and a builder that minted a course per
+    /// section could not express that shape at all — it would report twenty courses as
+    /// fifty-four. [`School::section`] is now this plus one [`School::section_of`], so the
+    /// two paths cannot drift.
+    pub fn course(
         &mut self,
         project: &mut Project,
         subject_id: Uuid,
         name: &str,
-        campus: Option<usize>,
         required_room_type: Option<Uuid>,
         periods_per_cycle: Option<i64>,
         term_scoped: bool,
     ) -> Uuid {
-        let course = project
+        project
             .db()
             .lessons()
             .create_course(
@@ -718,7 +752,7 @@ impl School {
                     subject_id,
                     year_level_id: None,
                     term_id: if term_scoped { self.term } else { None },
-                    name: format!("{name} course"),
+                    name: name.to_owned(),
                     code: None,
                     description: None,
                     periods_per_cycle,
@@ -727,7 +761,17 @@ impl School {
                 },
             )
             .expect("create course")
-            .id;
+            .id
+    }
+
+    /// Adds one class section of an **existing** course.
+    pub fn section_of(
+        &mut self,
+        project: &mut Project,
+        course: Uuid,
+        name: &str,
+        campus: Option<usize>,
+    ) -> Uuid {
         let section = project
             .db()
             .lessons()
@@ -748,6 +792,33 @@ impl School {
             .id;
         self.sections.push(section);
         section
+    }
+
+    /// Adds a course of `subject_id` and one class section of it, and returns the section.
+    ///
+    /// One call because the rest of the chain has no branches in a fixture: `course →
+    /// class_section`, and neither carries a `school_id` — ownership is resolved through
+    /// `subject`, which is what `create_course` and `create_class_section` check.
+    #[allow(clippy::too_many_arguments)]
+    pub fn section(
+        &mut self,
+        project: &mut Project,
+        subject_id: Uuid,
+        name: &str,
+        campus: Option<usize>,
+        required_room_type: Option<Uuid>,
+        periods_per_cycle: Option<i64>,
+        term_scoped: bool,
+    ) -> Uuid {
+        let course = self.course(
+            project,
+            subject_id,
+            &format!("{name} course"),
+            required_room_type,
+            periods_per_cycle,
+            term_scoped,
+        );
+        self.section_of(project, course, name, campus)
     }
 
     /// Puts one named student on one section's roster.

@@ -1786,6 +1786,87 @@ fn a_plan_counts_the_records_its_rows_write_as_well_as_the_rows() {
 }
 
 #[test]
+fn a_lesson_sheet_reports_rows_lessons_and_teaching_periods_as_three_figures() {
+    // Section 9 of the MVP stabilisation brief. The acceptance import reported a count a
+    // school could not reconcile against anything it knew: 54 lesson rows, 126 lessons, and
+    // **144 teaching periods**, because a double period is one lesson occupying two. All
+    // three are true statements about one import, and the screen has to be able to say each.
+    let mut fixture = Fixture::new();
+    let north = fixture.north;
+    let maths = fixture.subject(north, "Mathematics", "MAT");
+    let course = fixture.course(north, maths, "Year 9 Mathematics", "9MAT");
+    fixture.section(north, course, "A", "9MAT-A");
+    fixture.section(north, course, "B", "9MAT-B");
+
+    let fields = [
+        "courseCode",
+        "sectionCode",
+        "durationPeriods",
+        "occurrences",
+    ];
+    let map = mapping(&fields);
+    // One single-period lesson four times a cycle, and one double twice: 2 rows, 6 lessons,
+    // 4 + 4 = 8 periods.
+    let file = table(
+        &fields,
+        &[&["9MAT", "9MAT-A", "1", "4"], &["9MAT", "9MAT-B", "2", "2"]],
+    );
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::Activities, &file, &map, &[])
+        .expect("plan");
+    assert_eq!(plan.counts.create, 2, "two rows in the file");
+    assert_eq!(plan.counts.records, 6, "which ask for six lessons");
+    assert_eq!(
+        plan.counts.periods, 8,
+        "occupying eight teaching periods, because one of them is a double"
+    );
+
+    // And the third figure is the truth about the database rather than a second guess at it:
+    // six `activity` rows, whose durations sum to eight.
+    fixture
+        .db()
+        .import()
+        .apply(
+            north,
+            ImportKind::Activities,
+            &file,
+            &map,
+            &[],
+            &plan.fingerprint,
+        )
+        .expect("apply");
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM activity"), 6);
+    assert_eq!(
+        fixture.count("SELECT COALESCE(SUM(duration_periods), 0) FROM activity"),
+        8
+    );
+}
+
+#[test]
+fn a_kind_that_occupies_no_period_reports_none_rather_than_its_record_count() {
+    // Zero is the honest figure for a department or a teacher: they occupy no period at all,
+    // and copying the record count across would make the screen say something false about
+    // every sheet but one.
+    let mut fixture = Fixture::new();
+    let north = fixture.north;
+
+    let fields = ["code", "givenName", "familyName"];
+    let map = mapping(&fields);
+    let file = table(&fields, &[&["T-1", "Ada", "Lovelace"]]);
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::Teachers, &file, &map, &[])
+        .expect("plan");
+    assert_eq!(plan.counts.records, 1);
+    assert_eq!(plan.counts.periods, 0);
+}
+
+#[test]
 fn for_every_other_kind_a_row_is_a_record_and_the_two_figures_agree() {
     // The distinction above exists for one kind. Everywhere else a second figure would be
     // noise, and the screen asks `rows_differ_from_records` before showing one.
@@ -2906,4 +2987,266 @@ fn a_generated_lesson_workbook_reads_back_as_the_sheets_it_claims() {
             }
         }
     }
+}
+
+// ================================================================== group overlaps (V20)
+
+/// Two groups of one school, for the pairwise-declaration tests below.
+fn two_groups(fixture: &mut Fixture) -> (Uuid, Uuid) {
+    let school = fixture.north;
+    let make = |fixture: &mut Fixture, name: &str, code: &str, kind| {
+        fixture
+            .db()
+            .people()
+            .create_student_group(&crate::repo::people::StudentGroupInput {
+                school_id: school,
+                name: name.to_owned(),
+                code: Some(code.to_owned()),
+                kind,
+                year_level_id: None,
+                parent_group_id: None,
+                size: Some(26),
+                campus_id: None,
+                children_are_disjoint: None,
+            })
+            .expect("a group")
+            .id
+    };
+    let form = make(fixture, "10A", "10A", crate::repo::people::GroupKind::Class);
+    let option = make(
+        fixture,
+        "Year 10 Art",
+        "10-ART",
+        crate::repo::people::GroupKind::ElectiveSet,
+    );
+    (form, option)
+}
+
+/// What the school holds for one pair, as `(relation, note)`.
+fn stored_relation(fixture: &mut Fixture, school: Uuid) -> Vec<(String, Option<String>)> {
+    fixture
+        .db()
+        .people()
+        .group_relationships(school)
+        .expect("read the declarations")
+        .into_iter()
+        .map(|row| (row.relation, row.note))
+        .collect()
+}
+
+#[test]
+fn a_pair_of_groups_can_be_answered_from_a_spreadsheet() {
+    // The reason this kind exists. A school with option blocks across three year groups has
+    // more pairs than the panel is a sensible way to enter, and the alternative Evara
+    // otherwise offers it is naming every child — which is the thing ADR 0085 avoids.
+    let mut fixture = Fixture::new();
+    let (_form, _option) = two_groups(&mut fixture);
+    let north = fixture.north;
+    let fields = ["firstGroupCode", "secondGroupCode", "relation", "note"];
+    let sheet = table(
+        &fields,
+        &[&["10A", "10-ART", "OVERLAPS", "Art draws from 10A"]],
+    );
+    let map = mapping(&fields);
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::GroupOverlaps, &sheet, &map, &[])
+        .expect("plan");
+    assert_eq!(plan.counts.create, 1);
+
+    fixture
+        .db()
+        .import()
+        .apply(
+            north,
+            ImportKind::GroupOverlaps,
+            &sheet,
+            &map,
+            &[],
+            &plan.fingerprint,
+        )
+        .expect("apply");
+
+    assert_eq!(
+        stored_relation(&mut fixture, north),
+        vec![("OVERLAPS".to_owned(), Some("Art draws from 10A".to_owned()))]
+    );
+}
+
+#[test]
+fn the_pair_is_unordered_so_the_same_statement_twice_is_one_row() {
+    let mut fixture = Fixture::new();
+    two_groups(&mut fixture);
+    let north = fixture.north;
+    let fields = ["firstGroupCode", "secondGroupCode", "relation"];
+    // The same pair, stated both ways round. One answer per pair, so the second row is an
+    // in-file duplicate rather than a second statement that collides at apply time.
+    let sheet = table(
+        &fields,
+        &[
+            &["10A", "10-ART", "OVERLAPS"],
+            &["10-ART", "10A", "DISJOINT"],
+        ],
+    );
+    let map = mapping(&fields);
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::GroupOverlaps, &sheet, &map, &[])
+        .expect("plan");
+    assert_eq!(plan.counts.create, 1);
+    assert_eq!(plan.counts.invalid, 1, "the second row is a duplicate");
+}
+
+#[test]
+fn an_unknown_relation_is_an_error_naming_the_two_it_accepts() {
+    let mut fixture = Fixture::new();
+    two_groups(&mut fixture);
+    let north = fixture.north;
+    let fields = ["firstGroupCode", "secondGroupCode", "relation"];
+    // The third state a school will reach for. It is the **absence of a row**, and a file
+    // cannot withdraw an answer for the same reason an unmapped column cannot clear a
+    // field — so the row is refused and the refusal says what to do instead.
+    let sheet = table(&fields, &[&["10A", "10-ART", "NOT STATED"]]);
+    let map = mapping(&fields);
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::GroupOverlaps, &sheet, &map, &[])
+        .expect("plan");
+    assert_eq!(plan.counts.invalid, 1);
+    let said = plan.rows[0]
+        .findings
+        .iter()
+        .map(|finding| finding.message.clone())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(said.contains("OVERLAPS"), "{said}");
+    assert!(said.contains("DISJOINT"), "{said}");
+    assert!(said.contains("leave it out of the file"), "{said}");
+}
+
+#[test]
+fn a_group_against_itself_is_refused_rather_than_stored() {
+    let mut fixture = Fixture::new();
+    two_groups(&mut fixture);
+    let north = fixture.north;
+    let fields = ["firstGroupCode", "secondGroupCode", "relation"];
+    let sheet = table(&fields, &[&["10A", "10A", "DISJOINT"]]);
+    let map = mapping(&fields);
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::GroupOverlaps, &sheet, &map, &[])
+        .expect("plan");
+    assert_eq!(plan.counts.invalid, 1);
+    assert_eq!(
+        stored_relation(&mut fixture, north),
+        Vec::<(String, Option<String>)>::new()
+    );
+}
+
+#[test]
+fn a_second_answer_for_one_pair_is_an_update_the_user_agrees_to() {
+    let mut fixture = Fixture::new();
+    let (form, option) = two_groups(&mut fixture);
+    let north = fixture.north;
+    fixture
+        .db()
+        .people()
+        .declare_group_relationship(
+            north,
+            form,
+            option,
+            crate::repo::people::DeclaredRelation::Disjoint,
+            Some("entered by hand"),
+        )
+        .expect("an existing answer");
+
+    let fields = ["firstGroupCode", "secondGroupCode", "relation"];
+    let sheet = table(&fields, &[&["10A", "10-ART", "OVERLAPS"]]);
+    let map = mapping(&fields);
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::GroupOverlaps, &sheet, &map, &[])
+        .expect("plan");
+    assert_eq!(plan.counts.conflict, 1, "a disagreement the user answers");
+    assert_eq!(plan.counts.update, 0, "and not applied until they do");
+
+    // Answered, and applied.
+    let decisions = vec![RowDecision {
+        line: plan.rows[0].line,
+        choice: Choice::Update,
+    }];
+    let agreed = fixture
+        .db()
+        .import()
+        .plan(north, ImportKind::GroupOverlaps, &sheet, &map, &decisions)
+        .expect("plan");
+    fixture
+        .db()
+        .import()
+        .apply(
+            north,
+            ImportKind::GroupOverlaps,
+            &sheet,
+            &map,
+            &decisions,
+            &agreed.fingerprint,
+        )
+        .expect("apply");
+
+    assert_eq!(
+        stored_relation(&mut fixture, north),
+        vec![(
+            "OVERLAPS".to_owned(),
+            // The note column is unmapped, so the stored one survives — the rule that makes
+            // importing the same file twice safe.
+            Some("entered by hand".to_owned())
+        )]
+    );
+}
+
+#[test]
+fn a_group_of_another_school_is_an_error_on_the_column_that_named_it() {
+    let mut fixture = Fixture::new();
+    two_groups(&mut fixture);
+    let south = fixture.south;
+    // The same codes, imported into the other school. Nothing is created and nothing is
+    // borrowed: an import never invents a record (ADR 0031).
+    let fields = ["firstGroupCode", "secondGroupCode", "relation"];
+    let sheet = table(&fields, &[&["10A", "10-ART", "OVERLAPS"]]);
+    let map = mapping(&fields);
+
+    let plan = fixture
+        .db()
+        .import()
+        .plan(south, ImportKind::GroupOverlaps, &sheet, &map, &[])
+        .expect("plan");
+    assert_eq!(plan.counts.invalid, 1);
+    let columns: Vec<String> = plan.rows[0]
+        .findings
+        .iter()
+        .filter_map(|finding| finding.field.clone())
+        .collect();
+    // Both halves are named in one pass, so a file with two wrong codes is corrected once.
+    assert!(
+        columns.contains(&"firstGroupCode".to_owned()),
+        "{columns:?}"
+    );
+    assert!(
+        columns.contains(&"secondGroupCode".to_owned()),
+        "{columns:?}"
+    );
+    assert_eq!(
+        stored_relation(&mut fixture, south),
+        Vec::<(String, Option<String>)>::new()
+    );
 }

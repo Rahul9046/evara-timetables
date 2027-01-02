@@ -1071,6 +1071,67 @@ pub(super) fn relationship_between(
     }))
 }
 
+/// What a school has already said about one pair of groups, in either argument order.
+///
+/// The pair is stored with the lower identifier first and a `CHECK` holds it there, so the
+/// symmetric `WHERE` below is belt and braces rather than a second ordering — it costs one
+/// index probe and removes a whole class of "the file wrote it the other way round" bug.
+pub(super) fn group_overlap_between(
+    conn: &Connection,
+    school_id: Uuid,
+    one: Uuid,
+    other: Uuid,
+) -> Result<Option<StoredGroupOverlap>> {
+    let found = conn
+        .query_row(
+            "SELECT o.id, o.relation, o.note, o.rev
+             FROM student_group_overlap o
+             JOIN student_group g ON g.id = o.first_group_id
+             WHERE g.school_id = ?
+               AND ((o.first_group_id = ? AND o.second_group_id = ?)
+                 OR (o.first_group_id = ? AND o.second_group_id = ?))",
+            [
+                text(school_id),
+                text(one),
+                text(other),
+                text(other),
+                text(one),
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(DbError::from)?;
+
+    let Some((id, relation, note, rev)) = found else {
+        return Ok(None);
+    };
+    Ok(Some(StoredGroupOverlap {
+        id: crate::repo::row::parse_id_text("student_group_overlap.id", &id)?,
+        relation,
+        note,
+        rev,
+    }))
+}
+
+/// One stored pairwise declaration, as the planner needs it.
+pub(super) struct StoredGroupOverlap {
+    /// The row's identity.
+    pub(super) id: Uuid,
+    /// `OVERLAPS` or `DISJOINT`, as stored.
+    pub(super) relation: String,
+    /// Why the school said it, where it said.
+    pub(super) note: Option<String>,
+    /// What an update must carry.
+    pub(super) rev: i64,
+}
+
 /// A section's existing requirement for one resource, if it has one.
 pub(super) fn section_resource_row(
     conn: &Connection,

@@ -39,6 +39,8 @@ mod transfer;
 mod validate;
 
 #[cfg(test)]
+mod tests_acceptance;
+#[cfg(test)]
 mod tests_mvp_regression;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");

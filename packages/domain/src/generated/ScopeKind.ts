@@ -3,4 +3,4 @@
 /**
  * Which kind of thing a grid is about.
  */
-export type ScopeKind = "section" | "teacher" | "room" | "student" | "master";
+export type ScopeKind = "section" | "group" | "teacher" | "room" | "student" | "master";

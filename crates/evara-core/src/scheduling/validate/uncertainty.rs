@@ -232,48 +232,7 @@ fn indeterminate_overlap(pass: &Pass<'_>, report: &mut DiagnosticReport) {
         }
     };
 
-    let fix = if unanswered.is_empty() {
-        // Every parent with children has answered, and pairs remain. Those pairs have no
-        // common parent to declare about -- ADR 0035 truth table 17: two groups in different
-        // year groups share no ancestor, and *unrelated is not disjoint*. So no declaration
-        // can settle them and saying "answer a declaration" would send the user to a field
-        // that cannot help.
-        String::from(
-            "No declaration can settle these — they have no parent group in common — so \
-             only the memberships themselves will.",
-        )
-    } else {
-        let parents: Vec<String> = unanswered
-            .iter()
-            .take(NAMED_PAIRS)
-            .map(|ix| pass.problem.groups[ix.get()].name.clone())
-            .collect();
-        let more = unanswered.len().saturating_sub(parents.len());
-        let listed = if more == 0 {
-            and_list(&parents)
-        } else {
-            format!("{}, and {more} more", parents.join(", "))
-        };
-        // The arithmetic ADR 0038 deferred, now that rule 6 exists to produce it. Still
-        // "would settle" rather than "resolves": the figure is exact for the hypothesis that
-        // every open declaration answers *disjoint*, and a parent that answers *may overlap*
-        // has answered without settling anything.
-        let settled = crate::scheduling::overlap::resolvable_by_declaration(
-            &pass.problem.groups,
-            &pass.problem.overlap,
-        );
-        let effect = if settled == 0 {
-            String::from("would narrow this; some pairs need membership information as well.")
-        } else if settled == pairs {
-            String::from("would settle all of them.")
-        } else {
-            format!(
-                "would settle {settled} of them; memberships settle the other {}.",
-                pairs - settled
-            )
-        };
-        format!("Answering “do these share students?” on {listed} {effect}")
-    };
+    let fix = overlap_remedy(pass, &unanswered, &reachable, pairs);
 
     let mut finding = Diagnostic::new(
         DiagnosticCode::GroupOverlapIndeterminate,
@@ -310,6 +269,107 @@ fn indeterminate_overlap(pass: &Pass<'_>, report: &mut DiagnosticReport) {
     }
     push(report, finding);
 }
+
+/// What a school should actually do about the undecided pairs.
+///
+/// Three answers, and which one applies is a question about the **shape of the hierarchy**
+/// rather than about the count:
+///
+/// 1. some parent has children and has not answered — name those parents, and say how many
+///    pairs answering them would settle;
+/// 2. nothing is recorded as being part of anything — say how to record it, because one
+///    declaration per parent resolves the pairs quadratically (ADR 0035 §4) and entering
+///    several hundred student records does not;
+/// 3. containment exists and every parent has answered — the pairs that remain genuinely
+///    cross the tree (ADR 0035 truth table 17, *unrelated is not disjoint*), so no parent's
+///    answer reaches them.
+///
+/// The second was missing, and it is the state the MVP acceptance walkthrough was in: nine
+/// flat classes, no parent anywhere, 36 undecided pairs, and a remedy that named no action
+/// the school could take. The message was true of the tree as it stood and useless as advice.
+///
+/// # `V20` changed what the third answer is
+///
+/// All three used to end at *"only the memberships will"*, because a declaration could only
+/// ever be a parent's and a parent's answer can only narrow. ADR 0085's pairwise row is an
+/// answer for exactly the pairs a hierarchy cannot reach, so every branch now names it —
+/// see [`PAIRWISE`]. A remedy that still sent a school to enter two hundred and fifty
+/// children would be advice the product itself has superseded.
+fn overlap_remedy(
+    pass: &Pass<'_>,
+    unanswered: &[GroupIx],
+    reachable: &[(GroupIx, GroupIx)],
+    pairs: usize,
+) -> String {
+    if unanswered.is_empty() {
+        let flat = reachable.iter().any(|(a, b)| {
+            pass.problem.groups[a.get()].parent.is_none()
+                && pass.problem.groups[b.get()].parent.is_none()
+        });
+        return if flat {
+            format!(
+                "None of these is recorded as part of a larger group, so there is nothing to \
+                 answer the question on yet. {PAIRWISE} Or put the groups that cannot share a \
+                 student into one parent group under Student groups and answer \u{201c}do its \
+                 subdivisions share students?\u{201d} on that parent, which settles every pair \
+                 under it at once. Neither needs any student records."
+            )
+        } else {
+            // Before `V20` this said *"only the memberships themselves will"*, which was
+            // true when a declaration could only ever be a parent's. ADR 0085 added the
+            // pairwise row precisely for the pairs that cross the tree, so the sentence
+            // that sends a school to enter two hundred and fifty children is now the
+            // wrong advice rather than merely the expensive one.
+            format!(
+                "No parent group covers both halves of these, so answering a parent will not \
+                 settle them. {PAIRWISE} Recording the memberships themselves settles them too, \
+                 and costs far more."
+            )
+        };
+    }
+
+    let parents: Vec<String> = unanswered
+        .iter()
+        .take(NAMED_PAIRS)
+        .map(|ix| pass.problem.groups[ix.get()].name.clone())
+        .collect();
+    let more = unanswered.len().saturating_sub(parents.len());
+    let listed = if more == 0 {
+        and_list(&parents)
+    } else {
+        format!("{}, and {more} more", parents.join(", "))
+    };
+    // The arithmetic ADR 0038 deferred, now that rule 6 exists to produce it. Still "would
+    // settle" rather than "resolves": the figure is exact for the hypothesis that every open
+    // declaration answers *disjoint*, and a parent that answers *may overlap* has answered
+    // without settling anything.
+    let settled = crate::scheduling::overlap::resolvable_by_declaration(
+        &pass.problem.groups,
+        &pass.problem.overlap,
+    );
+    let effect = if settled == 0 {
+        format!("would narrow this. For the pairs it does not reach: {PAIRWISE}")
+    } else if settled == pairs {
+        String::from("would settle all of them.")
+    } else {
+        format!(
+            "would settle {settled} of them. For the other {}: {PAIRWISE}",
+            pairs - settled
+        )
+    };
+    format!("Answering \u{201c}do these share students?\u{201d} on {listed} {effect}")
+}
+
+/// The remedy `V20` added, in one sentence, used by every branch above.
+///
+/// Written once rather than three times, because the three branches differ in *which* pairs
+/// they are about and not in what to do about them — and three copies is three places for
+/// the screen's own wording to drift away from the finding that sends somebody to it. The
+/// name of the screen is the load-bearing part: ADR 0085's row existed for a whole milestone
+/// with nothing offering it, and a remedy naming a control nobody can find is the failure
+/// this sentence exists to avoid.
+const PAIRWISE: &str = "Answer the pair directly under Student groups \u{2192} \u{201c}Which groups share \
+     students\u{201d}, which takes one answer per pair and no student records.";
 
 /// How many undecided pairs are named before the rest are counted.
 ///

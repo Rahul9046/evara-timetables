@@ -62,6 +62,7 @@ pub use breakdown::{BreakdownTotal, FamilyScore, ScoreBreakdown};
 pub use findings::{
     FindingCounts, FindingEntity, FindingSource, FindingView, StoredFinding, explain_all,
 };
+pub use output::xlsx::{RowHeightReport, row_heights_of};
 pub use output::{
     CellLesson, CompositionInput, ConflictLine, DefectLine, Disclosure, DisclosureCode,
     DisclosureEntity, DocumentFinding, DocumentHeader, DocumentIdentity, DocumentLogo,
@@ -70,10 +71,11 @@ pub use output::{
     UnscheduledLine, UnscheduledOccurrence, compose,
 };
 pub use projection::{
-    CellContent, CellDetail, CellLines, GridConflict, GridPanel, LessonFlags, PinReason,
-    ProjectedCellRef, ProjectedDay, ProjectedLesson, ProjectedPeriod, ProjectionInput,
-    ProjectionScope, ScheduleAxis, ScopeGrid, ScopeKind, StudentIndex, TimetableCell,
-    TimetableProjection, in_scope, in_scope_indexed, lay_out, lay_out_many, no_flags, project,
+    CellContent, CellDetail, CellLines, CellPart, CellPartKind, GridConflict, GridPanel,
+    LessonFlags, PinReason, ProjectedCellRef, ProjectedDay, ProjectedLesson, ProjectedPeriod,
+    ProjectionInput, ProjectionScope, ScheduleAxis, ScopeGrid, ScopeKind, StudentIndex,
+    TimetableCell, TimetableProjection, in_scope, in_scope_indexed, lay_out, lay_out_many,
+    no_flags, project,
 };
 pub use repair::{
     Attribution, ChangeCounts, ChangeKind, MovedParts, OccurrenceChange, PlacementView, RepairDiff,

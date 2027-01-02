@@ -18,7 +18,7 @@ label: string,
 /**
  * Which part of the setup it belongs to.
  *
- * Carried so the chooser can group thirty kinds into the six areas the setup
+ * Carried so the chooser can group thirty-one kinds into the six areas the setup
  * navigation already uses. Presentation only — nothing in the engine branches on it —
  * but the grouping is `ImportKind::group`'s answer rather than a second list in
  * TypeScript, for the reason every other projected vocabulary in this application is.

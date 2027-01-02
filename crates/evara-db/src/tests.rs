@@ -157,7 +157,8 @@ fn migration_is_idempotent_across_reopens() {
 /// Phase 1C added the static half of the Structure group, Phase 1D the time half, and
 /// Phase 2 the People group, availability, shared identities, the curriculum prerequisites
 /// in Stage B and the lessons that reference them in Stage C. M5 added the constraint
-/// tables and M7 the timetable ones; M15 added `V19`'s four. Everything past them —
+/// tables and M7 the timetable ones; M15 added `V19`'s four and ADR 0085 `V20`'s one.
+/// Everything past them —
 /// `absence`, `coverage`, `course_request`, the per-occurrence overrides — belongs to a later
 /// phase and must not arrive by accident alongside something else.
 #[test]
@@ -237,6 +238,8 @@ fn the_schema_contains_exactly_the_phases_shipped_so_far() {
             "student".to_owned(),
             "student_group".to_owned(),
             "student_group_member".to_owned(),
+            // V20 — what a school has said about one pair of its groups.
+            "student_group_overlap".to_owned(),
             // V13 — project-level people: school membership, campus eligibility and
             // enrolment history.
             "student_school_enrolment".to_owned(),

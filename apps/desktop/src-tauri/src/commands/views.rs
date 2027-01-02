@@ -493,7 +493,18 @@ pub fn timetable_list(
     state: State<'_, AppState>,
     school_id: Uuid,
 ) -> SetupResult<Vec<TimetableSummary>> {
-    let mut ws = workspace(&state)?;
+    timetables_of(&state, school_id)
+}
+
+/// The body of [`timetable_list`], over a plain `&AppState`.
+///
+/// The seam `transfer.rs` established: a `#[tauri::command]` cannot be called from a
+/// test, and the acceptance workflow has to drive the real one rather than a copy.
+pub(crate) fn timetables_of(
+    state: &AppState,
+    school_id: Uuid,
+) -> SetupResult<Vec<TimetableSummary>> {
+    let mut ws = workspace(state)?;
     Ok(ws
         .timetables()?
         .for_school(school_id)?

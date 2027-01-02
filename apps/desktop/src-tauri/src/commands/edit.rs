@@ -320,9 +320,17 @@ pub struct CandidateRoom {
 ///   would be offering to write placements nothing had checked.
 #[tauri::command]
 pub fn edit_open(state: State<'_, AppState>, timetable_id: Uuid) -> SetupResult<EditStateView> {
+    open_timetable(&state, timetable_id)
+}
+
+/// The body of [`edit_open`], over a plain `&AppState` so the editor matrix can
+/// drive it. The seam `transfer.rs` established: a `#[tauri::command]` cannot be called
+/// from a test, and a matrix asserted against a reimplementation of one asserts about
+/// the reimplementation.
+pub(crate) fn open_timetable(state: &AppState, timetable_id: Uuid) -> SetupResult<EditStateView> {
     let epoch = state.epoch.get();
     let session = {
-        let mut ws = workspace(&state)?;
+        let mut ws = workspace(state)?;
 
         let timetable = ws.timetables()?.get(timetable_id)?;
         let school_id = ws
@@ -379,7 +387,7 @@ pub fn edit_open(state: State<'_, AppState>, timetable_id: Uuid) -> SetupResult<
 
     let held = state.edits.insert(session);
     let session = held.lock().map_err(|_| poisoned())?;
-    state_of(&state, &session)
+    state_of(state, &session)
 }
 
 /// Closes one editing session, discarding its undo stack.
@@ -388,15 +396,31 @@ pub fn edit_open(state: State<'_, AppState>, timetable_id: Uuid) -> SetupResult<
 /// switch has nothing to act on, and that is the honest answer.
 #[tauri::command]
 pub fn edit_close(state: State<'_, AppState>, session_id: Uuid) -> SetupResult<bool> {
-    Ok(state.edits.close(session_id))
+    Ok(close_session(&state, session_id))
+}
+
+/// The body of [`edit_close`], over a plain `&AppState` so the editor matrix can
+/// drive it. The seam `transfer.rs` established: a `#[tauri::command]` cannot be called
+/// from a test, and a matrix asserted against a reimplementation of one asserts about
+/// the reimplementation.
+pub(crate) fn close_session(state: &AppState, session_id: Uuid) -> bool {
+    state.edits.close(session_id)
 }
 
 /// The session's current state, without changing anything.
 #[tauri::command]
 pub fn edit_state(state: State<'_, AppState>, session_id: Uuid) -> SetupResult<EditStateView> {
-    let held = live(&state, session_id)?;
+    session_state(&state, session_id)
+}
+
+/// The body of [`edit_state`], over a plain `&AppState` so the editor matrix can
+/// drive it. The seam `transfer.rs` established: a `#[tauri::command]` cannot be called
+/// from a test, and a matrix asserted against a reimplementation of one asserts about
+/// the reimplementation.
+pub(crate) fn session_state(state: &AppState, session_id: Uuid) -> SetupResult<EditStateView> {
+    let held = live(state, session_id)?;
     let session = held.lock().map_err(|_| poisoned())?;
-    state_of(&state, &session)
+    state_of(state, &session)
 }
 
 /// One scope's laid-out grid, for the session's **current** arrangement.
@@ -411,7 +435,20 @@ pub fn edit_scope(
     scope_kind: ScopeKind,
     scope_id: Option<Uuid>,
 ) -> SetupResult<ScopeGrid> {
-    let held = live(&state, session_id)?;
+    scope_grid(&state, session_id, scope_kind, scope_id)
+}
+
+/// The body of [`edit_scope`], over a plain `&AppState` so the editor matrix can
+/// drive it. The seam `transfer.rs` established: a `#[tauri::command]` cannot be called
+/// from a test, and a matrix asserted against a reimplementation of one asserts about
+/// the reimplementation.
+pub(crate) fn scope_grid(
+    state: &AppState,
+    session_id: Uuid,
+    scope_kind: ScopeKind,
+    scope_id: Option<Uuid>,
+) -> SetupResult<ScopeGrid> {
+    let held = live(state, session_id)?;
     let session = held.lock().map_err(|_| poisoned())?;
     let projection = project_session(&session);
     views::lay_out_scope(&projection, session.labels(), scope_kind, scope_id)
@@ -601,7 +638,19 @@ pub fn edit_validate(
     session_id: Uuid,
     proposed: ProposedMove,
 ) -> SetupResult<MoveVerdictView> {
-    let held = live(&state, session_id)?;
+    validate_move(&state, session_id, proposed)
+}
+
+/// The body of [`edit_validate`], over a plain `&AppState` so the editor matrix can
+/// drive it. The seam `transfer.rs` established: a `#[tauri::command]` cannot be called
+/// from a test, and a matrix asserted against a reimplementation of one asserts about
+/// the reimplementation.
+pub(crate) fn validate_move(
+    state: &AppState,
+    session_id: Uuid,
+    proposed: ProposedMove,
+) -> SetupResult<MoveVerdictView> {
+    let held = live(state, session_id)?;
     let session = held.lock().map_err(|_| poisoned())?;
     verdict_for(&session, proposed)
 }
@@ -638,9 +687,22 @@ pub fn edit_apply(
     proposed: ProposedMove,
     expected_rev: Option<i64>,
 ) -> SetupResult<EditStateView> {
-    let held = live(&state, session_id)?;
+    apply_move(&state, session_id, proposed, expected_rev)
+}
+
+/// The body of [`edit_apply`], over a plain `&AppState` so the editor matrix can
+/// drive it. The seam `transfer.rs` established: a `#[tauri::command]` cannot be called
+/// from a test, and a matrix asserted against a reimplementation of one asserts about
+/// the reimplementation.
+pub(crate) fn apply_move(
+    state: &AppState,
+    session_id: Uuid,
+    proposed: ProposedMove,
+    expected_rev: Option<i64>,
+) -> SetupResult<EditStateView> {
+    let held = live(state, session_id)?;
     let mut session = held.lock().map_err(|_| poisoned())?;
-    require_epoch(&state, &session)?;
+    require_epoch(state, &session)?;
 
     // The verdict first, so a refusal carries the rule's own words and nothing is attempted.
     let verdict = verdict_for(&session, proposed)?;
@@ -670,9 +732,9 @@ pub fn edit_apply(
     };
 
     let label = describe(&session, command);
-    let applied = run(&state, &session, command, expected_rev)?;
+    let applied = run(state, &session, command, expected_rev)?;
     record(&mut session, command, &applied, label, Push::Forward);
-    state_of(&state, &session)
+    state_of(state, &session)
 }
 
 /// Takes one occurrence off the timetable.
@@ -687,9 +749,22 @@ pub fn edit_unschedule(
     activity_id: Uuid,
     expected_rev: i64,
 ) -> SetupResult<EditStateView> {
-    let held = live(&state, session_id)?;
+    unschedule_occurrence(&state, session_id, activity_id, expected_rev)
+}
+
+/// The body of [`edit_unschedule`], over a plain `&AppState` so the editor matrix can
+/// drive it. The seam `transfer.rs` established: a `#[tauri::command]` cannot be called
+/// from a test, and a matrix asserted against a reimplementation of one asserts about
+/// the reimplementation.
+pub(crate) fn unschedule_occurrence(
+    state: &AppState,
+    session_id: Uuid,
+    activity_id: Uuid,
+    expected_rev: i64,
+) -> SetupResult<EditStateView> {
+    let held = live(state, session_id)?;
     let mut session = held.lock().map_err(|_| poisoned())?;
-    require_epoch(&state, &session)?;
+    require_epoch(state, &session)?;
 
     if session.is_locked(activity_id) {
         return Err(SetupError::Locked {
@@ -705,9 +780,9 @@ pub fn edit_unschedule(
         from,
     };
     let label = describe(&session, command);
-    let applied = run(&state, &session, command, Some(expected_rev))?;
+    let applied = run(state, &session, command, Some(expected_rev))?;
     record(&mut session, command, &applied, label, Push::Forward);
-    state_of(&state, &session)
+    state_of(state, &session)
 }
 
 /// Locks or unlocks one placement.
@@ -724,9 +799,20 @@ pub fn edit_set_lock(
     locked: bool,
     expected_rev: i64,
 ) -> SetupResult<EditStateView> {
-    let held = live(&state, session_id)?;
+    set_lock(&state, session_id, activity_id, locked, expected_rev)
+}
+
+/// The body of [`edit_set_lock`], over a plain `&AppState`.
+pub(crate) fn set_lock(
+    state: &AppState,
+    session_id: Uuid,
+    activity_id: Uuid,
+    locked: bool,
+    expected_rev: i64,
+) -> SetupResult<EditStateView> {
+    let held = live(state, session_id)?;
     let mut session = held.lock().map_err(|_| poisoned())?;
-    require_epoch(&state, &session)?;
+    require_epoch(state, &session)?;
 
     if session.entry_of(activity_id).is_none() {
         return Err(refused(&EditRefusal::NotPlaced));
@@ -736,9 +822,9 @@ pub fn edit_set_lock(
         locked,
     };
     let label = describe(&session, command);
-    let applied = run(&state, &session, command, Some(expected_rev))?;
+    let applied = run(state, &session, command, Some(expected_rev))?;
     record(&mut session, command, &applied, label, Push::Forward);
-    state_of(&state, &session)
+    state_of(state, &session)
 }
 
 /// Reverses the last applied edit.
@@ -754,25 +840,49 @@ pub fn edit_set_lock(
 /// below the one that failed was computed against a state that no longer holds.
 #[tauri::command]
 pub fn edit_undo(state: State<'_, AppState>, session_id: Uuid) -> SetupResult<EditStateView> {
-    let held = live(&state, session_id)?;
+    undo(&state, session_id)
+}
+
+/// The body of [`edit_undo`], over a plain `&AppState` so the editor matrix can
+/// drive it. The seam `transfer.rs` established: a `#[tauri::command]` cannot be called
+/// from a test, and a matrix asserted against a reimplementation of one asserts about
+/// the reimplementation.
+pub(crate) fn undo(state: &AppState, session_id: Uuid) -> SetupResult<EditStateView> {
+    let held = live(state, session_id)?;
     let mut session = held.lock().map_err(|_| poisoned())?;
-    require_epoch(&state, &session)?;
-    step(&state, &mut session, Push::Undo)
+    require_epoch(state, &session)?;
+    step(state, &mut session, Push::Undo)
 }
 
 /// Reapplies the last undone edit.
 #[tauri::command]
 pub fn edit_redo(state: State<'_, AppState>, session_id: Uuid) -> SetupResult<EditStateView> {
-    let held = live(&state, session_id)?;
+    redo(&state, session_id)
+}
+
+/// The body of [`edit_redo`], over a plain `&AppState` so the editor matrix can
+/// drive it. The seam `transfer.rs` established: a `#[tauri::command]` cannot be called
+/// from a test, and a matrix asserted against a reimplementation of one asserts about
+/// the reimplementation.
+pub(crate) fn redo(state: &AppState, session_id: Uuid) -> SetupResult<EditStateView> {
+    let held = live(state, session_id)?;
     let mut session = held.lock().map_err(|_| poisoned())?;
-    require_epoch(&state, &session)?;
-    step(&state, &mut session, Push::Redo)
+    require_epoch(state, &session)?;
+    step(state, &mut session, Push::Redo)
 }
 
 /// What undo and redo would do next.
 #[tauri::command]
 pub fn edit_history(state: State<'_, AppState>, session_id: Uuid) -> SetupResult<EditHistoryView> {
-    let held = live(&state, session_id)?;
+    history(&state, session_id)
+}
+
+/// The body of [`edit_history`], over a plain `&AppState` so the editor matrix can
+/// drive it. The seam `transfer.rs` established: a `#[tauri::command]` cannot be called
+/// from a test, and a matrix asserted against a reimplementation of one asserts about
+/// the reimplementation.
+pub(crate) fn history(state: &AppState, session_id: Uuid) -> SetupResult<EditHistoryView> {
+    let held = live(state, session_id)?;
     let session = held.lock().map_err(|_| poisoned())?;
     let history = session.history();
     Ok(EditHistoryView {
@@ -795,7 +905,17 @@ pub fn timetable_duplicate(
     expected_rev: i64,
     name: String,
 ) -> SetupResult<TimetableSummary> {
-    let mut ws = workspace(&state)?;
+    duplicate(&state, id, expected_rev, name)
+}
+
+/// The body of [`timetable_duplicate`], over a plain `&AppState`.
+pub(crate) fn duplicate(
+    state: &AppState,
+    id: Uuid,
+    expected_rev: i64,
+    name: String,
+) -> SetupResult<TimetableSummary> {
+    let mut ws = workspace(state)?;
     let copy = ws.timetables()?.duplicate(id, expected_rev, name.trim())?;
     Ok(TimetableSummary::of(&copy.timetable))
 }
@@ -817,7 +937,7 @@ enum Push {
 
 /// Applies one undo or redo step.
 fn step(
-    state: &State<'_, AppState>,
+    state: &AppState,
     session: &mut EditSession,
     direction: Push,
 ) -> SetupResult<EditStateView> {
@@ -843,7 +963,16 @@ fn step(
     match run(state, session, command, expected) {
         Ok(applied) => {
             let next = Applied {
-                command,
+                // **The forward command, whichever direction was travelled.** A stack entry
+                // always carries what the user did, and `step` derives the inverse above when
+                // it is undoing. Storing the inverse here instead made a redo apply the undo a
+                // second time: undoing an unschedule placed the lesson back, the redo stack
+                // then held *place*, and redoing it inserted a second row for the same
+                // occurrence at the same slot — which the `timetable_entry` uniqueness index
+                // refused, as a duplicate-name error about a timetable. Found by the editor
+                // matrix in `edit/tests.rs`, which is the first thing to drive undo and redo
+                // through the handlers rather than over the stack alone.
+                command: entry.command,
                 produced: applied.entry.as_ref().map(|entry| (entry.id, entry.rev)),
                 label,
             };
@@ -868,7 +997,7 @@ fn step(
 
 /// Runs one command against the database, under the workspace lock.
 fn run(
-    state: &State<'_, AppState>,
+    state: &AppState,
     session: &EditSession,
     command: Command,
     expected_rev: Option<i64>,
@@ -1111,7 +1240,7 @@ fn project_session(session: &EditSession) -> TimetableProjection {
 }
 
 /// The whole state of one session, as the interface renders it.
-fn state_of(state: &State<'_, AppState>, session: &EditSession) -> SetupResult<EditStateView> {
+fn state_of(state: &AppState, session: &EditSession) -> SetupResult<EditStateView> {
     let projection = project_session(session);
     let assignment = session.assignment();
     let report = evara_constraints::evaluate(session.problem(), &assignment, session.rules());
@@ -1175,7 +1304,7 @@ fn unplaced_of(session: &EditSession, placed: &[Uuid]) -> Vec<EditUnplaced> {
 
 /// The session for one identifier, if there is one.
 fn live(
-    state: &State<'_, AppState>,
+    state: &AppState,
     session_id: Uuid,
 ) -> SetupResult<std::sync::Arc<std::sync::Mutex<EditSession>>> {
     state
@@ -1195,7 +1324,7 @@ fn live(
 /// file's arrangement to another file's writer, which the repository would refuse — but only
 /// after a transaction had opened and only if the identifiers happened not to collide. Refusing
 /// here is the earlier and clearer of the two.
-fn require_epoch(state: &State<'_, AppState>, session: &EditSession) -> SetupResult<()> {
+fn require_epoch(state: &AppState, session: &EditSession) -> SetupResult<()> {
     if session.epoch == state.epoch.get() {
         return Ok(());
     }
@@ -1246,3 +1375,6 @@ fn poisoned() -> SetupError {
         message: "Evara is in an inconsistent state. Please restart the application.".to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests;

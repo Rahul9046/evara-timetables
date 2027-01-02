@@ -4,7 +4,7 @@
  * Which part of the setup a kind belongs to.
  *
  * Presentation only, and deliberately so: nothing in the engine branches on it. It exists
- * because thirty kinds in one flat list is not a chooser, and because the groups are the
+ * because thirty-one kinds in one flat list is not a chooser, and because the groups are
  * same ones the setup navigation already uses — so a school looking for "rooms" finds the
  * import beside the screen it was going to type them into.
  */

@@ -34,6 +34,29 @@
 //! The watermark, the arrangement stamp and the source revision are all compared by `evara-db`
 //! inside the transaction that writes — ADR 0030's rule, which `CLAUDE.md` §3 restates. The
 //! project epoch is this layer's, and is checked before a transaction opens.
+//!
+//! # The solve lifecycle, shared with generation since the MVP stabilisation round
+//!
+//! This module used to differ from `solve.rs` in two ways that were not decisions, and both
+//! were defects of the class PR #72 diagnosed for generation and did not pay for here.
+//!
+//! **Every command here was a plain `#[tauri::command]`**, so it ran inline on the thread
+//! that delivers the IPC message — the event loop’s. Releasing the workspace lock unblocks
+//! *other commands* and does nothing for the **window**, and those are not the same property.
+//! Compiling a baseline, deriving a movable set and laying out a comparison are all real work
+//! and all used to happen on the thread that paints. `#[tauri::command(async)]` dispatches
+//! through `async_runtime::spawn`; no signature changes and no contract moves.
+//!
+//! **And a client had to have heard an event.** [`repair_start`] spawns its worker before it
+//! returns the `runId` a screen needs in order to subscribe to that run, so a repair of one
+//! movable occurrence — the acceptance scope exactly: one lesson may move, 125 are frozen —
+//! finishes, emits `repair://finished`, and is over before any listener exists. A screen
+//! driven by events alone then waits for ever on a repair that succeeded.
+//!
+//! [`repair_status`] is the reconciliation and it is **authoritative**: `phase`, `placed`,
+//! `total`, `steps` and whether a cancel was asked for. Events make the figures smooth
+//! between polls and nothing may depend on receiving one. That is `solve.rs`’s rule,
+//! restated here because it is now this module’s rule too.
 
 // See `project.rs` for why this lint is inapplicable to a module of command handlers: Tauri
 // deserialises every parameter, so each one must be owned.

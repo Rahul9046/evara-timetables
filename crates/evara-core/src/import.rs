@@ -730,6 +730,18 @@ pub struct PlanCounts {
     /// sheet that wrote 126 lessons is not wrong about the rows and is useless about the
     /// school, so both figures are carried and the interface says which is which.
     pub records: i64,
+    /// **Teaching periods** those records would occupy, which is a third number again.
+    ///
+    /// One `activity` row is one *occurrence*, and an occurrence is one or more consecutive
+    /// periods: a double is one row and two periods. So the MVP acceptance workbook's lesson
+    /// sheet is 54 rows, 126 occurrences and **144 periods**, and all three are true
+    /// statements about the same import that a school checking its data will want to
+    /// reconcile against its own figures.
+    ///
+    /// Zero for every kind that writes no occurrence, which is all but
+    /// [`ImportKind::Activities`] — and zero is the honest value there rather than a copy of
+    /// [`Self::records`], because a department row occupies no period at all.
+    pub periods: i64,
     /// Rows that would change one.
     pub update: i64,
     /// Rows the project already agrees with.
@@ -760,7 +772,7 @@ impl PlanCounts {
     /// Whether the rows and the records they write are different numbers.
     ///
     /// The one question the interface asks before deciding to show both figures. False for
-    /// twenty-nine of the thirty kinds, and for the thirtieth whenever every row happens to
+    /// thirty of the thirty-one kinds, and for the thirty-first whenever every row happens
     /// ask for one occurrence.
     #[must_use]
     pub const fn rows_differ_from_records(&self) -> bool {
@@ -1101,7 +1113,7 @@ impl ExportRow {
 /// Which part of the setup a kind belongs to.
 ///
 /// Presentation only, and deliberately so: nothing in the engine branches on it. It exists
-/// because thirty kinds in one flat list is not a chooser, and because the groups are the
+/// because thirty-one kinds in one flat list is not a chooser, and because the groups are
 /// same ones the setup navigation already uses — so a school looking for "rooms" finds the
 /// import beside the screen it was going to type them into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1149,7 +1161,7 @@ impl ImportGroup {
 
 /// What a file is being imported as.
 ///
-/// Thirty kinds, grouped by [`ImportGroup`] into the parts of the setup they belong to. One
+/// Thirty-one kinds, grouped by [`ImportGroup`] into the parts of the setup they belong to. One
 /// engine serves all of them — see
 /// [ADR 0030](../../../docs/adr/0030-an-import-is-a-reviewed-plan.md) §3 — and every one of
 /// them is also an *export*, because [`crate::import`]'s field keys are what both halves
@@ -1197,6 +1209,8 @@ pub enum ImportKind {
     StudentGroups,
     /// Which named individuals are in a student group.
     GroupMembers,
+    /// What a school has said about which of its groups share students — `V20`.
+    GroupOverlaps,
     /// Courses, as offerings of this school's subjects.
     Courses,
     /// Class sections of this school's courses.
@@ -1247,6 +1261,7 @@ impl ImportKind {
         Self::Students,
         Self::StudentGroups,
         Self::GroupMembers,
+        Self::GroupOverlaps,
         Self::Courses,
         Self::ClassSections,
         Self::ClassTeachers,
@@ -1312,7 +1327,8 @@ impl ImportKind {
             | Self::TeacherQualifications
             | Self::Students
             | Self::StudentGroups
-            | Self::GroupMembers => ImportGroup::People,
+            | Self::GroupMembers
+            | Self::GroupOverlaps => ImportGroup::People,
             Self::Courses
             | Self::ClassSections
             | Self::ClassTeachers
@@ -1350,6 +1366,7 @@ impl ImportKind {
             Self::Students => "Students",
             Self::StudentGroups => "Student groups",
             Self::GroupMembers => "Student group members",
+            Self::GroupOverlaps => "Shared students between groups",
             Self::Courses => "Courses",
             Self::ClassSections => "Class sections",
             Self::ClassTeachers => "Class teachers",
@@ -1387,6 +1404,7 @@ impl ImportKind {
             Self::Students => "evara-students",
             Self::StudentGroups => "evara-student-groups",
             Self::GroupMembers => "evara-group-members",
+            Self::GroupOverlaps => "evara-group-overlaps",
             Self::Courses => "evara-courses",
             Self::ClassSections => "evara-class-sections",
             Self::ClassTeachers => "evara-class-teachers",
@@ -1425,6 +1443,7 @@ impl ImportKind {
             Self::TeacherQualifications => Some("teachers employed here, and subjects"),
             Self::StudentGroups => Some("year levels and campuses, if a group names one"),
             Self::GroupMembers => Some("student groups, and students enrolled here"),
+            Self::GroupOverlaps => Some("student groups"),
             Self::Courses => Some("subjects"),
             Self::ClassSections => Some("courses"),
             Self::ClassTeachers => Some("class sections, and teachers employed here"),
@@ -1643,7 +1662,7 @@ mod tests {
                 "{kind:?} template name must be recognisable in a downloads folder"
             );
         }
-        assert_eq!(ImportKind::ALL.len(), 30);
+        assert_eq!(ImportKind::ALL.len(), 31);
     }
 
     #[test]
@@ -1706,6 +1725,7 @@ mod tests {
             (ImportKind::Courses, ImportKind::Subjects),
             (ImportKind::ClassSections, ImportKind::Courses),
             (ImportKind::Activities, ImportKind::ClassSections),
+            (ImportKind::GroupOverlaps, ImportKind::StudentGroups),
             (ImportKind::LineMembers, ImportKind::Lines),
             (ImportKind::LineMembers, ImportKind::ClassSections),
             (ImportKind::SectionRooms, ImportKind::Rooms),

@@ -732,3 +732,408 @@ pub fn mvp_regression() -> (Project, School) {
     project.reopen();
     (project, school)
 }
+
+/// One course of the acceptance school, and how it is taught to each of a year's classes.
+///
+/// `(subject, course name, required room type, teacher index, doubles, singles)`. The last two
+/// are **occurrence** counts and not period counts: a double is one occurrence of two periods
+/// (ADR 0029), so a row of `(1, 2)` is three occurrences covering four periods.
+type CoursePlan = (Uuid, &'static str, Option<Uuid>, usize, i64, i64);
+
+/// The committed **acceptance school**: Northgate Secondary, at the shape the acceptance
+/// walkthrough is written against.
+///
+/// # Why this exists beside [`mvp_regression`]
+///
+/// [`mvp_regression`] pins one claim — *the engine was never the problem* — and is
+/// deliberately anonymous: `Subject 00`, `Staff07`, `Class 03`, one teacher and one group per
+/// section, no hierarchy and no roster. That is the right shape for the claim it makes and the
+/// wrong shape for everything the acceptance run asks after it. An editor matrix needs a lesson
+/// a reader can name; a repair matrix needs *one* occurrence to move and a hundred and
+/// twenty-five to freeze; an export reconciliation needs a class whose full week is a figure
+/// somebody can check; a distribution measurement needs a subject that really is taught four
+/// times a week to the same class.
+///
+/// So this is the same *size* and a completely different *school*.
+///
+/// # The figures, which are the acceptance brief's own
+///
+/// | | |
+/// | --- | --- |
+/// | courses | **20** |
+/// | class sections | **54** |
+/// | lesson occurrences | **126** |
+/// | teaching periods | **144** |
+/// | double-period lessons | **18** |
+/// | teachers | **12** |
+/// | student groups | **9** |
+/// | rooms | **11** |
+/// | working week | **Monday to Friday** |
+/// | grid | **30 teaching slots, 10 non-teaching** |
+///
+/// `126 + 18 = 144` is the only split of those three figures: every occurrence is one period
+/// except eighteen, which are two. Asserted rather than described, in
+/// `evara-cli`'s `tests_acceptance`.
+///
+/// # The school
+///
+/// Three Year 9 form classes taking a full twenty-six-period week; three Year 10 form classes
+/// taking twenty-one; and three Year 10 **option groups** — Art, Drama and Technology — which
+/// **cut across** the form classes, one period each. A Year 10 student's week is therefore
+/// their form class's twenty-one plus their option's one.
+///
+/// That last row is the point. The option groups are the first thing in this catalogue that
+/// the parent-group declaration of ADR 0035 §4 **cannot describe**: `10 Art` shares students
+/// with `10A`, `10B` and `10C`, and `10A`, `10B` and `10C` share none with each other, and one
+/// `children_are_disjoint` flag on a common parent has to answer both questions the same way.
+/// `V20`'s pairwise declaration is what settles it, and this fixture states all thirty-six
+/// pairs — so unlike every other school here, **no pair of its groups is undecided**.
+///
+/// # Comfortable, on purpose
+///
+/// `OPEN-DECISIONS.md` R9's rule: a failure to place must be a defect in Evara and never an
+/// artefact of the fixture. The heaviest teacher carries eighteen of thirty slots, the
+/// busiest specialist room twenty-one of sixty, and every double has fifteen two-period runs
+/// a week to choose from. The densest thing here is a Year 9 class at twenty-six of thirty,
+/// which is what a real Year 9 class is.
+///
+/// # A roster, deliberately small
+///
+/// Three named pupils in `9A`, each on the roster of all nine of `9A`'s sections.
+/// `class_enrolment` has no scheduling meaning (ADR 0006), and the per-student view derives
+/// from it and from nothing else (ADR 0044) — so three is what it takes to make that view
+/// real, and naming two hundred and fifty would make every other assertion here slower to no
+/// end.
+pub fn acceptance() -> (Project, School) {
+    let mut project = Project::new();
+    let mut school = School::weekly(&mut project, "Northgate Secondary", &["Northgate Main"]);
+    school
+        .with_term(&mut project)
+        .bells(&mut project, "Standard Day", None, SIX_PERIOD_DAY)
+        .materialise(&mut project);
+    let rooms = acceptance_facilities(&mut project, &mut school);
+
+    // --- student groups: nine, flat ----------------------------------------------------
+    // Flat on purpose. A school's first year in Evara has nine classes and no tree, which is
+    // the commonest state there is and the one the acceptance report was written against.
+    let year_nine: Vec<Uuid> = ["9A", "9B", "9C"]
+        .iter()
+        .map(|name| school.group(&mut project, name, Some(28), None))
+        .collect();
+    let year_ten: Vec<Uuid> = ["10A", "10B", "10C"]
+        .iter()
+        .map(|name| school.group(&mut project, name, Some(26), None))
+        .collect();
+    let options: Vec<Uuid> = ["10 Art", "10 Drama", "10 Technology"]
+        .iter()
+        .map(|name| school.group(&mut project, name, Some(26), None))
+        .collect();
+
+    acceptance_curriculum(
+        &mut project,
+        &mut school,
+        &rooms,
+        &year_nine,
+        &year_ten,
+        &options,
+    );
+
+    // --- who shares a student with whom: all thirty-six pairs ---------------------------
+    //
+    // `V20`, ADR 0085. The form classes of a year share nobody, and neither do the two
+    // years; the three options **partition** Year 10, so they share nobody with each other
+    // and **overlap** every Year 10 form class. That last row of nine is what nothing before
+    // `V20` could say: no rule can prove an overlap between an option group and a form class
+    // without naming a child, and an unproved overlap is one the solver is free to ignore.
+    //
+    // Thirty-six pairs, every one answered, so this is the one school in the catalogue with
+    // no indeterminate pair at all — which is what lets the export tests assert that the
+    // unverified figure is nought rather than merely disclosed.
+    declare_every_pair(&mut project, &mut school, &year_nine, &year_ten, &options);
+
+    // --- a roster of three, in 9A -------------------------------------------------------
+    //
+    // Taken before the declarations so the section list is already complete. `9A`'s nine
+    // sections are the first of each Year 9 triple, which is creation order.
+    let nine_a_sections: Vec<Uuid> = school
+        .sections
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(at, _)| *at < 27 && at % 3 == 0)
+        .map(|(_, id)| id)
+        .collect();
+    let pupils: Vec<Uuid> = (0..3)
+        .map(|n| school.student_in(&mut project, year_nine[0], n))
+        .collect();
+    for section in nine_a_sections {
+        for pupil in &pupils {
+            school.enrol(&mut project, section, *pupil);
+        }
+    }
+
+    project.reopen();
+    (project, school)
+}
+
+/// Writes one year's courses, one section of each per form class, with their occurrences.
+///
+/// Both years do exactly this and differ only in their plan and their class names, so the
+/// loop is written once — a second copy is a second place for *"a double is one occurrence"*
+/// to be got wrong.
+fn teach_year(
+    project: &mut Project,
+    school: &mut School,
+    plan: &[CoursePlan],
+    groups: &[Uuid],
+    class_names: &[&str],
+) {
+    for (subject, course_name, room_type, teacher, doubles, singles) in plan.iter().copied() {
+        let course = school.course(project, subject, course_name, room_type, None, false);
+        for (at, group) in groups.iter().copied().enumerate() {
+            let section = school.section_of(
+                project,
+                course,
+                &format!("{course_name} {}", class_names[at]),
+                None,
+            );
+            let teacher_id = school.teachers[teacher];
+            school.teach(project, section, teacher_id);
+            school.attend(project, section, group);
+            if doubles > 0 {
+                school.occurrences(project, section, 2, doubles);
+            }
+            if singles > 0 {
+                school.occurrences(project, section, 1, singles);
+            }
+        }
+    }
+}
+
+/// Answers all thirty-six pairs of the acceptance school's nine groups — `V20`, ADR 0085.
+///
+/// The form classes of a year share nobody, and neither do the two years; the three options
+/// **partition** Year 10, so they share nobody with each other and **overlap** every Year 10
+/// form class. That last row of nine is what nothing before `V20` could say: no rule can
+/// prove an overlap between an option group and a form class without naming a child, and an
+/// unproved overlap is one the solver is free to ignore.
+fn declare_every_pair(
+    project: &mut Project,
+    school: &mut School,
+    year_nine: &[Uuid],
+    year_ten: &[Uuid],
+    options: &[Uuid],
+) {
+    let forms: Vec<Uuid> = year_nine.iter().chain(year_ten.iter()).copied().collect();
+    for (at, a) in forms.iter().copied().enumerate() {
+        for b in forms[at + 1..].iter().copied() {
+            school.declare_disjoint(project, a, b);
+        }
+    }
+    for (at, option) in options.iter().copied().enumerate() {
+        for other in options[at + 1..].iter().copied() {
+            school.declare_disjoint(project, option, other);
+        }
+        for form in year_nine.iter().copied() {
+            school.declare_disjoint(project, option, form);
+        }
+        for form in year_ten.iter().copied() {
+            school.declare_overlapping(project, option, form);
+        }
+    }
+}
+
+/// The acceptance school's seven room kinds, eleven rooms and twelve teachers.
+///
+/// Split out of [`acceptance`] because the fixture is long and this part of it is a list:
+/// nothing here depends on anything below, and the reader who has come to check the
+/// *curriculum* figures should not have to scroll past the furniture to reach it.
+fn acceptance_facilities(project: &mut Project, school: &mut School) -> RoomKinds {
+    // --- rooms: eleven, of seven kinds -------------------------------------------------
+
+    let hall = school.room_type(project, "Hall");
+    let laboratory = school.room_type(project, "Science Laboratory");
+    let studio = school.room_type(project, "Art Studio");
+    let music_room = school.room_type(project, "Music Room");
+    let workshop = school.room_type(project, "Technology Workshop");
+    let gymnasium = school.room_type(project, "Sports Hall");
+    let general = school.room_type(project, "General Teaching");
+
+    school.room(project, "Main Hall", 0, Some(hall), 120, &[]);
+    school.room(project, "Laboratory 1", 0, Some(laboratory), 32, &[]);
+    school.room(project, "Laboratory 2", 0, Some(laboratory), 32, &[]);
+    school.room(project, "Art Studio", 0, Some(studio), 30, &[]);
+    school.room(project, "Music Room", 0, Some(music_room), 30, &[]);
+    school.room(project, "Technology Workshop", 0, Some(workshop), 30, &[]);
+    school.room(project, "Sports Hall", 0, Some(gymnasium), 60, &[]);
+    for n in 1..=4 {
+        school.room(
+            project,
+            &format!("Classroom {n}"),
+            0,
+            Some(general),
+            32,
+            &[],
+        );
+    }
+
+    // --- teachers: twelve --------------------------------------------------------------
+    // Invented surnames, per `CLAUDE.md` rule 3: every one is a place-like coinage that
+    // belongs to nobody.
+    for family in [
+        "Ashford",     //  0 — Year 9 English
+        "Bramwell",    //  1 — Year 10 English
+        "Calloway",    //  2 — Year 9 Mathematics
+        "Davenant",    //  3 — Year 10 Mathematics
+        "Ellerby",     //  4 — Year 9 Science
+        "Fairhurst",   //  5 — Year 10 Science
+        "Goodliffe",   //  6 — History, both years
+        "Harcourt",    //  7 — Geography, both years
+        "Ingleby",     //  8 — Art, and the Drama option
+        "Jarrow",      //  9 — Music, both years
+        "Kesteven",    // 10 — Physical Education, both years
+        "Lindisfarne", // 11 — Design and Technology, and Personal Development
+    ] {
+        school.teacher(project, family);
+    }
+
+    RoomKinds {
+        hall,
+        laboratory,
+        studio,
+        music_room,
+        workshop,
+        gymnasium,
+    }
+}
+
+/// The acceptance school's room kinds, named so a course plan reads as a curriculum.
+///
+/// `general` is deliberately absent: every course that needs a specialist room names one,
+/// and a course that names none may use **any** bookable room, which is what
+/// `RoomFact::is_candidate_for` already means. A `general` field would invite a plan row to
+/// say `Some(general)` and quietly narrow four classrooms out of eleven rooms for no reason
+/// a school stated.
+struct RoomKinds {
+    hall: Uuid,
+    laboratory: Uuid,
+    studio: Uuid,
+    music_room: Uuid,
+    workshop: Uuid,
+    gymnasium: Uuid,
+}
+
+/// The acceptance school's eleven subjects, twenty courses and fifty-four sections.
+///
+/// Split out of [`acceptance`] for the reason [`acceptance_facilities`] is: the curriculum is
+/// the half a reader checks the figures against, and it should be readable without the rooms
+/// and the roster around it.
+fn acceptance_curriculum(
+    project: &mut Project,
+    school: &mut School,
+    rooms: &RoomKinds,
+    year_nine: &[Uuid],
+    year_ten: &[Uuid],
+    options: &[Uuid],
+) {
+    // --- subjects: eleven ---------------------------------------------------------------
+    let english = school.subject(project, "English");
+    let mathematics = school.subject(project, "Mathematics");
+    let science = school.subject(project, "Science");
+    let history = school.subject(project, "History");
+    let geography = school.subject(project, "Geography");
+    let art = school.subject(project, "Art");
+    let music = school.subject(project, "Music");
+    let physical_education = school.subject(project, "Physical Education");
+    let technology = school.subject(project, "Design and Technology");
+    let drama = school.subject(project, "Drama");
+    let personal_development = school.subject(project, "Personal Development");
+
+    // --- Year 9: nine courses, three sections each, twenty-six periods a class ----------
+    //
+    let year_nine_plan: [CoursePlan; 9] = [
+        (english, "Year 9 English", None, 0, 0, 4),
+        (mathematics, "Year 9 Mathematics", None, 2, 0, 4),
+        (science, "Year 9 Science", Some(rooms.laboratory), 4, 1, 2),
+        (history, "Year 9 History", None, 6, 0, 3),
+        (geography, "Year 9 Geography", None, 7, 0, 3),
+        (art, "Year 9 Art", Some(rooms.studio), 8, 1, 0),
+        (music, "Year 9 Music", Some(rooms.music_room), 9, 0, 2),
+        (
+            physical_education,
+            "Year 9 Physical Education",
+            Some(rooms.gymnasium),
+            10,
+            1,
+            0,
+        ),
+        (
+            technology,
+            "Year 9 Design and Technology",
+            Some(rooms.workshop),
+            11,
+            1,
+            0,
+        ),
+    ];
+
+    // --- Year 10: eight courses, three sections each, twenty-one periods a class --------
+    let year_ten_plan: [CoursePlan; 8] = [
+        (english, "Year 10 English", None, 1, 0, 4),
+        (mathematics, "Year 10 Mathematics", None, 3, 0, 4),
+        (science, "Year 10 Science", Some(rooms.laboratory), 5, 1, 1),
+        (history, "Year 10 History", None, 6, 0, 3),
+        (geography, "Year 10 Geography", None, 7, 0, 2),
+        (music, "Year 10 Music", Some(rooms.music_room), 9, 1, 0),
+        (
+            physical_education,
+            "Year 10 Physical Education",
+            Some(rooms.gymnasium),
+            10,
+            0,
+            2,
+        ),
+        (
+            personal_development,
+            "Year 10 Personal Development",
+            None,
+            11,
+            0,
+            1,
+        ),
+    ];
+
+    teach_year(
+        project,
+        school,
+        &year_nine_plan,
+        year_nine,
+        &["9A", "9B", "9C"],
+    );
+    teach_year(
+        project,
+        school,
+        &year_ten_plan,
+        year_ten,
+        &["10A", "10B", "10C"],
+    );
+
+    // --- the three options: one course, one section and one occurrence each -------------
+    //
+    // One occurrence is deliberate and is the acceptance brief's repair case: scoping a
+    // repair to `Year 10 Art` makes **one** lesson movable and freezes the other hundred
+    // and twenty-five.
+    let option_plan: [(Uuid, &str, Option<Uuid>, usize); 3] = [
+        (art, "Year 10 Art", Some(rooms.studio), 8),
+        (drama, "Year 10 Drama", Some(rooms.hall), 8),
+        (technology, "Year 10 Technology", Some(rooms.workshop), 11),
+    ];
+    for (at, (subject, name, room_type, teacher)) in option_plan.into_iter().enumerate() {
+        let course = school.course(project, subject, name, room_type, None, false);
+        let section = school.section_of(project, course, name, None);
+        let teacher_id = school.teachers[teacher];
+        school.teach(project, section, teacher_id);
+        school.attend(project, section, options[at]);
+        school.occurrences(project, section, 1, 1);
+    }
+}

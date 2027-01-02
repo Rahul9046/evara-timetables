@@ -856,6 +856,7 @@ dependencies = [
 name = "evara-cli"
 version = "0.1.0"
 dependencies = [
+ "calamine",
  "evara-constraints",
  "evara-core",
  "evara-db",

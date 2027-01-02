@@ -91,6 +91,55 @@ pub struct ProjectedDay {
     pub ordinal: u16,
     /// What it is called — display only.
     pub label: String,
+    /// Whether any teaching slot exists on this position.
+    ///
+    /// `false` is a day the grid covers and the school does not teach on — the Saturday and
+    /// Sunday of a school whose `working_days` are Monday to Friday, whose slots
+    /// [`DiagnosticCode::GridCoversNonWorkingDays`] discloses and whose compiled slots are
+    /// non-teaching. Such a day is **dropped from [`applicable_days`]** unless something is
+    /// actually placed on it, in which case it is kept and marked so that a reader is told
+    /// rather than shown a short timetable.
+    pub is_teaching: bool,
+    /// Whether the arrangement places anything on this position.
+    ///
+    /// The only thing that keeps a non-teaching day in the column axis. A saved timetable
+    /// written before the school's week was corrected may hold placements on a day the grid
+    /// no longer teaches on; deleting the column would hide them, which §8 of the MVP
+    /// stabilisation brief forbids — *"surface them as an explicit issue rather than
+    /// silently hiding or deleting them"*.
+    pub has_placements: bool,
+}
+
+/// The day columns a view or an export should actually draw.
+///
+/// # Why this exists, and why it is one function
+///
+/// PR #72 corrected *materialisation* so a weekly grid covers the school's working days, and
+/// corrected the **solver**, which placed nothing on a closed day. It did not correct the
+/// **projection**: `context.cycle_days` is every stored `cycle_day` row, and a weekly cycle
+/// stores all seven (ADR 0017, and the `cycles` record). So the viewer, the workbook, the CSV,
+/// the download dialogue and the printed page all drew a Saturday and a Sunday column that
+/// could never hold anything — five working days presented as a seven-day cycle, and on the
+/// printed page five of eleven A4 pages spent on two permanently empty columns.
+///
+/// The test is *"does any teaching slot exist on this position?"*, which is the one question
+/// that answers it for every cycle kind. A `CUSTOM` six-day rotation across a five-day week is
+/// an ordinary school and is **not** narrowed, because every one of its six positions carries
+/// teaching slots; a `WEEKLY` cycle's Saturday carries none. Nothing here reads a weekday,
+/// which is `CLAUDE.md`'s rule and the reason the predicate is phrased over slots.
+///
+/// The one thing that overrides it is a **placement**. See [`ProjectedDay::has_placements`].
+#[must_use]
+pub fn applicable_days(days: &[ProjectedDay]) -> Vec<ProjectedDay> {
+    let kept: Vec<ProjectedDay> = days
+        .iter()
+        .filter(|day| day.is_teaching || day.has_placements)
+        .cloned()
+        .collect();
+    // A grid with no teaching slot anywhere is a broken grid, not a school with no week, and
+    // a projection of no columns at all is unreadable. Keep what there is and let the
+    // pre-solve findings say what is wrong with it.
+    if kept.is_empty() { days.to_vec() } else { kept }
 }
 
 /// One slot an occurrence occupies.
@@ -211,38 +260,110 @@ pub struct CellLines {
     pub time: String,
 }
 
+/// Which part of a lesson one line of a cell is.
+///
+/// # Why the parts are named rather than merely ordered
+///
+/// [`CellLines::one_line`] joins them and a printed block stacks them, and until M11 those
+/// were two selections of which parts to show: the joined form honoured
+/// [`CellDetail`](CellDetail) and the stacked one showed everything, always. The printed
+/// master grid of the acceptance school therefore carried *"09:35–10:30"* inside every one
+/// of its 126 blocks, under a row header that already said so — a hundred and twenty-six
+/// lines of pure repetition, which is several pages of paper.
+///
+/// Naming the parts is what lets one selection serve both, and what lets a **sheet** say
+/// which of them its own axis already states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum CellPartKind {
+    /// What the lesson is called.
+    Caption,
+    /// The occurrence's own name, where it has one.
+    ActivityName,
+    /// Who teaches it.
+    Teachers,
+    /// Which groups attend.
+    Groups,
+    /// Where it is.
+    Room,
+    /// When it runs.
+    Time,
+}
+
+/// One line of a cell: which part it is, and what it says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CellPart {
+    /// Which part of the lesson this is.
+    pub kind: CellPartKind,
+    /// The text, already joined where the part is a list.
+    pub text: String,
+}
+
 impl CellLines {
+    /// The parts a cell shows at one detail level, in the order they are shown.
+    ///
+    /// **The one selection rule.** [`CellLines::one_line`] is this joined with a middle dot,
+    /// and a printed block is this stacked, so the narrow workbook column and the printed
+    /// page cannot come to show different things at one detail level.
+    ///
+    /// An empty part is dropped here rather than by each caller: a lesson with no teacher
+    /// recorded produces no teacher line, which is not the same as a line that is blank.
+    #[must_use]
+    pub fn parts(&self, detail: CellDetail) -> Vec<CellPart> {
+        let mut out = vec![CellPart {
+            kind: CellPartKind::Caption,
+            text: self.caption.clone(),
+        }];
+        if detail == CellDetail::Full
+            && let Some(name) = self.activity_name.as_deref()
+        {
+            out.push(CellPart {
+                kind: CellPartKind::ActivityName,
+                text: name.to_owned(),
+            });
+        }
+        if detail != CellDetail::Compact {
+            out.push(CellPart {
+                kind: CellPartKind::Teachers,
+                text: self.teachers.join(", "),
+            });
+        }
+        if detail == CellDetail::Full {
+            out.push(CellPart {
+                kind: CellPartKind::Groups,
+                text: self.groups.join(", "),
+            });
+        }
+        if detail != CellDetail::Compact
+            && let Some(room) = self.room.as_deref()
+        {
+            out.push(CellPart {
+                kind: CellPartKind::Room,
+                text: room.to_owned(),
+            });
+        }
+        if detail == CellDetail::Full {
+            out.push(CellPart {
+                kind: CellPartKind::Time,
+                text: self.time.clone(),
+            });
+        }
+        out.retain(|part| !part.text.is_empty());
+        out
+    }
+
     /// The whole caption on one line, at the detail asked for.
     ///
     /// What a CSV field and a narrow workbook column use; the structured fields are what the
     /// printed page and a wide cell use. One implementation, four consumers.
     #[must_use]
     pub fn one_line(&self, detail: CellDetail) -> String {
-        let teachers = self.teachers.join(", ");
-        let groups = self.groups.join(", ");
-        let mut parts: Vec<&str> = vec![self.caption.as_str()];
-        if detail == CellDetail::Full
-            && let Some(name) = self.activity_name.as_deref()
-        {
-            parts.push(name);
-        }
-        if detail != CellDetail::Compact {
-            parts.push(teachers.as_str());
-        }
-        if detail == CellDetail::Full {
-            parts.push(groups.as_str());
-        }
-        if detail != CellDetail::Compact
-            && let Some(room) = self.room.as_deref()
-        {
-            parts.push(room);
-        }
-        if detail == CellDetail::Full {
-            parts.push(self.time.as_str());
-        }
-        parts
+        self.parts(detail)
             .into_iter()
-            .filter(|part| !part.is_empty())
+            .map(|part| part.text)
             .collect::<Vec<_>>()
             .join(" \u{b7} ")
     }
@@ -272,6 +393,29 @@ pub struct ProjectedLesson {
     pub group_ids: Vec<Uuid>,
     /// Their names, in the same order.
     pub groups: Vec<String>,
+    /// Every group for which *this lesson is part of that group's own week*.
+    ///
+    /// [`group_ids`](Self::group_ids) closed **downwards** through `parent_group_id`: each
+    /// attending group together with every transitive descendant of it. So a lesson taught to
+    /// *Year 9* is in the week of `9A`, `9B` and `9C`, which is what a school means when it
+    /// puts a year-group lecture on the timetable.
+    ///
+    /// # Why downwards and not upwards
+    ///
+    /// The parent edge is the school's assertion that the child is *part of* the parent
+    /// (ADR 0035), so everything the parent attends, the child attends. The converse is
+    /// false, and taking it would be an invention: a lesson taught to `9-Mat-1` is attended
+    /// by a third of Year 9, and putting it in Year 9's grid would present one set's lesson
+    /// as the cohort's.
+    ///
+    /// # Why it is resolved here rather than at lay-out time
+    ///
+    /// `in_scope` is documented as the one definition of membership and is a pure function of
+    /// a lesson and a scope. The hierarchy lives in the compiled `Problem`, which lay-out does
+    /// not hold; resolving it once, here, keeps the predicate pure and keeps the closure off
+    /// the inner loop. It is the same reason a lesson carries `teachers` as well as
+    /// `teacher_ids`.
+    pub audience_ids: Vec<Uuid>,
     /// The room booked, where one was.
     pub room_id: Option<Uuid>,
     /// Its label, where the label set holds it.
@@ -316,6 +460,24 @@ pub struct ProjectedLesson {
 pub enum ScopeKind {
     /// One class section's own timetable.
     Section,
+    /// One **student group**'s whole week.
+    ///
+    /// # Why this is not the same thing as a section
+    ///
+    /// A `Section` grid is one course taught to one audience — *Year 9 Mathematics 9A*. A
+    /// school asking for "9A's timetable" means every subject 9A is taught, which is a
+    /// different projection over the same arrangement: the acceptance walkthrough's Classes
+    /// export produced 54 worksheets, one per subject-section, and not one of them was a
+    /// timetable a child in 9A could be handed.
+    ///
+    /// Membership is *containment*, not name matching: a lesson is in `G`'s grid when its
+    /// audience names `G` **or any ancestor of `G`**, because `parent_group_id` is the
+    /// school's assertion that `G` is part of that group (ADR 0035 §"Two things nothing
+    /// enforces"). A lesson taught to *Year 9* is therefore in 9A's week, which is what a
+    /// school means by an assembly or a year-group lecture. It is **not** taken downwards:
+    /// a lesson taught to `9-Mat-1` is not attended by all of `9A`, and inventing that would
+    /// be exactly the fabricated elective membership §5 of the stabilisation brief forbids.
+    Group,
     /// One teacher's load.
     Teacher,
     /// One room's bookings.
@@ -712,13 +874,28 @@ pub fn project(input: ProjectionInput<'_>) -> TimetableProjection {
     } = input;
     let context = &problem.context;
 
-    let days: Vec<ProjectedDay> = context
+    // Which positions the grid actually teaches on. One pass over the slots rather than a
+    // lookup per day: `is_teaching` is a compiled fact on the slot (ADR 0033 §4), and PR #72
+    // is what makes it false for a stored slot on a day the school does not work.
+    let mut teaches_on: BTreeSet<u16> = BTreeSet::new();
+    for slot in &problem.timeslots {
+        if slot.is_teaching
+            && let Some(day) = context.cycle_days.get(slot.cycle_day.get())
+        {
+            teaches_on.insert(day.ordinal);
+        }
+    }
+
+    let mut days: Vec<ProjectedDay> = context
         .cycle_days
         .iter()
         .map(|day| ProjectedDay {
             cycle_day_id: day.id,
             ordinal: day.ordinal,
             label: day.label.clone(),
+            is_teaching: teaches_on.contains(&day.ordinal),
+            // Filled below, once the arrangement has been read.
+            has_placements: false,
         })
         .collect();
 
@@ -754,6 +931,7 @@ pub fn project(input: ProjectionInput<'_>) -> TimetableProjection {
 
     let sections = labels.section_index();
     let rooms = labels.room_index();
+    let descendants = group_descendants(problem);
 
     let mut lessons: Vec<ProjectedLesson> = Vec::new();
     for (ix, fact) in problem.activities.iter().enumerate() {
@@ -847,6 +1025,16 @@ pub fn project(input: ProjectionInput<'_>) -> TimetableProjection {
             teachers: teacher_names,
             group_ids: groups.iter().map(|g| g.id).collect(),
             groups: group_names,
+            audience_ids: {
+                let mut reached: BTreeSet<Uuid> = BTreeSet::new();
+                for group in &groups {
+                    reached.insert(group.id);
+                    if let Some(below) = descendants.get(&group.id) {
+                        reached.extend(below.iter().copied());
+                    }
+                }
+                reached.into_iter().collect()
+            },
             room_id,
             room,
             schedule_id: schedule.id,
@@ -864,6 +1052,17 @@ pub fn project(input: ProjectionInput<'_>) -> TimetableProjection {
 
     let scopes = build_scopes(problem, labels, &lessons);
 
+    // A day the grid no longer teaches on but the arrangement still uses is **kept**, and the
+    // flag is what lets every consumer say so. See `ProjectedDay::has_placements`.
+    let placed_on: BTreeSet<u16> = lessons
+        .iter()
+        .flat_map(|lesson| lesson.occupies.iter().map(|cell| cell.day_ordinal))
+        .collect();
+    for day in &mut days {
+        day.has_placements = placed_on.contains(&day.ordinal);
+    }
+    let days = applicable_days(&days);
+
     TimetableProjection {
         school_name: context.school.name.clone(),
         cycle_name: context.cycle.name.clone(),
@@ -874,6 +1073,37 @@ pub fn project(input: ProjectionInput<'_>) -> TimetableProjection {
         scopes,
         has_enrolments: labels.has_enrolments(),
     }
+}
+
+/// Every group's transitive descendants through `parent_group_id`.
+///
+/// One pass up from each group rather than a recursive walk down from each: the edge stored
+/// is the *child's*, so walking upwards visits each group once per level of its own depth and
+/// the whole map costs `O(groups x depth)`. The repository bounds depth at
+/// `MAX_GROUP_DEPTH = 64` and refuses a cycle, but this walk does not trust that — a
+/// corrupted parent chain must not hang a projection — so it stops after 64 steps and leaves
+/// the remaining ancestors unreached, which narrows a grid rather than failing to draw one.
+fn group_descendants(problem: &Problem) -> BTreeMap<Uuid, BTreeSet<Uuid>> {
+    /// The repository's own bound (`repo/people.rs`), restated as a termination guarantee.
+    const MAX_DEPTH: usize = 64;
+
+    let mut map: BTreeMap<Uuid, BTreeSet<Uuid>> = BTreeMap::new();
+    for group in &problem.groups {
+        let mut at = group.parent;
+        let mut steps = 0;
+        while let Some(ix) = at {
+            if steps >= MAX_DEPTH {
+                break;
+            }
+            let Some(ancestor) = problem.groups.get(ix.get()) else {
+                break;
+            };
+            map.entry(ancestor.id).or_default().insert(group.id);
+            at = ancestor.parent;
+            steps += 1;
+        }
+    }
+    map
 }
 
 /// Every grid a reader can select, in a deterministic order.
@@ -900,6 +1130,7 @@ fn build_scopes(
     let mut by_section: BTreeMap<Uuid, usize> = BTreeMap::new();
     let mut by_teacher: BTreeMap<Uuid, usize> = BTreeMap::new();
     let mut by_room: BTreeMap<Uuid, usize> = BTreeMap::new();
+    let mut by_group: BTreeMap<Uuid, usize> = BTreeMap::new();
     for lesson in lessons {
         *by_section.entry(lesson.section_id).or_default() += 1;
         for teacher in &lesson.teacher_ids {
@@ -907,6 +1138,12 @@ fn build_scopes(
         }
         if let Some(room) = lesson.room_id {
             *by_room.entry(room).or_default() += 1;
+        }
+        // `audience_ids`, not `group_ids`, and it is already deduplicated — so a lesson
+        // taught to a cohort is counted once in each of its classes' weeks, and a lesson
+        // naming a group twice is not counted twice.
+        for group in &lesson.audience_ids {
+            *by_group.entry(*group).or_default() += 1;
         }
     }
 
@@ -932,6 +1169,26 @@ fn build_scopes(
             name: label.map_or_else(|| section.name.clone(), |l| l.short.clone()),
             secondary: label.map(|l| l.course.clone()),
             lesson_count: by_section.get(&section.id).copied().unwrap_or(0),
+            roster_derived: false,
+        });
+    }
+
+    // Student groups, in the loader's interning order. A group that attends nothing still
+    // gets a scope: *"9-DT has no lessons"* is a real answer to *"show me 9-DT's week"*, and
+    // omitting it would make the absence look like a missing feature rather than a missing
+    // lesson. The secondary line names the parent, which is what tells `9A` under
+    // *Year 9 Classes* apart from `9A` under *Year 9 Tutor Groups*.
+    for group in &problem.groups {
+        let parent = group
+            .parent
+            .and_then(|ix| problem.groups.get(ix.get()))
+            .map(|p| p.name.clone());
+        scopes.push(ProjectionScope {
+            kind: ScopeKind::Group,
+            id: Some(group.id),
+            name: group.name.clone(),
+            secondary: parent,
+            lesson_count: by_group.get(&group.id).copied().unwrap_or(0),
             roster_derived: false,
         });
     }
@@ -1078,6 +1335,9 @@ pub fn in_scope_indexed(
     match (scope.kind, scope.id) {
         (ScopeKind::Master, _) => true,
         (ScopeKind::Section, Some(id)) => lesson.section_id == id,
+        // Containment, resolved once at projection time. See `ProjectedLesson::audience_ids`
+        // for why the closure is downwards and why it is not taken here.
+        (ScopeKind::Group, Some(id)) => lesson.audience_ids.contains(&id),
         (ScopeKind::Teacher, Some(id)) => lesson.teacher_ids.contains(&id),
         (ScopeKind::Room, Some(id)) => lesson.room_id == Some(id),
         // Explicit enrolment and nothing else. Never a group's membership, never a group's

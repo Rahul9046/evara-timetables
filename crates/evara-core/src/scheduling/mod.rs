@@ -117,7 +117,8 @@ pub use outcome::{
     UnverifiedCounts,
 };
 pub use overlap::{
-    Contradiction, GroupMembers, OverlapOutcome, StudentMask, evaluate as evaluate_overlap,
+    Contradiction, DeclaredRelation, DeclaredRelations, GroupMembers, OverlapOutcome, StudentMask,
+    evaluate as evaluate_overlap, evaluate_declared as evaluate_overlap_declared,
 };
 pub use placement::{Assignment, Placement, PlacementSpan};
 pub use population::{

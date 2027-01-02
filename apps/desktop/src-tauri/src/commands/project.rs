@@ -469,13 +469,24 @@ pub fn project_create(state: State<'_, AppState>, path: PathBuf) -> CommandResul
 /// Opens an existing project.
 #[tauri::command]
 pub fn project_open(state: State<'_, AppState>, path: PathBuf) -> CommandResult<ProjectView> {
+    open_project_state(&state, &path)
+}
+
+/// The body of [`project_open`], over a plain `&AppState`.
+///
+/// The seam `transfer.rs` established: a `#[tauri::command]` cannot be called from a
+/// test, and the acceptance workflow has to drive the real one rather than a copy.
+pub(crate) fn open_project_state(
+    state: &AppState,
+    path: &std::path::Path,
+) -> CommandResult<ProjectView> {
     state.generations.clear();
     state.edits.clear();
     state.repairs.clear();
     state.transfers.clear();
     state.epoch.bump();
-    let mut workspace = lock(&state)?;
-    Ok(workspace.open_project(&path)?.into())
+    let mut workspace = lock_state(state)?;
+    Ok(workspace.open_project(path)?.into())
 }
 
 /// Closes the open project, releasing its database connection.
@@ -483,6 +494,14 @@ pub fn project_open(state: State<'_, AppState>, path: PathBuf) -> CommandResult<
 /// Returns whether anything was open, so closing twice is not an error.
 #[tauri::command]
 pub fn project_close(state: State<'_, AppState>) -> CommandResult<bool> {
+    close_project_state(&state)
+}
+
+/// The body of [`project_close`], over a plain `&AppState`.
+///
+/// The seam `transfer.rs` established: a `#[tauri::command]` cannot be called from a
+/// test, and the acceptance workflow has to drive the real one rather than a copy.
+pub(crate) fn close_project_state(state: &AppState) -> CommandResult<bool> {
     // The import session names a school of the project being closed, so it cannot survive
     // it. Cleared first: a failure to take the lock must not leave a session pointing at a
     // project that is already gone.
@@ -495,7 +514,7 @@ pub fn project_close(state: State<'_, AppState>) -> CommandResult<bool> {
     state.repairs.clear();
     state.transfers.clear();
     state.epoch.bump();
-    let mut workspace = lock(&state)?;
+    let mut workspace = lock_state(state)?;
     Ok(workspace.close_project())
 }
 

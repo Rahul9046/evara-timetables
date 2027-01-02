@@ -8,7 +8,7 @@
 //! campus file — a school can export, edit two cells, and import, and be certain the other
 //! four hundred rows are inert.
 //!
-//! It is asserted **for every one of the thirty kinds**, over a school that holds at least
+//! It is asserted **for every one of the thirty-one kinds**, over a school that holds at
 //! one of each, using the real workbook writer and the real parser rather than imitations of
 //! either. A per-kind spot check would prove nothing about the kind somebody adds next.
 //!
@@ -70,7 +70,7 @@ impl Populated {
     /// Builds the school. Every code here is synthetic — `CLAUDE.md` rule 3.
     #[expect(
         clippy::too_many_lines,
-        reason = "one school, built once, with one record of each of thirty kinds; splitting \
+        reason = "one school, built once, with one record of each of thirty-one kinds; splitting \
                   it into groups would hide the order the references have to be created in, \
                   which is the thing a reader of this fixture needs most"
     )]
@@ -349,6 +349,36 @@ impl Populated {
                 student_id: student,
             })
             .expect("membership");
+
+        // A second group and the pair answered, so `GroupOverlaps` has something to export.
+        // `V20`'s shape: an option set that draws from the form class, which is the one
+        // statement no arrangement of parents can make.
+        let option_set = this
+            .db()
+            .people()
+            .create_student_group(&StudentGroupInput {
+                school_id: school,
+                name: "Year 9 Art".to_owned(),
+                code: Some("9-ART".to_owned()),
+                kind: GroupKind::ElectiveSet,
+                year_level_id: Some(year_level),
+                parent_group_id: None,
+                size: Some(18),
+                campus_id: Some(campus),
+                children_are_disjoint: None,
+            })
+            .expect("an option set")
+            .id;
+        this.db()
+            .people()
+            .declare_group_relationship(
+                school,
+                group,
+                option_set,
+                crate::repo::people::DeclaredRelation::Overlaps,
+                Some("Art draws from 9A"),
+            )
+            .expect("a pairwise declaration");
 
         // --- the lessons ----------------------------------------------------------------
         let maths = this.course(

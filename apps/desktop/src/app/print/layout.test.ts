@@ -94,6 +94,24 @@ describe("grouping the day axis", () => {
     expect(dayGroups(days(16)).map((g) => g.days.length)).toEqual([4, 4, 4, 4]);
   });
 
+  it("draws a Monday-to-Friday school as one table, not two", () => {
+    // The MVP acceptance finding, and the reason it was two tables: a weekly cycle stores
+    // all seven weekdays (ADR 0017), the projection drew all seven, and a seven-day axis
+    // balances to 4 + 3 — *Monday to Thursday*, then *Friday to Sunday*, five pages of which
+    // were Friday beside two permanently empty columns.
+    //
+    // The projection narrows the axis to the days the grid holds teaching slots on, so
+    // the five-day school reaching this function is one group and one table. Asserted here
+    // because it is the pagination consequence of a change made in Rust, and this is the
+    // function that would have to be revisited if the narrowing were ever undone.
+    const week = dayGroups(days(5));
+    expect(week.length).toBe(1);
+    expect(week[0]?.isWhole).toBe(true);
+    // And the seven-day axis still splits, because a school that really does teach a
+    // seven-day cycle has not been narrowed and must still paginate.
+    expect(dayGroups(days(7)).length).toBe(2);
+  });
+
   it("conserves every day, exactly once, in the axis's own order", () => {
     // The property that makes grouping pagination rather than filtering. Checked over every
     // width rather than at one, because an off-by-one in the balance arithmetic would lose a

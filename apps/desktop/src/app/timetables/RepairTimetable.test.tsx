@@ -37,6 +37,7 @@ const repairScopes = vi.fn();
 const repairPreflight = vi.fn();
 const startRepair = vi.fn();
 const repairResult = vi.fn();
+const repairStatus = vi.fn();
 const cancelRepair = vi.fn();
 const discardRepair = vi.fn();
 const applyRepair = vi.fn();
@@ -53,6 +54,7 @@ vi.mock("../../ipc/repair", async (importOriginal) => ({
   repairPreflight: (...args: unknown[]) => repairPreflight(...args),
   startRepair: (...args: unknown[]) => startRepair(...args),
   repairResult: (...args: unknown[]) => repairResult(...args),
+  repairStatus: (...args: unknown[]) => repairStatus(...args),
   cancelRepair: (...args: unknown[]) => cancelRepair(...args),
   discardRepair: (...args: unknown[]) => discardRepair(...args),
   applyRepair: (...args: unknown[]) => applyRepair(...args),
@@ -155,6 +157,23 @@ function mount(over: Partial<Parameters<typeof RepairTimetable>[0]> = {}) {
   );
 }
 
+/**
+ * Waits for the scope list to be **on screen**, which is not the same as waiting for the
+ * read that produces it.
+ *
+ * Every case below used to do `await waitFor(() => expect(repairScopes).toHaveBeenCalled())`
+ * and then read a radio synchronously. `repairScopes` having been *called* says nothing
+ * about its promise having resolved or React having rendered the result, so the two are
+ * separated only by however long the next microtask takes — which is nothing on an idle
+ * machine and enough to fail under load. One of these failed exactly that way while the
+ * Rust workspace tests were compiling.
+ *
+ * Waiting for the thing the test is about to click is both shorter and correct.
+ */
+async function scopeList(name: RegExp = /Whole timetable/) {
+  return await screen.findByRole("radio", { name });
+}
+
 /** One finding, with every field the generated type requires. */
 function finding(detail: string) {
   return {
@@ -198,19 +217,30 @@ beforeEach(() => {
   repairPreflight.mockResolvedValue(preflight());
   onRepairProgress.mockResolvedValue(() => undefined);
   onRepairFinished.mockResolvedValue(() => undefined);
+  // A run that is still going. The tests that finish one override this; the ones that do not
+  // need the poll to answer something, because `phase` is authoritative and an unmocked
+  // status read would raise the lost-sight banner in every test.
+  repairStatus.mockResolvedValue({
+    runId: "run",
+    phase: "running",
+    placed: 0,
+    total: 12,
+    steps: 0,
+    cancelRequested: false,
+  });
 });
 
 describe("choosing a scope", () => {
   it("says the repair makes a new timetable and leaves the original alone", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+    await scopeList();
     expect(screen.getByText(/makes a/i).textContent).toMatch(/new/i);
     expect(screen.getByText(/left exactly as it is/i)).toBeTruthy();
   });
 
   it("defaults no scope, so Repair is unavailable until one is chosen", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+    await scopeList();
 
     expect(screen.getByRole("button", { name: "Repair" })).toHaveProperty("disabled", true);
     expect(repairPreflight).not.toHaveBeenCalled();
@@ -234,7 +264,7 @@ describe("choosing a scope", () => {
       ]),
     );
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+    await scopeList();
 
     const group = screen.getByRole("radiogroup");
     expect(within(group).getAllByRole("radio")).toHaveLength(2);
@@ -252,7 +282,7 @@ describe("choosing a scope", () => {
       ]),
     );
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+    await scopeList();
 
     const first = screen.getByRole("radio", { name: /Whole timetable/ });
     await userEvent.click(first);
@@ -279,8 +309,7 @@ describe("choosing a scope", () => {
       ]),
     );
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Day 1/ }));
+    await userEvent.click(await scopeList(/Day 1/));
 
     // Stated before Repair is pressed, not discovered in the diff afterwards.
     await waitFor(() =>
@@ -292,8 +321,7 @@ describe("choosing a scope", () => {
 
   it("always warns that lessons outside the scope will not move", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(screen.getByText(/will not move/i)).toBeTruthy());
   });
 });
@@ -315,8 +343,7 @@ describe("the pre-flight", () => {
       }),
     );
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
 
     await waitFor(() =>
       expect(screen.getByText(/no longer in the bell schedule/i)).toBeTruthy(),
@@ -341,8 +368,7 @@ describe("the pre-flight", () => {
       }),
     );
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
 
     await waitFor(() => expect(screen.getByText(/double-booked/i)).toBeTruthy());
     // Reported, and labelled as not the repair's doing -- but not a bar to running it.
@@ -354,8 +380,7 @@ describe("the pre-flight", () => {
 describe("the preview", () => {
   it("says the attempt made no changes, never that nothing could be improved", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
 
     await finishWith(result());
@@ -373,8 +398,7 @@ describe("the preview", () => {
 
   it("labels a pre-existing violation as not the repair's doing and still offers Apply", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
 
     await finishWith(
@@ -401,8 +425,7 @@ describe("the preview", () => {
 
   it("offers a separate repair rather than widening this one", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
 
     await finishWith(
@@ -431,8 +454,7 @@ describe("the preview", () => {
 
   it("names a limit rather than presenting it as a conclusion", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
 
     await finishWith(
@@ -449,8 +471,7 @@ describe("the preview", () => {
 
   it("shows every change as a word as well as a tint", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
 
     await finishWith(
@@ -502,8 +523,7 @@ describe("the preview", () => {
 
   it("separates what the scope could not place from what it never attempted", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
 
     await finishWith(
@@ -563,8 +583,7 @@ describe("applying", () => {
       entries: 12,
     });
     mount({ onApplied });
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await finishWith(result());
 
@@ -581,8 +600,7 @@ describe("applying", () => {
 
   it("refuses to apply without a name", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await finishWith(result());
 
@@ -595,8 +613,7 @@ describe("applying", () => {
 
   it("does not offer Apply for a result the backend will not accept", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await finishWith(
       result({}, { notApplyable: "the repair was cancelled, so there is nothing to apply" }),
@@ -616,8 +633,7 @@ describe("applying", () => {
       message: "the arrangement was edited since the repair began",
     });
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await finishWith(result());
     await userEvent.click(screen.getByRole("button", { name: /Apply as a new timetable/i }));
@@ -634,8 +650,7 @@ describe("applying", () => {
       message: "a scheduling input moved since the problem was compiled",
     });
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await finishWith(result());
     await userEvent.click(screen.getByRole("button", { name: /Apply as a new timetable/i }));
@@ -652,8 +667,7 @@ describe("applying", () => {
         "the repair changed 2 placement(s) outside the scope it was given, so it was not saved",
     });
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await finishWith(result());
     await userEvent.click(screen.getByRole("button", { name: /Apply as a new timetable/i }));
@@ -668,8 +682,7 @@ describe("applying", () => {
   it("discards the session when the user leaves", async () => {
     const onDone = vi.fn();
     mount({ onDone });
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await finishWith(result());
 
@@ -683,8 +696,7 @@ describe("cancelling", () => {
   it("is honest that cancelling is a request", async () => {
     startRepair.mockResolvedValue({ runId: "run", movable: 12, frozen: 0 });
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await userEvent.click(screen.getByRole("button", { name: "Repair" }));
 
@@ -699,13 +711,194 @@ describe("cancelling", () => {
   it("announces progress in a live region", async () => {
     startRepair.mockResolvedValue({ runId: "run", movable: 12, frozen: 0 });
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await userEvent.click(screen.getByRole("button", { name: "Repair" }));
 
     await waitFor(() => expect(screen.getByRole("progressbar")).toBeTruthy());
     const live = document.querySelector('[aria-live="polite"]');
     expect(live).not.toBeNull();
+  });
+});
+
+describe("a run that finishes before anybody is listening", () => {
+  /**
+   * The defect, and the reason this screen now polls.
+   *
+   * `repair_start` spawns its worker before it returns the `runId` this screen needs in order
+   * to subscribe to that run, so a repair of one movable occurrence — the MVP acceptance
+   * scope exactly: *Year 10 Art 10-ART, 1 lesson may move, 125 frozen* — finishes and emits
+   * `repair://finished` before any listener exists. PR #72 diagnosed and fixed this class of
+   * defect for generation; repair was left with it.
+   *
+   * Every one of these mounts a screen whose finished event **never fires**, which is exactly
+   * what a client that subscribed too late experiences.
+   */
+  function neverFires() {
+    onRepairFinished.mockImplementation(async () => () => undefined);
+    onRepairProgress.mockImplementation(async () => () => undefined);
+  }
+
+  it("reaches its result through the status poll, with no event at all", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      neverFires();
+      startRepair.mockResolvedValue({ runId: "run", movable: 1, frozen: 125 });
+      repairResult.mockResolvedValue(result());
+      // The backend has already finished by the time the first poll lands.
+      repairStatus.mockResolvedValue({
+        runId: "run",
+        phase: "finished",
+        placed: 1,
+        total: 1,
+        steps: 1,
+        cancelRequested: false,
+      });
+
+      mount();
+      await userEvent.click(await scopeList());
+      await userEvent.click(screen.getByRole("button", { name: "Repair" }));
+
+      await waitFor(() => expect(repairStatus).toHaveBeenCalled());
+      await waitFor(() => expect(repairResult).toHaveBeenCalledWith("run"));
+      // And the screen has actually left the running state rather than merely having read
+      // the result: a spinner over a finished repair is the defect, not the fetch.
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: /Cancel this repair/ })).toBeNull(),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads the finished run once, even when the event and the poll both notice it", async () => {
+    // Both routes call `collect`. A second read would re-enter a session the first has
+    // already moved the screen off, which is why the guard exists.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      startRepair.mockResolvedValue({ runId: "run", movable: 1, frozen: 125 });
+      repairResult.mockResolvedValue(result());
+      repairStatus.mockResolvedValue({
+        runId: "run",
+        phase: "finished",
+        placed: 1,
+        total: 1,
+        steps: 1,
+        cancelRequested: false,
+      });
+      let fire: (() => void) | null = null;
+      onRepairFinished.mockImplementation(async (_runId, handler) => {
+        fire = () => handler({ runId: "run", epoch: 0, hasResult: true });
+        return () => undefined;
+      });
+
+      mount();
+      await userEvent.click(await scopeList());
+      await userEvent.click(screen.getByRole("button", { name: "Repair" }));
+      await waitFor(() => expect(fire).not.toBeNull());
+      await act(async () => {
+        fire?.();
+      });
+
+      await waitFor(() => expect(repairResult).toHaveBeenCalled());
+      // A few more ticks, so the poll has every chance to read it a second time.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(repairResult).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps following a run whose status read failed, and says it has lost sight of it", async () => {
+    // A failed poll is not evidence the repair failed. Going quietly idle would both abandon
+    // a live repair and look exactly like success.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      neverFires();
+      startRepair.mockResolvedValue({ runId: "run", movable: 1, frozen: 125 });
+      repairStatus.mockRejectedValue(new Error("the workspace is busy"));
+
+      mount();
+      await userEvent.click(await scopeList());
+      await userEvent.click(screen.getByRole("button", { name: "Repair" }));
+
+      await waitFor(() => expect(screen.getByText(/lost sight of this repair/i)).toBeTruthy());
+      // Still running, still cancellable: the screen has not given up on it.
+      expect(screen.getByRole("button", { name: /Cancel this repair/ })).toBeTruthy();
+      expect(repairResult).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("finding one scope among many", () => {
+  /** `n` class sections plus a teacher and a room, which is the acceptance campus in shape. */
+  function manyScopes() {
+    const sections = Array.from({ length: 54 }, (_, at) =>
+      option({
+        scope: { kind: "classSection", sectionId: `cs-${at}` },
+        key: "classSection",
+        label: at === 9 ? "Year 10 Art 10-ART" : `Year 9 Subject ${at}`,
+        movable: 1,
+        frozen: 125,
+      }),
+    );
+    return scopes([
+      option(),
+      ...sections,
+      option({ scope: { kind: "teacher", teacherId: "t1" }, key: "teacher", label: "T. Ahmed" }),
+      option({ scope: { kind: "room", roomId: "r1" }, key: "room", label: "Laboratory 2" }),
+    ]);
+  }
+
+  it("offers no filter for a short list", async () => {
+    repairScopes.mockResolvedValue(scopes([option()]));
+    mount();
+    await scopeList();
+    // A control in the way of a two-row list is worse than no control.
+    expect(screen.queryByRole("searchbox")).toBeNull();
+  });
+
+  it("narrows a long list by name, and says how much it is hiding", async () => {
+    repairScopes.mockResolvedValue(manyScopes());
+    mount();
+    await scopeList();
+    expect(screen.getAllByRole("radio").length).toBe(57);
+
+    await userEvent.type(screen.getByRole("searchbox"), "10-ART");
+    await waitFor(() => {
+      // The match, and the whole-timetable scope which is never filtered away.
+      expect(screen.getAllByRole("radio").length).toBe(2);
+    });
+    expect(screen.getByRole("radio", { name: /Year 10 Art 10-ART/ })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("2 of 57");
+  });
+
+  it("narrows by the kind as well as the name", async () => {
+    // Somebody looking for one scope out of eighty knows the name or the kind, and should
+    // not have to know which.
+    repairScopes.mockResolvedValue(manyScopes());
+    mount();
+    await scopeList();
+
+    await userEvent.type(screen.getByRole("searchbox"), "room");
+    await waitFor(() => expect(screen.getAllByRole("radio").length).toBe(2));
+    expect(screen.getByRole("radio", { name: /Laboratory 2/ })).toBeTruthy();
+  });
+
+  it("keeps the whole-timetable scope reachable whatever is typed", async () => {
+    // It is what somebody reaches for when a search has failed, so hiding it behind a
+    // cleared box is the one way this control could make the screen worse.
+    repairScopes.mockResolvedValue(manyScopes());
+    mount();
+    await scopeList();
+
+    await userEvent.type(screen.getByRole("searchbox"), "zzzz no such thing");
+    await waitFor(() =>
+      expect(screen.getByRole("radio", { name: /Whole timetable/ })).toBeTruthy(),
+    );
   });
 });

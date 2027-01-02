@@ -65,6 +65,7 @@ import type {
   ConstraintConfiguredView,
   ConstraintInstance,
   ConstraintOverview,
+  ConstraintRecommendationView,
   ConstraintRuleStatus,
   ConstraintRuleView,
   ConstraintScopeEntry,
@@ -74,7 +75,9 @@ import type {
 } from "@evara/domain";
 
 import {
+  applyConstraintRecommendation,
   constraintOverview,
+  constraintRecommendation,
   constraintScopeOrphans,
   deleteConstraint,
 } from "../../ipc/constraints";
@@ -156,6 +159,9 @@ function Area(props: { school: School }) {
   const [termId, setTermId] = useState<string | null>(null);
   const [terms, setTerms] = useState<readonly Term[]>([]);
   const [overview, setOverview] = useState<ConstraintOverview | null>(null);
+  const [recommendation, setRecommendation] = useState<ConstraintRecommendationView | null>(
+    null,
+  );
   const [orphans, setOrphans] = useState<readonly ConstraintScopeEntry[]>([]);
   const [subjectChoices, setSubjectChoices] = useState<readonly Choice[]>([]);
   const [periodChoices, setPeriodChoices] = useState<readonly Choice[]>([]);
@@ -273,6 +279,41 @@ function Area(props: { school: School }) {
     };
   }, [school.id, nonce]);
 
+  // What Evara suggests, and what applying it would change. Its own read rather than a
+  // field on the overview: the overview answers "what is in force" and this answers "what
+  // is not and probably should be", and a screen that conflated them would have to explain
+  // why a rule appears twice. Guarded against a stale response like every other read here.
+  useEffect(() => {
+    let live = true;
+    setRecommendation(null);
+    constraintRecommendation(school.id)
+      .then((found) => {
+        if (live) setRecommendation(found);
+      })
+      .catch(() => {
+        // A recommendation nobody can read is not an error the screen should shout about:
+        // everything below still works, and the panel simply does not appear.
+        if (live) setRecommendation(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [school.id, nonce]);
+
+  const applyRecommendation = useCallback(() => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    applyConstraintRecommendation(school.id, termId)
+      // The returned view is deliberately **not** written into state. `reload` re-reads both
+      // the overview and the recommendation, and two writers for one fact is a race the
+      // stale-response guard above does not cover: the slower of the two would win. The
+      // command returns it because a caller that is not this screen wants it.
+      .then(() => reload())
+      .catch((e: unknown) => setError(describeSetupError(e)))
+      .finally(() => setBusy(false));
+  }, [busy, reload, school.id, termId]);
+
   const confirmDelete = useCallback(() => {
     if (pendingDelete === null || busy) return;
     const row = pendingDelete.instance;
@@ -368,6 +409,55 @@ function Area(props: { school: School }) {
                   </li>
                 ))}
               </ul>
+            </Panel>
+          )}
+
+          {recommendation !== null && recommendation.rules.length > 0 && (
+            <Panel
+              title="What most schools switch on"
+              note={
+                "Evara ships these switched off, because turning a rule on changes the " +
+                "timetable a school generates and nobody should have that decided for " +
+                "them. They are the three it suggests, and applying them writes exactly " +
+                "the rows you could type below — nothing is hidden and anything already " +
+                "configured is left alone."
+              }
+            >
+              <ul className="constraintRecommendation">
+                {recommendation.rules.map((rule) => (
+                  <li key={rule.typeKey}>
+                    <div className="recommendedRule">
+                      <span className="recommendedName">{rule.name}</span>
+                      <span className="recommendedWeight">
+                        {rule.level} · weight {rule.weight}
+                      </span>
+                    </div>
+                    <p className="muted">{rule.why}</p>
+                    {rule.alreadyConfigured && (
+                      <p className="recommendedHeld">
+                        Already configured for this school. Applying leaves it as it is.
+                      </p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {recommendation.wouldAdd > 0 ? (
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy}
+                    onClick={applyRecommendation}
+                  >
+                    Switch on {recommendation.wouldAdd}{" "}
+                    {recommendation.wouldAdd === 1 ? "rule" : "rules"}
+                  </button>
+                </div>
+              ) : (
+                <p className="muted">
+                  Every suggested rule is already configured for this school.
+                </p>
+              )}
             </Panel>
           )}
 

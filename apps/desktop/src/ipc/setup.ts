@@ -56,6 +56,7 @@ import type {
   DepartmentDependents,
   DepartmentInput,
   GridPreview,
+  GroupRelationshipOverview,
   LogoLimits,
   MaterialisationPlan,
   MaterialisationRequest,
@@ -88,6 +89,7 @@ import type {
   StudentGroupInput,
   StudentGroupMember,
   StudentGroupMemberInput,
+  StudentGroupOverlap,
   StudentInSchool,
   StudentInput,
   Subject,
@@ -1191,6 +1193,56 @@ export function countGroupMembers(studentGroupId: string): Promise<number> {
 /** Every group one student belongs to. */
 export function listGroupsForStudent(studentId: string): Promise<StudentGroup[]> {
   return invoke<StudentGroup[]>("setup_student_groups_for_student", { studentId });
+}
+
+// ------------------------------------------------- declared group relationships (V20)
+
+/**
+ * What one school has said about which of its groups share students, and what is open.
+ *
+ * One read for the whole panel. Every answer in it is the scheduling engine's own — the
+ * same `Overlap` a solve compiles from the same rows — so the screen cannot drift from the
+ * pre-flight finding or from a generated timetable's disclosure.
+ */
+export function groupRelationships(schoolId: string): Promise<GroupRelationshipOverview> {
+  return invoke<GroupRelationshipOverview>("setup_group_relationship_overview", { schoolId });
+}
+
+/**
+ * Declares what is true of one pair of groups, replacing any previous answer for that pair.
+ *
+ * An upsert: choosing an answer is one gesture whether or not a row exists. Either argument
+ * order is accepted — the pair is unordered and the repository canonicalises it.
+ */
+export function declareGroupRelationship(
+  schoolId: string,
+  firstGroupId: string,
+  secondGroupId: string,
+  relation: "OVERLAPS" | "DISJOINT",
+  note: string | null,
+): Promise<StudentGroupOverlap> {
+  return invoke<StudentGroupOverlap>("setup_group_relationship_declare", {
+    schoolId,
+    firstGroupId,
+    secondGroupId,
+    relation,
+    note,
+  });
+}
+
+/**
+ * Withdraws a declaration, returning the pair to *not stated*.
+ *
+ * **Not** the same as saying they may overlap. Withdrawing says the school has no opinion,
+ * which keeps the pair's lessons apart and is disclosed as unverified; `OVERLAPS` is a
+ * positive claim that does the keeping-apart deliberately.
+ */
+export function withdrawGroupRelationship(
+  schoolId: string,
+  id: string,
+  expectedRev: number,
+): Promise<void> {
+  return invoke<void>("setup_group_relationship_withdraw", { schoolId, id, expectedRev });
 }
 
 // --------------------------------------------------------------------- availability

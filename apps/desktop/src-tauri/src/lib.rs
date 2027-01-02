@@ -121,6 +121,9 @@ pub fn run() {
             commands::people::setup_student_group_member_list,
             commands::people::setup_student_group_member_count,
             commands::people::setup_student_groups_for_student,
+            commands::people::setup_group_relationship_overview,
+            commands::people::setup_group_relationship_declare,
+            commands::people::setup_group_relationship_withdraw,
             // School Setup, shared identities — Stage 0B.
             commands::membership::setup_teacher_membership_add,
             commands::membership::setup_teacher_membership_list,
@@ -301,6 +304,8 @@ pub fn run() {
             // configuration tunes one and a delete returns it to the shipped level.
             commands::constraints::constraint_types,
             commands::constraints::constraint_overview,
+            commands::constraints::constraint_recommendation,
+            commands::constraints::constraint_apply_recommendation,
             commands::constraints::constraint_list,
             commands::constraints::constraint_get,
             commands::constraints::constraint_validate,

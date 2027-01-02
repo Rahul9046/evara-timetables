@@ -58,6 +58,28 @@
   box-sizing: border-box;
 }
 
+/*
+ * The root is clipped too, not only the body.
+ *
+ * `body { overflow: hidden }` stops a *user* scrolling the page — no wheel, no scrollbar, no
+ * Page Down — and that was taken to be the whole of it. It is not: with `html` left
+ * `visible` the **root element's scroll area still measures the content**, and a programmatic
+ * scroll is permitted on a clipped scroller. Measured in the shipped build with a campus
+ * open, `document.scrollingElement.scrollHeight` is **2 153** against a viewport of 860, and
+ * one `scrollIntoView` moved the whole application up by 122px — title bar and all — leaving
+ * a band of background at the foot of the window that a user has no way to scroll back,
+ * because the thing that moved is the one thing they cannot scroll.
+ *
+ * `useRevealPanel` calls `scrollIntoView` on every row action that scopes a panel, and that
+ * call walks the entire ancestor chain. It lands on `.setupBody` today and the shell stays
+ * put — verified against the running application — which makes this a hole rather than a
+ * live defect, and one that costs a single declaration to close. An assistive technology's
+ * scroll-to-focus is the same call.
+ */
+html {
+  overflow: clip;
+}
+
 body {
   margin: 0;
   background: var(--bg);
@@ -106,9 +128,15 @@ button {
   cursor: pointer;
 }
 
+/*
+ * `not-allowed`, not `default`. A dimmed control under an ordinary arrow reads as "this
+ * did not respond"; under the refusal cursor it reads as "this is off", which is what it
+ * is — and that is the difference between a user trying again and a user looking for what
+ * to fill in first.
+ */
 button:disabled {
   opacity: 0.5;
-  cursor: default;
+  cursor: not-allowed;
 }
 
 .panel {
@@ -209,20 +237,21 @@ button.linkish:hover:not(:disabled) {
   line-height: 1.45;
 }
 
+/*
+ * The tokens, not the literals. These two rules carried their own copy of the error and
+ * warning colours — the same values `--bad` and `--warn` hold below, with their own
+ * dark-scheme block — so the palette was decided twice and one of the two would have been
+ * the one a later change missed.
+ */
 .error {
-  background: color-mix(in srgb, #c0392b 12%, transparent);
-  color: #c0392b;
+  background: var(--bad-bg);
+  color: var(--bad);
 }
 
 /* Advisory, not an error: the project opened fine. Styled to inform, not alarm. */
 .warning {
-  background: color-mix(in srgb, #b7791f 14%, transparent);
-  color: #8a5a00;
-}
-
-@media (prefers-color-scheme: dark) {
-  .error { color: #ff8b7d; }
-  .warning { color: #f0c479; }
+  background: var(--warn-bg);
+  color: var(--warn);
 }
 
 .recents {
@@ -295,6 +324,48 @@ button.linkish:hover:not(:disabled) {
   --nav-width: 268px;
 
   /*
+   * One page scale, and two measures.
+   *
+   * The three areas had three unrelated paddings -- `18px 28px 64px` in School Setup,
+   * `22px 26px 48px` in Constraints, `16px 24px 48px` in Timetables -- and, between them,
+   * two content measures and one missing: Setup capped at 1040px, Timetables at 1180px, and
+   * Constraints at nothing at all, so its list of thirty-one rules ran the full width of a
+   * 2048px monitor while the screen beside it did not. Nobody decided that; it is what three
+   * screens written at three times look like.
+   *
+   * Two measures rather than one, deliberately. A setup section is a **form** and a form
+   * wants a narrow measure; Constraints and an open timetable are **data surfaces** and want
+   * the room. What was wrong was not that they differed, it was that the difference was
+   * three numbers nobody had compared.
+   */
+  --page-inline-space: 26px;
+  --page-top-space: 20px;
+  --page-bottom-space: 56px;
+  --form-max-width: 1040px;
+  --wide-max-width: 1180px;
+
+  /*
+   * The four the design audit found missing.
+   *
+   * `--surface-hover` and `--surface-selected` were **read and never defined**, so the
+   * hover background on `.ttRepairScope` painted nothing at all -- a hover state that did
+   * not exist, on the list a user picks a repair scope out of.
+   * `--border-faint` and `--surface-muted` were read with an inline fallback, which works
+   * and is a second definition of the same decision in the rule that reads it.
+   *
+   * `--on-accent` is the text on a filled accent control, which was `#fff` in four places
+   * and therefore fixed even if the accent ever moves; `--accent-strong` is the pressed
+   * state, which mixed towards black in both schemes and so went *darker* on a dark page
+   * where it should go lighter.
+   */
+  --surface-hover: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  --surface-selected: color-mix(in srgb, var(--accent) 13%, var(--surface));
+  --surface-muted: color-mix(in srgb, var(--text) 3%, transparent);
+  --border-faint: var(--border-subtle);
+  --on-accent: #ffffff;
+  --accent-strong: color-mix(in srgb, var(--accent) 86%, #000000);
+
+  /*
    * `--line` was used by three rules and defined by none, so every border drawn with it
    * resolved to nothing and the school picker and the download field had an invisible edge.
    * It is a separator rather than a container edge — the same value `--border` carries,
@@ -308,6 +379,8 @@ button.linkish:hover:not(:disabled) {
   :root {
     --warn: #f0c479;
     --bad: #ff8b7d;
+    /* Towards white, not towards black: a pressed control on a dark page gets brighter. */
+    --accent-strong: color-mix(in srgb, var(--accent) 86%, #ffffff);
   }
 }
 
@@ -380,7 +453,7 @@ button.linkish:hover:not(:disabled) {
 .appShell select:where(:disabled),
 .appShell textarea:where(:disabled) {
   opacity: 0.55;
-  cursor: default;
+  cursor: not-allowed;
 }
 
 .appShell textarea {
@@ -448,10 +521,43 @@ dialog.confirm * {
   scrollbar-color: var(--border) transparent;
 }
 
+/*
+ * ## The application layout contract
+ *
+ * The shell has **three** bands and the track list must name all three. It previously said
+ * `auto 1fr` over three children, which is the defect manual acceptance testing reported
+ * twice and in two opposite-looking shapes:
+ *
+ *   - the rail landed in the `1fr` track, so on a screen whose content was *shorter* than
+ *     the viewport the three area tabs were handed every leftover pixel — the "navigation
+ *     band expands and consumes hundreds of pixels" report, measured at **569px** on a
+ *     1366x768 window;
+ *   - `.appMain` landed in an *implicit* `auto` track under a `100vh` container with
+ *     `overflow: hidden`, so on a screen whose content was *taller* than the viewport the
+ *     track collapsed to the leftover and everything past it was clipped with no scrolling
+ *     owner — the unreachable timetable grid, the unreachable editor grid, and the
+ *     unreachable Repair and Cancel buttons.
+ *
+ * Both are the same missing track, which is why they alternated with the content height and
+ * read as intermittent. The rule the rest of this file holds to:
+ *
+ *   1. the title bar and the area rail are `auto` — as tall as their content and no taller;
+ *   2. the remaining viewport is one `minmax(0, 1fr)` track, and the open area gets it;
+ *   3. `.appMain` clips, and never scrolls — the *area* owns its scrolling, because each
+ *      one wants a different thing (a scrolling body beside a fixed nav; a scrolling page;
+ *      a fixed page around a scrolling grid);
+ *   4. every area root is `height: 100%` with `min-height: 0`, so the track actually bounds
+ *      it rather than being a floor it grows past.
+ *
+ * `minmax(0, 1fr)` rather than `1fr`: a `1fr` track's automatic minimum is min-content, so a
+ * grid or a table wider or taller than the viewport pushes the track open and re-creates the
+ * clipped overflow from the inside. This is the same reason every area root below carries
+ * `min-height: 0`.
+ */
 .appShell {
   height: 100vh;
   display: grid;
-  grid-template-rows: auto 1fr;
+  grid-template-rows: auto auto minmax(0, 1fr);
   overflow: hidden;
 }
 
@@ -520,17 +626,52 @@ dialog.confirm * {
   flex: 1;
 }
 
+/*
+ * Clips, never scrolls. Rule 3 of the layout contract above: the open area owns its
+ * scrolling, because School Setup wants a scrolling body beside a fixed nav, Constraints
+ * wants a scrolling page, and an open timetable wants a fixed page around a scrolling grid.
+ * A scrollbar here as well would nest two of them for no gain and break every sticky header
+ * inside, which stick to the nearest scrolling ancestor rather than to the one that looks
+ * right.
+ */
 .appMain {
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
+}
+
+/*
+ * Rule 4. Each area root is handed the track rather than merely fitting inside it, so a
+ * short screen leaves the area's own background filling the window and a long one is bounded
+ * by something that can scroll. `min-height: 0` is what stops a tall table pushing the root
+ * past the track it was given.
+ */
+.appMain > .setup,
+.appMain > .constraintArea,
+.appMain > .ttArea,
+.appMain > .ttScreen {
+  height: 100%;
+  min-height: 0;
 }
 
 /* ---- the setup shell ---------------------------------------------------- */
 
+/*
+ * Two columns in **one bounded row**.
+ *
+ * `grid-template-rows: minmax(0, 1fr)` rather than letting the single row be implicit: an
+ * implicit `auto` row is sized to the taller column's max-content, so a Teachers table of
+ * sixty rows made the row 3 000px tall inside a container of 645px, `.setupBody` never
+ * scrolled because it was already as tall as its content, and the rows past the fold were
+ * clipped by the shell with no way to reach their Edit and Delete buttons. That is the same
+ * missing-track defect as the shell's, one level down, and it is why "long setup tables lose
+ * their row actions" and "the timetable grid is unreachable" were one bug.
+ */
 .setup {
   height: 100%;
   display: grid;
   grid-template-columns: var(--nav-width) 1fr;
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
 }
 
@@ -538,6 +679,7 @@ dialog.confirm * {
   border-right: 1px solid var(--border);
   background: var(--bg);
   overflow-y: auto;
+  min-height: 0;
   padding: 16px 12px 24px;
 }
 
@@ -655,16 +797,28 @@ dialog.confirm * {
   line-height: 1.3;
 }
 
+/* School Setup's scroll owner. `min-height: 0` is what lets the bounded row above bind it. */
 .setupBody {
   overflow-y: auto;
-  padding: 18px 28px 64px;
+  padding: var(--page-top-space) var(--page-inline-space) var(--page-bottom-space);
   min-width: 0;
+  min-height: 0;
 }
 
 /* ---- a section ---------------------------------------------------------- */
 
-.section {
-  max-width: 1040px;
+/*
+ * One measure for every setup screen.
+ *
+ * `.sectionBody` was emitted by Student groups, Students and Teachers and matched by **no
+ * rule at all**, so three of the twenty screens had no maximum measure while the other
+ * seventeen capped at 1040px — the same screens stretched and did not stretch on one
+ * monitor depending on which item in the nav had been pressed. Shared rather than given a
+ * second declaration, because two declarations are how it drifts apart again.
+ */
+.section,
+.sectionBody {
+  max-width: var(--form-max-width);
 }
 
 .sectionIntro {
@@ -733,6 +887,22 @@ dialog.confirm * {
 /* A standing explanation beside a panel's disabled action, e.g. "all cycle positions are
    filled". Sits between the title and the button, so `.panelHead`'s space-between pushes
    it against the button it explains rather than leaving it adrift under the heading. */
+/*
+ * The prose block a panel opens with, before its controls: the demand arithmetic on a
+ * lesson, and the like. Emitted and matched by nothing, so its paragraphs inherited the
+ * page's measure and ran the full width of a 2048px window — the one place on the screen
+ * where a long line is hardest to read, because it is all sentences.
+ */
+.panelSummary > p {
+  margin: 0 0 8px;
+  max-width: 68ch;
+  line-height: 1.5;
+}
+
+.panelSummary > p:last-child {
+  margin-bottom: 0;
+}
+
 .panelNote {
   margin: 0 0 0 auto;
   padding-right: 10px;
@@ -957,7 +1127,7 @@ dialog.confirm * {
 
 .chip--on {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   box-shadow: none;
 }
 
@@ -1017,7 +1187,16 @@ dialog.confirm * {
   justify-content: flex-end;
 }
 
-.field label {
+/*
+ * `.fieldLabel` is the same thing said by a `<span>`: used where the control below is not a
+ * form element the `<label>` can be *for*, so the text cannot be a `<label>`'s own content
+ * without claiming an association that does not exist. It was emitted by six screens and
+ * matched by nothing, which rendered it as body text beside five hundred labels that were
+ * not.
+ */
+.field label,
+.fieldLabel {
+  display: block;
   font-size: 12.5px;
   font-weight: 650;
   margin-bottom: 5px;
@@ -1034,7 +1213,15 @@ dialog.confirm * {
   width: 100%;
 }
 
+/*
+ * `summary` is in this list because a `<details>` is a control: it is focusable, it is
+ * operated from the keyboard, and the diagnostics disclosure on an open timetable and the
+ * bulk-data block in School Setup are both one. Neither had a focus ring, so a keyboard
+ * user tabbing through either screen lost the caret at exactly the point where the next
+ * key press does something.
+ */
 button:focus-visible,
+summary:focus-visible,
 .navItem:focus-visible,
 .chip:focus-visible {
   outline: 2px solid var(--accent);
@@ -1185,7 +1372,7 @@ button:focus-visible,
    nothing else, in both states. See ui/WeekdayPicker.test.tsx. */
 .weekdayToggle:has(input:checked) {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   box-shadow: none;
 }
 
@@ -1391,7 +1578,7 @@ button:focus-visible,
 .calendarDay--on,
 .calendarDay--on:hover {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 700;
 }
 
@@ -1593,8 +1780,25 @@ button:focus-visible,
 
 /* ---- tables ------------------------------------------------------------- */
 
+/*
+ * A data table's own scrollport, in **both** axes.
+ *
+ * It used to own only the horizontal one, and that is not a smaller version of this: CSS
+ * computes `overflow-y` to `auto` as soon as the other axis is not `visible`, so the box was
+ * already a scroll container — just an unbounded one, whose height is its content's. A
+ * `position: sticky` header inside it therefore stuck to a box that never scrolls, which is
+ * to say it did nothing, and a Teachers table of sixty rows lost its column labels from row
+ * twenty onwards while `.setupBody` did the scrolling outside it. That is the same trap
+ * `timetables.css` records for `.ttScroll`, and the fix is the same: bound the height, so
+ * the scrollport the header sticks to is the one doing the scrolling.
+ *
+ * `max-height` rather than `height`, so a three-row table is three rows tall and shows no
+ * scrollbar at all. The viewport-relative half is what keeps it sensible at 1366x768 and at
+ * 150% Windows scaling, where a fixed 560px would be most of the window.
+ */
 .tableScroll {
-  overflow-x: auto;
+  overflow: auto;
+  max-height: min(60vh, 560px);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
@@ -1615,13 +1819,23 @@ button:focus-visible,
   white-space: nowrap;
 }
 
+/*
+ * Stays while the rows scroll. Opaque, because a sticky header paints over the rows passing
+ * under it and a transparent one would read as two rows of text on top of each other.
+ */
 .dataTable thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--text-faint);
   background: var(--bg);
+  /* `border-collapse: collapse` drops a sticky cell's own border, so the header's rule is
+     drawn as a shadow instead — otherwise the line under it scrolls away with row one. */
+  box-shadow: inset 0 -1px 0 var(--border-subtle);
 }
 
 .dataTable tbody tr:last-child td {
@@ -1638,6 +1852,22 @@ button:focus-visible,
 .needsAnswer {
   color: var(--warn);
   font-weight: 650;
+}
+
+/*
+ * A cell value worth noticing, but not a refusal: *no qualification is recorded*, *this
+ * student is in none of the attending groups*. Toned like `.needsAnswer` and not weighted
+ * like it, because the remedy is elsewhere and the row is still correct as it stands.
+ *
+ * Emitted by two screens and matched by nothing until now, so both read as ordinary cells
+ * — which is the one thing a warning must not do. `help` rather than `default`, because
+ * every one of them carries a `title` that says what to do about it.
+ */
+.warnish {
+  color: var(--warn);
+  cursor: help;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
 }
 
 .dataTable tbody tr.editing {
@@ -1702,9 +1932,61 @@ button:focus-visible,
   font-variant-numeric: tabular-nums;
 }
 
+/*
+ * Edit and Delete stay reachable on a wide table.
+ *
+ * The actions are the last column, so on a table wider than its scrollport they are the
+ * first thing off the right-hand edge — and a row whose actions cannot be reached is a row
+ * that cannot be edited or deleted. Pinned to the right edge of the scrollport instead,
+ * opaque so the cells sliding under it stay legible.
+ */
 .dataTable .rowActions {
+  position: sticky;
+  right: 0;
+  z-index: 1;
   text-align: right;
   white-space: nowrap;
+  background: var(--surface);
+}
+
+/* The header cell of that column is sticky in both axes, so it has to out-rank both. */
+.dataTable thead th.rowActions {
+  z-index: 3;
+  background: var(--bg);
+}
+
+/*
+ * The row rule, redrawn under the pinned cell.
+ *
+ * `border-collapse: collapse` hands the borders to the table's own paint layer, which is
+ * below every cell background — so an opaque sticky cell hides the line under it and the
+ * row separators stop a column short of the right-hand edge. The same reason the sticky
+ * header carries its rule as a shadow, and the same fix. The last row has no rule to redraw.
+ */
+.dataTable tbody .rowActions {
+  box-shadow: inset 0 -1px 0 var(--border-subtle);
+}
+
+.dataTable tbody tr:last-child .rowActions {
+  box-shadow: none;
+}
+
+/*
+ * A tinted row and a pinned cell.
+ *
+ * `.editing` and `.selected` tint the row; the pinned actions column is painted over the
+ * cells sliding under it and needs its own opaque background, so it has to repeat whatever
+ * tint the row is wearing or it reads as a hole punched in the row. Written as the same
+ * three states the rules above declare, in the same order, so a fourth state added there
+ * without one here is visible as a plain cell rather than as nothing at all.
+ */
+.dataTable tbody tr.editing .rowActions,
+.dataTable tbody tr.selected.editing .rowActions {
+  background: var(--info-bg);
+}
+
+.dataTable tbody tr.selected .rowActions {
+  background: var(--bg);
 }
 
 .absent {
@@ -1765,16 +2047,16 @@ button:focus-visible,
  */
 button.primary {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 button.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 86%, #000);
+  background: var(--accent-strong);
 }
 
 button.danger {
   background: var(--bad);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 button.linkish.danger {
@@ -1839,6 +2121,18 @@ button.linkish.danger {
   color: var(--accent);
 }
 
+/*
+ * A sentence inside the figure grid, about the figures rather than about one of them.
+ *
+ * Spans the row so it does not read as a seventh nameless count, and is not a `.panelNote`
+ * because that is right-aligned prose beside a panel's controls and this belongs under the
+ * numbers it qualifies.
+ */
+.countsNote {
+  grid-column: 1 / -1;
+  margin-top: -4px;
+}
+
 .counts--plan {
   margin-bottom: 16px;
 }
@@ -1849,7 +2143,11 @@ button.linkish.danger {
 
 /* ---- the grid preview --------------------------------------------------- */
 
-.gridPickers {
+/* A row of pickers that wraps. The grid preview's three selectors and the pair pickers on
+   Student groups share it: two screens that ask "choose some things" should not look like
+   two products, and a second rule is how that drifts. */
+.gridPickers,
+.pairPickers {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 14px;
@@ -2048,6 +2346,19 @@ button.linkish.danger {
 
 /* ---- confirmation dialogue --------------------------------------------- */
 
+/*
+ * A dialogue is a heading, a body and a footer, and the **body** is the only part that
+ * scrolls.
+ *
+ * Rule 9 of the layout contract. Letting the whole element scroll — which is what the
+ * download dialogue used to do, and what every other one did by overflowing the viewport —
+ * puts Cancel and the confirm button below the fold on a short window, which is the same
+ * class of defect as the unreachable Repair button and has the same remedy: the actions are
+ * outside the scrolling box, so no amount of content can push them off.
+ *
+ * `max-height: 88svh` rather than `vh`: on a WebView the two agree, but `svh` is the honest
+ * one where a browser chrome can retract, and nothing here depends on the larger value.
+ */
 dialog.confirm {
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -2056,7 +2367,27 @@ dialog.confirm {
   padding: 20px 22px;
   max-width: 540px;
   width: calc(100vw - 48px);
+  max-height: 88svh;
   box-shadow: 0 24px 60px rgb(0 0 0 / 28%);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+dialog.confirm > h3 {
+  flex: 0 0 auto;
+}
+
+dialog.confirm > .confirmBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* The footer. Never inside the scrolling body, and never below the fold. */
+dialog.confirm > .actions {
+  flex: 0 0 auto;
+  margin-top: 14px;
 }
 
 dialog.confirm::backdrop {
@@ -2257,29 +2588,24 @@ dialog.confirm h3 {
   background: var(--surface);
 }
 
+/*
+ * A third copy of the error and warning colours, now the tokens. `--bad` and `--warn`
+ * already carry both schemes, so the dark-scheme block these rules used to need is gone
+ * with the literals it corrected.
+ */
 .availCell--unavailable {
-  background: color-mix(in srgb, #c0392b 18%, var(--surface));
-  color: #8e2a1f;
+  background: color-mix(in srgb, var(--bad) 18%, var(--surface));
+  color: var(--bad);
 }
 
 .availCell--discouraged {
-  background: color-mix(in srgb, #d99100 18%, var(--surface));
-  color: #8a5d00;
+  background: color-mix(in srgb, var(--warn) 18%, var(--surface));
+  color: var(--warn);
 }
 
 .availCell--preferred {
   background: color-mix(in srgb, var(--ok) 18%, var(--surface));
   color: var(--ok);
-}
-
-@media (prefers-color-scheme: dark) {
-  .availCell--unavailable {
-    color: #f0a398;
-  }
-
-  .availCell--discouraged {
-    color: #e8c070;
-  }
 }
 
 .availabilityKey {
@@ -2349,14 +2675,18 @@ dialog.confirm h3 {
 
 /* ----------------------------------------------------- the existing-person search */
 
-.personSearch {
+/* A bordered group of mutually exclusive choices. Shared by the existing-person search and
+   by the two-way answer on Student groups, for the reason the picker row above is shared. */
+.personSearch,
+.choiceSet {
   margin: 12px 0;
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 6px;
 }
 
-.personSearch > legend {
+.personSearch > legend,
+.choiceSet > legend {
   padding: 0 6px;
   font-size: 13px;
   font-weight: 650;
@@ -2373,7 +2703,8 @@ dialog.confirm h3 {
 /* One candidate. The radio itself stays visible here, unlike the weekday chips: a list of
    people is scanned down rather than across, and a visible control is what makes "exactly
    one of these" obvious at a glance. */
-.personRow {
+.personRow,
+.choiceRow {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 2px 10px;
@@ -2383,18 +2714,28 @@ dialog.confirm h3 {
   cursor: pointer;
 }
 
-.personRow:hover {
+.personRow:hover,
+.choiceRow:hover {
   background: var(--bg);
 }
 
-.personRow:has(input:checked) {
+.personRow:has(input:checked),
+.choiceRow:has(input:checked) {
   background: var(--bg);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
-.personRow:has(input:focus-visible) {
+.personRow:has(input:focus-visible),
+.choiceRow:has(input:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+/* A disabled choice row reads as off rather than as unresponsive — the same statement
+   `.personRow--off` makes, and the reason `:disabled` carries `cursor: not-allowed`. */
+.choiceRow:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.65;
 }
 
 .personRow--off {
@@ -2549,7 +2890,7 @@ dialog.confirm h3 {
 .bulkData {
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--surface-muted, transparent);
+  background: var(--surface-muted);
   margin-bottom: 16px;
 }
 
@@ -2839,10 +3180,10 @@ dialog.confirm h3 {
  * the kept copy; and scrollable, because the import's details, identity warnings and
  * integrity notice together can exceed a short window.
  */
+/* Wider, and scrolling its body rather than itself — see `dialog.confirm` above. */
 dialog.confirm.xfer {
   max-width: 680px;
-  max-height: min(86vh, 920px);
-  overflow-y: auto;
+  max-height: min(86svh, 920px);
 }
 
 dialog.confirm.xfer .facts {
@@ -2959,8 +3300,19 @@ dialog.confirm.xfer h4 {
  */
 
 .constraintArea {
-  padding: 22px 26px 48px;
+  padding: var(--page-top-space) var(--page-inline-space) var(--page-bottom-space);
   overflow-y: auto;
+}
+
+/*
+ * The measure Constraints never had.
+ *
+ * Applied to the children rather than to the area, for the reason `.ttScreen` does it that
+ * way: the area owns the scrolling, and a `max-width` on a scroll container caps the
+ * scrollport rather than the content inside it.
+ */
+.constraintArea > * {
+  max-width: var(--wide-max-width);
 }
 
 .constraintHead {
@@ -3145,6 +3497,65 @@ dialog.confirm.xfer h4 {
   background: var(--border-subtle);
   border-radius: 6px;
   padding: 2px 6px;
+}
+
+/* --- what most schools switch on ----------------------------------------------------
+ *
+ * A list of suggestions, not of rows: the reader has to be able to tell at a glance that
+ * nothing here is in force yet, which is why the weight sits beside the name as a quiet
+ * caption rather than as a value in a field.
+ */
+.constraintRecommendation {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.constraintRecommendation > li {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 14px;
+}
+
+.constraintRecommendation > li:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.constraintRecommendation p {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+.recommendedRule {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.recommendedName {
+  font-weight: 600;
+}
+
+/* The level and the weight. Secondary, because the sentence under it is what a reader
+ * decides on — but present, because applying this writes them and a button that does not
+ * say what it writes is the hidden switch this panel exists to avoid. */
+.recommendedWeight {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.recommendedHeld {
+  font-size: 13px;
+  color: var(--text-muted);
+  font-style: italic;
 }
 
 .constraintEditor {

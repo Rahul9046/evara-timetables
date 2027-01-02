@@ -89,7 +89,8 @@ impl Export<'_> {
                 | ImportKind::TeacherQualifications
                 | ImportKind::Students
                 | ImportKind::StudentGroups
-                | ImportKind::GroupMembers => people::rows(conn, school_id, kind)?,
+                | ImportKind::GroupMembers
+                | ImportKind::GroupOverlaps => people::rows(conn, school_id, kind)?,
 
                 ImportKind::Courses
                 | ImportKind::ClassSections

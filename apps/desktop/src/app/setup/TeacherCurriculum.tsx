@@ -332,62 +332,64 @@ function Departments(props: {
           </p>
         </EmptyState>
       ) : (
-        <table className="dataTable">
-          <caption className="srOnly">Departments this teacher belongs to</caption>
-          <thead>
-            <tr>
-              <th scope="col">Department</th>
-              <th scope="col">School</th>
-              <th scope="col">Code</th>
-              <th scope="col" className="rowActions">
-                <span className="srOnly">Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {held.map((row) => {
-              const isThis = row.department.schoolId === school.id;
-              return (
-                <tr key={row.association.id}>
-                  <td>{row.department.name}</td>
-                  <td>
-                    {isThis ? (
-                      "This school"
-                    ) : (
-                      <span className="shareList">
-                        <span className="chipBadge">other</span>
-                        <span className="shareName">{nameOf(row.department.schoolId)}</span>
-                      </span>
-                    )}
-                  </td>
-                  <td>{row.department.code ?? "—"}</td>
-                  <td className="rowActions">
-                    {isThis ? (
-                      <button
-                        type="button"
-                        className="linkish danger"
-                        disabled={busy}
-                        onClick={() => onRemove(row)}
-                      >
-                        Remove
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="linkish"
-                        disabled={props.onSelectSchool === undefined}
-                        title={`This is ${nameOf(row.department.schoolId)}'s own organisation, so only that school may change it.`}
-                        onClick={() => props.onSelectSchool?.(row.department.schoolId)}
-                      >
-                        Go to {nameOf(row.department.schoolId)}
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <div className="tableScroll">
+          <table className="dataTable">
+            <caption className="srOnly">Departments this teacher belongs to</caption>
+            <thead>
+              <tr>
+                <th scope="col">Department</th>
+                <th scope="col">School</th>
+                <th scope="col">Code</th>
+                <th scope="col" className="rowActions">
+                  <span className="srOnly">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {held.map((row) => {
+                const isThis = row.department.schoolId === school.id;
+                return (
+                  <tr key={row.association.id}>
+                    <td>{row.department.name}</td>
+                    <td>
+                      {isThis ? (
+                        "This school"
+                      ) : (
+                        <span className="shareList">
+                          <span className="chipBadge">other</span>
+                          <span className="shareName">{nameOf(row.department.schoolId)}</span>
+                        </span>
+                      )}
+                    </td>
+                    <td>{row.department.code ?? "—"}</td>
+                    <td className="rowActions">
+                      {isThis ? (
+                        <button
+                          type="button"
+                          className="linkish danger"
+                          disabled={busy}
+                          onClick={() => onRemove(row)}
+                        >
+                          Remove
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="linkish"
+                          disabled={props.onSelectSchool === undefined}
+                          title={`This is ${nameOf(row.department.schoolId)}'s own organisation, so only that school may change it.`}
+                          onClick={() => props.onSelectSchool?.(row.department.schoolId)}
+                        >
+                          Go to {nameOf(row.department.schoolId)}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
 
       <div className="actions">
@@ -523,57 +525,59 @@ function Qualifications(props: {
                 {isThis ? `${school.name} — this school` : nameOf(schoolId)}
                 {!isThis && <span className="chipBadge">other</span>}
               </h5>
-              <table className="dataTable">
-                <caption className="srOnly">
-                  Subjects of {isThis ? school.name : nameOf(schoolId)} this teacher is
-                  qualified to teach
-                </caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Subject</th>
-                    <th scope="col">Code</th>
-                    <th scope="col">Department</th>
-                    <th scope="col" className="rowActions">
-                      <span className="srOnly">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {group.map((row) => (
-                    <tr key={row.qualification.id}>
-                      <td>{row.subject.name}</td>
-                      <td>{row.subject.code ?? "—"}</td>
-                      <td>
-                        {row.departmentName ?? (
-                          <span className="absent">No department</span>
-                        )}
-                      </td>
-                      <td className="rowActions">
-                        {isThis ? (
-                          <button
-                            type="button"
-                            className="linkish danger"
-                            disabled={busy}
-                            onClick={() => props.onRemove(row)}
-                          >
-                            Remove
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="linkish"
-                            disabled={props.onSelectSchool === undefined}
-                            title={`${nameOf(schoolId)} owns this subject, so only that school may change this qualification.`}
-                            onClick={() => props.onSelectSchool?.(schoolId)}
-                          >
-                            Go to {nameOf(schoolId)}
-                          </button>
-                        )}
-                      </td>
+              <div className="tableScroll">
+                <table className="dataTable">
+                  <caption className="srOnly">
+                    Subjects of {isThis ? school.name : nameOf(schoolId)} this teacher is
+                    qualified to teach
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Subject</th>
+                      <th scope="col">Code</th>
+                      <th scope="col">Department</th>
+                      <th scope="col" className="rowActions">
+                        <span className="srOnly">Actions</span>
+                      </th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {group.map((row) => (
+                      <tr key={row.qualification.id}>
+                        <td>{row.subject.name}</td>
+                        <td>{row.subject.code ?? "—"}</td>
+                        <td>
+                          {row.departmentName ?? (
+                            <span className="absent">No department</span>
+                          )}
+                        </td>
+                        <td className="rowActions">
+                          {isThis ? (
+                            <button
+                              type="button"
+                              className="linkish danger"
+                              disabled={busy}
+                              onClick={() => props.onRemove(row)}
+                            >
+                              Remove
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="linkish"
+                              disabled={props.onSelectSchool === undefined}
+                              title={`${nameOf(schoolId)} owns this subject, so only that school may change this qualification.`}
+                              onClick={() => props.onSelectSchool?.(schoolId)}
+                            >
+                              Go to {nameOf(schoolId)}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           );
         })

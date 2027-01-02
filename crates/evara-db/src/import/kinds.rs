@@ -72,6 +72,7 @@ pub(super) fn plan_row(
         ImportKind::TeacherQualifications => teacher_qualifications(conn, request, row, seen),
         ImportKind::StudentGroups => student_groups(conn, request, row, seen),
         ImportKind::GroupMembers => group_members(conn, request, row, seen),
+        ImportKind::GroupOverlaps => group_overlaps(conn, request, row, seen),
         ImportKind::Lines => lines(conn, request, row, seen),
         ImportKind::LineMembers => line_members(conn, request, row, seen),
         ImportKind::LessonRelationships => lesson_relationships(conn, request, row, seen),
@@ -3991,6 +3992,196 @@ fn group_members(
         student.id,
         "group member",
     )
+}
+
+/// What a school has said about which of its groups share students — `V20`, ADR 0085.
+///
+/// # Why a spreadsheet route exists for this at all
+///
+/// The panel on Student groups answers one pair at a time, which is the right shape for the
+/// handful a hierarchy cannot express. A school that runs option blocks across three year
+/// groups has more than a handful, and the alternative Evara offers it otherwise is naming
+/// every child — which is precisely the thing ADR 0085 exists to avoid. `children_are_disjoint`
+/// has been importable since Stage D as a column of the student-group sheet; this is the
+/// other half of the same answer, and leaving it out made a configuration export that could
+/// not round-trip what the product could store.
+///
+/// # Three states, and the file can only write two of them
+///
+/// *Not stated* is the **absence of a row**, so there is no spelling of it here. A file
+/// cannot withdraw a declaration, for the same reason an unmapped column cannot clear a
+/// field: silence is silence. Withdrawing is the *Clear* button on the panel, and the
+/// refusal below says so rather than inviting a blank.
+fn group_overlaps(
+    conn: &Connection,
+    request: &Request<'_>,
+    row: &mut Row<'_>,
+    seen: &mut SeenKeys,
+) -> Result<Built> {
+    let school_id = request.school_id;
+    let first_key = row.required_code("firstGroupCode");
+    let second_key = row.required_code("secondGroupCode");
+    let relation_text = row.required_text("relation");
+    let note = Cell {
+        value: row.text("note"),
+        mapped: row.cell_mapped("note"),
+    };
+    let note_mapped = note.mapped;
+    let note = note.value;
+
+    let label = match (&first_key, &second_key) {
+        (Some(one), Some(other)) => format!("{one} ↔ {other}"),
+        _ => first_key
+            .clone()
+            .or_else(|| second_key.clone())
+            .unwrap_or_else(|| "(no group)".to_owned()),
+    };
+    let (Some(first_key), Some(second_key), Some(relation_text)) =
+        (first_key, second_key, relation_text)
+    else {
+        return Ok(invalid(row, label));
+    };
+    if row.has_error() {
+        return Ok(invalid(row, label));
+    }
+
+    // Claimed unordered, because the pair is unordered: two rows stating one pair back to
+    // front are an in-file duplicate rather than two rows that collide at apply time.
+    let mut ends = [first_key.clone(), second_key.clone()];
+    ends.sort();
+    if !claim(row, seen, &ends.join("~")) {
+        return Ok(invalid(row, label));
+    }
+
+    let relation = read_relation(row, &relation_text);
+
+    // Both halves are resolved even when the first fails, so a file with two wrong codes
+    // names both in one pass.
+    let first = resolve_group(conn, row, school_id, &first_key, "firstGroupCode")?;
+    let second = resolve_group(conn, row, school_id, &second_key, "secondGroupCode")?;
+    let (Some(relation), Some(first), Some(second)) = (relation, first, second) else {
+        return Ok(invalid(row, label));
+    };
+    if first.id == second.id {
+        row.note(RowFinding::row_error(
+            "a group always shares students with itself, so there is nothing to declare: the \
+             two halves of this row name the same group."
+                .to_owned(),
+        ));
+        return Ok(invalid(row, label));
+    }
+
+    let label = format!("{} ↔ {}", first.name, second.name);
+    match lookup::group_overlap_between(conn, school_id, first.id, second.id)? {
+        None => Ok(finish(
+            row,
+            RowAction::Create,
+            label,
+            None,
+            Some(Intent::DeclareGroupOverlap {
+                first_group_id: first.id,
+                second_group_id: second.id,
+                relation: relation.to_owned(),
+                note,
+            }),
+        )),
+        Some(existing) => {
+            // An unmapped `note` column means the file has no opinion about it, so the
+            // stored one survives — `CLAUDE.md`'s rule, and the reason a second import of
+            // a file without that column is a no-op rather than a clearance.
+            let note = if note_mapped {
+                note
+            } else {
+                existing.note.clone()
+            };
+            let same = existing.relation == relation && existing.note == note;
+            let differences = if same {
+                Vec::new()
+            } else {
+                vec![
+                    FieldDifference {
+                        field: "relation".to_owned(),
+                        existing: Some(existing.relation.clone()),
+                        incoming: Some(relation.to_owned()),
+                    },
+                    FieldDifference {
+                        field: "note".to_owned(),
+                        existing: existing.note.clone(),
+                        incoming: note.clone(),
+                    },
+                ]
+            };
+            Ok(unchanged_or_update(
+                row,
+                label,
+                Some(existing.relation.clone()),
+                Change::stated(same, differences),
+                Intent::RedeclareGroupOverlap {
+                    id: existing.id,
+                    rev: existing.rev,
+                    relation: relation.to_owned(),
+                    note,
+                },
+                "this pair has already been answered, and the file says something else. \
+                 There is one answer per pair, so applying this replaces it.",
+            ))
+        }
+    }
+}
+
+/// The two values a pairwise declaration can hold, read from a cell.
+///
+/// The third state a school will reach for is *not stated*, which is the **absence of a
+/// row** — so there is no spelling of it here, and the refusal says what to do instead. A
+/// file cannot withdraw a declaration for the same reason an unmapped column cannot clear a
+/// field: silence is silence.
+fn read_relation(row: &mut Row<'_>, text: &str) -> Option<&'static str> {
+    match text.trim().to_ascii_uppercase().as_str() {
+        "OVERLAPS" => Some("OVERLAPS"),
+        "DISJOINT" => Some("DISJOINT"),
+        other => {
+            row.note(RowFinding::error(
+                "relation",
+                format!(
+                    "“{other}” is not something Evara records about a pair of groups. Write \
+                     OVERLAPS when they share at least one student, or DISJOINT when they \
+                     share none. To leave a pair unstated, leave it out of the file — a \
+                     blank cannot withdraw an answer."
+                ),
+            ));
+            None
+        }
+    }
+}
+
+/// One of this school's student groups, by code or name, with the error on the named column.
+fn resolve_group(
+    conn: &Connection,
+    row: &mut Row<'_>,
+    school_id: Uuid,
+    needle: &str,
+    column: &'static str,
+) -> Result<Option<crate::repo::people::StudentGroup>> {
+    Ok(match lookup::group_by_key(conn, school_id, needle)? {
+        Found::One(group) => Some(group),
+        Found::None => {
+            row.note(RowFinding::error(
+                column,
+                format!(
+                    "this school has no student group called “{needle}”. Import the student \
+                     groups first, or correct the code."
+                ),
+            ));
+            None
+        }
+        Found::Many(_) => {
+            row.note(RowFinding::error(
+                column,
+                "more than one of this school's groups answers to that code or name.",
+            ));
+            None
+        }
+    })
 }
 
 // ========================================================================= structures

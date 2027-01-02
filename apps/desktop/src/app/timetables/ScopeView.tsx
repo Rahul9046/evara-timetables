@@ -1,15 +1,25 @@
 /**
  * Choosing whose timetable to look at, and fetching the grid the backend lays out for it.
  *
- * ## Five scopes, and one of them is labelled differently
+ * ## Six scopes, and two of them need their wording defended
  *
  * | Scope | Is |
  * | --- | --- |
  * | All lessons | every occurrence, ungrouped. Several per cell is ordinary here |
- * | Class | one class section's own timetable |
+ * | Student group | one group's **whole week**, every subject it is taught |
+ * | Class | one class section — **one course** taught to one audience |
  * | Teacher | one teacher's load |
  * | Room | one room's bookings |
  * | Student | a **roster-derived** view, and said to be one |
+ *
+ * **Student group and Class are different things and the labels must keep saying so.** The
+ * MVP acceptance walkthrough exported *Classes* expecting 9A's timetable and got 54
+ * worksheets — *Year 9 Mathematics 9A*, *Year 9 English 9A*, *Year 9 Science 9A* and so on,
+ * one per subject. Every one was correct and not one was a timetable a child could be handed.
+ * A group's grid is the projection a school means by "9A's timetable"; a section's is the
+ * projection a timetabler means by "when does that class meet". Both are wanted, so both are
+ * offered, under names that cannot be confused — which is why *Class sections* is spelled in
+ * full here rather than shortened back to *Classes*.
  *
  * The student view is the one that needs a caveat on screen rather than only in a record.
  * ADR 0006 makes a full timetable buildable with no student records at all, so
@@ -44,9 +54,30 @@ export const WHOLE_CYCLE_LIMIT = 10;
  * things — a section is **Class** to this application, and a dialogue that said *"Section"*
  * would be a second vocabulary for one concept.
  */
-export const KINDS: ReadonlyArray<{ kind: ScopeKind; label: string; plural: string }> = [
+export const KINDS: ReadonlyArray<{
+  kind: ScopeKind;
+  label: string;
+  plural: string;
+  /** One line saying what this grid is, where the name alone is not enough. */
+  note?: string;
+}> = [
   { kind: "master", label: "All lessons", plural: "All lessons" },
-  { kind: "section", label: "Class", plural: "Classes" },
+  {
+    kind: "group",
+    label: "Student group",
+    plural: "Student groups",
+    note:
+      "Every subject this group is taught, across the cycle — the timetable a class is" +
+      " handed. A lesson taught to a group this one is part of appears here too.",
+  },
+  {
+    kind: "section",
+    label: "Class section",
+    plural: "Class sections",
+    note:
+      "One course taught to one audience — when that class meets. For a group's whole" +
+      " week, choose Student groups.",
+  },
   { kind: "teacher", label: "Teacher", plural: "Teachers" },
   { kind: "room", label: "Room", plural: "Rooms" },
   { kind: "student", label: "Student", plural: "Students" },
@@ -72,6 +103,7 @@ export function ScopePicker(props: {
     () => scopes.filter((scope) => scope.kind === kind),
     [scopes, kind],
   );
+  const note = KINDS.find((entry) => entry.kind === kind)?.note;
 
   return (
     <div className="ttScopePicker">
@@ -108,6 +140,12 @@ export function ScopePicker(props: {
             ))}
           </select>
         </label>
+      )}
+
+      {kind === "student" || note === undefined ? null : (
+        <p className="ttScopeNote" role="note">
+          {note}
+        </p>
       )}
 
       {kind === "student" ? (

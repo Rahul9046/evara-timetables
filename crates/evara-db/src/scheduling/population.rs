@@ -38,8 +38,8 @@
 //! milestone leaves behind.
 
 use evara_core::scheduling::{
-    DisjointnessDeclaration, GroupFact, GroupKind, GroupMembers, OtherSchool, OverlapOutcome,
-    StudentIx, TeacherFact, evaluate_overlap,
+    DeclaredRelation, DeclaredRelations, DisjointnessDeclaration, GroupFact, GroupKind,
+    GroupMembers, OtherSchool, OverlapOutcome, StudentIx, TeacherFact, evaluate_overlap_declared,
 };
 use rusqlite::Connection;
 use uuid::Uuid;
@@ -236,7 +236,7 @@ fn sharing(
 /// member sets and the sets are unioned by the evaluator. [`overlap`] fills both in.
 pub(super) fn groups(
     conn: &Connection,
-    selection: &SchedulingSelection,
+    school_id: Uuid,
     index: &mut ProblemIndex,
 ) -> Result<(Vec<GroupFact>, GroupMembers, Vec<Student>)> {
     // Interned in one pass before any parent edge is resolved, because a group's parent may
@@ -247,7 +247,7 @@ pub(super) fn groups(
             "SELECT id, name, kind, parent_group_id, size, children_are_disjoint
              FROM student_group WHERE school_id = ? ORDER BY name, id",
         )?;
-        let read = stmt.query_map([text(selection.school_id)], |row| {
+        let read = stmt.query_map([text(school_id)], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -290,7 +290,7 @@ pub(super) fn groups(
         });
     }
 
-    let (members, students) = membership(conn, selection, index, facts.len())?;
+    let (members, students) = membership(conn, school_id, index, facts.len())?;
     Ok((facts, members, students))
 }
 
@@ -322,7 +322,7 @@ pub(super) struct Student {
 /// recursive query this replaces computed only a count, and a count cannot answer rule 3.
 fn membership(
     conn: &Connection,
-    selection: &SchedulingSelection,
+    school_id: Uuid,
     index: &mut ProblemIndex,
     groups: usize,
 ) -> Result<(GroupMembers, Vec<Student>)> {
@@ -344,7 +344,7 @@ fn membership(
                )
              ORDER BY s.family_name, s.given_name, s.id, g.name, g.id",
         )?;
-        let read = stmt.query_map([text(selection.school_id)], |row| {
+        let read = stmt.query_map([text(school_id)], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -394,13 +394,71 @@ fn membership(
 ///
 /// `effective_members` is written from the same sets the evaluator intersected, so the count
 /// a report shows and the set rule 3 read cannot disagree.
-pub(super) fn overlap(facts: &mut [GroupFact], members: &mut GroupMembers) -> OverlapOutcome {
-    let outcome = evaluate_overlap(facts, members);
+pub(super) fn overlap(
+    facts: &mut [GroupFact],
+    members: &mut GroupMembers,
+    declared: &DeclaredRelations,
+) -> OverlapOutcome {
+    let outcome = evaluate_overlap_declared(facts, members, declared);
     for (at, fact) in facts.iter_mut().enumerate() {
         let group = evara_core::scheduling::GroupIx::new(u32::try_from(at).unwrap_or(u32::MAX));
         fact.effective_members = members.effective_count(group);
     }
     outcome
+}
+
+/// Reads `V20`'s `student_group_overlap` rows for this school — ADR 0085.
+///
+/// # Why the rows are read and not the answers
+///
+/// A declaration is an **input** to ADR 0035's rules, not a short-circuit around them: rule 1
+/// still makes a provably empty group disjoint from everybody, and rule 3 still lets a member
+/// row beat a declaration that says otherwise. Loading these as a `DeclaredRelations` and
+/// handing them to the one evaluator is what keeps that true, and is why nothing here decides
+/// anything.
+///
+/// A row naming a group this school does not hold is **skipped**, not an error. The table's
+/// trigger pair refuses a cross-school pair on write, so such a row can only come from a
+/// group deleted by something that bypassed the repository — and a solve that refused to run
+/// over it would be a worse answer than one that ignored a statement about a group that is
+/// not there.
+pub(super) fn declared_relationships(
+    conn: &Connection,
+    school_id: Uuid,
+    index: &ProblemIndex,
+) -> Result<DeclaredRelations> {
+    let mut declared = DeclaredRelations::new();
+    let mut stmt = conn.prepare(
+        "SELECT o.first_group_id, o.second_group_id, o.relation
+         FROM student_group_overlap o
+         JOIN student_group g ON g.id = o.first_group_id
+         WHERE g.school_id = ?
+         ORDER BY o.first_group_id, o.second_group_id",
+    )?;
+    let rows = stmt.query_map([text(school_id)], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (first, second, relation) = row?;
+        let first = parse_id_text("student_group_overlap.first_group_id", &first)?;
+        let second = parse_id_text("student_group_overlap.second_group_id", &second)?;
+        let (Some(first), Some(second)) =
+            (index.groups.index_of(first), index.groups.index_of(second))
+        else {
+            continue;
+        };
+        let relation = match relation.as_str() {
+            "OVERLAPS" => DeclaredRelation::Overlaps,
+            "DISJOINT" => DeclaredRelation::Disjoint,
+            other => return Err(corrupt("student_group_overlap.relation", other.into())),
+        };
+        declared.declare(first, second, relation);
+    }
+    Ok(declared)
 }
 
 /// The student a contradiction names, by index.

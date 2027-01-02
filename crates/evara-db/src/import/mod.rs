@@ -355,7 +355,7 @@ fn evara_import_fields(kind: ImportKind) -> Vec<(&'static str, bool)> {
 }
 
 /// The fields of the kinds the setup screens own, split from [`evara_import_fields`] only
-/// because thirty kinds in one function is past the line limit.
+/// because thirty-one kinds in one function is past the line limit.
 fn setup_fields(kind: ImportKind) -> Vec<(&'static str, bool)> {
     match kind {
         ImportKind::Campuses => vec![("code", true), ("name", true), ("address", false)],
@@ -394,6 +394,15 @@ fn setup_fields(kind: ImportKind) -> Vec<(&'static str, bool)> {
             ("childrenAreDisjoint", false),
         ],
         ImportKind::GroupMembers => vec![("groupCode", true), ("studentCode", true)],
+        // Two groups and what is true of them. `relation` is required, because the absence
+        // of an answer is the absence of a **row** — a blank here would be a row that says
+        // nothing, which is the state `student_group_overlap` has no value for.
+        ImportKind::GroupOverlaps => vec![
+            ("firstGroupCode", true),
+            ("secondGroupCode", true),
+            ("relation", true),
+            ("note", false),
+        ],
         ImportKind::LineMembers => vec![
             ("lineCode", true),
             ("courseCode", true),
@@ -495,6 +504,7 @@ fn calendar_fields(kind: ImportKind) -> Vec<(&'static str, bool)> {
         | ImportKind::TeacherQualifications
         | ImportKind::StudentGroups
         | ImportKind::GroupMembers
+        | ImportKind::GroupOverlaps
         | ImportKind::Lines
         | ImportKind::LineMembers
         | ImportKind::LessonRelationships
@@ -544,7 +554,7 @@ fn assemble(request: &Request<'_>, built: Vec<Built>) -> ImportPlan {
     let mut counts = PlanCounts::default();
 
     // Records before rows, because the figures part company here and only the intent knows
-    // by how much. One creating row is one record for twenty-nine of the thirty kinds; an
+    // by how much. One creating row is one record for thirty of the thirty-one kinds; an
     // `Activities` row is as many as the section is short of, because ADR 0029 stores one
     // row per occurrence. Counted from the intent rather than from the row's wording, so
     // the figure cannot drift from what the executor will actually write.
@@ -556,6 +566,18 @@ fn assemble(request: &Request<'_>, built: Vec<Built>) -> ImportPlan {
             Some(Intent::AddOccurrences { count, .. }) => *count,
             _ => 1,
         };
+        // And the periods those occurrences occupy. Read off the intent's own
+        // `duration_periods` rather than multiplied back out of anything, for the same
+        // reason the record count is: the executor writes from this intent, so a figure
+        // taken from it cannot drift from what is actually created.
+        if let Some(Intent::AddOccurrences {
+            count,
+            duration_periods,
+            ..
+        }) = &item.intent
+        {
+            counts.periods += count.saturating_mul(*duration_periods);
+        }
     }
 
     let rows: Vec<PlannedRow> = built.into_iter().map(|item| item.row).collect();
@@ -1031,6 +1053,24 @@ pub(crate) enum Intent {
         rev: i64,
         input: crate::repo::relationships::LineInput,
     },
+    /// A pair of student groups, answered for the first time — `V20`, ADR 0085.
+    DeclareGroupOverlap {
+        first_group_id: Uuid,
+        second_group_id: Uuid,
+        relation: String,
+        note: Option<String>,
+    },
+    /// The same pair, answered differently.
+    ///
+    /// Carries the row's identity and revision rather than the pair, because the pair is
+    /// what identifies the row and rewriting it could only ever move the answer to a
+    /// different question.
+    RedeclareGroupOverlap {
+        id: Uuid,
+        rev: i64,
+        relation: String,
+        note: Option<String>,
+    },
     /// A new lesson relationship.
     CreateRelationship {
         input: crate::repo::relationships::LessonRelationshipInput,
@@ -1355,6 +1395,48 @@ fn execute_setup(tx: &Transaction<'_>, school_id: Uuid, intent: &Intent) -> Resu
 /// handled. Verbose on purpose: a wildcard here would turn a forgotten [`Intent`] into a
 /// runtime panic inside somebody's import transaction, and the whole point of the chain is
 /// that it cannot happen.
+/// The two `V20` pairwise-declaration intents — ADR 0085.
+///
+/// Split out of [`execute_structures`] because that function reached the hundred-line lint,
+/// and split along this seam because these two are the only arms in it that are a statement
+/// about two **groups** rather than about a lesson structure. The caller matches first, so
+/// nothing else can arrive here.
+fn execute_group_overlap(tx: &Transaction<'_>, school_id: Uuid, intent: &Intent) -> Result<()> {
+    use crate::repo::Expected;
+    use crate::repo::relationships::{insert_group_overlap, update_group_overlap_row};
+
+    match intent {
+        Intent::DeclareGroupOverlap {
+            first_group_id,
+            second_group_id,
+            relation,
+            note,
+        } => insert_group_overlap(
+            tx,
+            &Stamp::new(),
+            school_id,
+            *first_group_id,
+            *second_group_id,
+            relation,
+            note.as_deref(),
+        ),
+        Intent::RedeclareGroupOverlap {
+            id,
+            rev,
+            relation,
+            note,
+        } => update_group_overlap_row(
+            tx,
+            school_id,
+            *id,
+            Expected::Rev(*rev),
+            relation,
+            note.as_deref(),
+        ),
+        _ => unreachable!("the caller matches the two arms above before calling this"),
+    }
+}
+
 fn execute_structures(tx: &Transaction<'_>, school_id: Uuid, intent: &Intent) -> Result<()> {
     use crate::repo::Expected;
     use crate::repo::people::{
@@ -1377,6 +1459,9 @@ fn execute_structures(tx: &Transaction<'_>, school_id: Uuid, intent: &Intent) ->
         Intent::CreateLine { input } => insert_line(tx, &Stamp::new(), input),
         Intent::UpdateLine { id, rev, input } => {
             update_line_row(tx, school_id, *id, Expected::Rev(*rev), input)
+        }
+        Intent::DeclareGroupOverlap { .. } | Intent::RedeclareGroupOverlap { .. } => {
+            execute_group_overlap(tx, school_id, intent)
         }
         Intent::CreateRelationship { input } => insert_relationship(tx, &Stamp::new(), input),
         Intent::UpdateRelationship {
@@ -1707,6 +1792,7 @@ fn assemble_workbook(school_id: Uuid, sheets: Vec<SheetPlan>) -> WorkbookPlan {
     for plan in sheets.iter().filter_map(|sheet| sheet.plan.as_ref()) {
         counts.create += plan.counts.create;
         counts.records += plan.counts.records;
+        counts.periods += plan.counts.periods;
         counts.update += plan.counts.update;
         counts.unchanged += plan.counts.unchanged;
         counts.skipped += plan.counts.skipped;

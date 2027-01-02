@@ -329,6 +329,30 @@ export function PrintView(props: {
             ? " The print dialogue has been asked for; you can ask again at any time."
             : ""}
         </p>
+
+        {/*
+          Where `tauri.localhost` comes from, said once, where somebody looking at it will
+          be standing.
+
+          Acceptance testing reported a line of small print across the top of the page
+          reading `tauri.localhost` and a date. Nothing on this page draws it: the document
+          below carries no address and no timestamp of its own, and
+          `scripts/pdf-check.mjs` measures that. It is the **print dialogue's** own header
+          and footer, which every browser-based print pipeline offers and which Evara
+          cannot set — there is no API that reaches it, on either platform, and a dialogue
+          Evara could silently configure would be one that ignored the user's own setting.
+
+          So the honest thing is to say where it comes from and which control turns it off,
+          rather than to leave a reader thinking Evara printed it.
+        */}
+        <p className="pvBarNote">
+          If a web address and a date print along the top or bottom of the page, they are
+          the print dialogue&rsquo;s own <strong>headers and footers</strong>, not part of
+          this timetable — nothing on this page carries an address. Turn them off in the
+          dialogue: on Windows it is under <strong>More settings</strong>, and on macOS it
+          is the <strong>Print headers and footers</strong> tick box. Evara cannot change
+          that setting for you.
+        </p>
       </div>
 
       {failure === null ? null : (

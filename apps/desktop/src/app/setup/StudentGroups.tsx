@@ -75,6 +75,7 @@ import {
   validateStudentGroup,
 } from "../validation";
 import { AvailabilityPanel } from "./AvailabilityGrid";
+import { GroupRelationships } from "./GroupRelationships";
 import type { SetupContext } from "./SchoolSetup";
 import { useList } from "./useList";
 
@@ -431,6 +432,20 @@ export function StudentGroups(props: { school: School; context?: SetupContext })
         selected={selected}
         onSelect={setSelected}
       />
+      {/*
+        `V20`'s pairwise answer, ADR 0085.
+
+        Below membership on purpose: the cheapest way to state that two groups share a child
+        is to list the child, and a school that has entered its students needs nothing here.
+        This is the answer for the shape that cannot be said any other way — an option set
+        drawn from several form classes — and for the school that timetables from declared
+        sizes alone, which ADR 0006 makes the ordinary case.
+      */}
+      <GroupRelationships
+        school={school}
+        groups={groups.items ?? []}
+        onChanged={groups.reload}
+      />
     </section>
   );
 }
@@ -590,42 +605,44 @@ function GroupMembers(props: {
           {members === null ? null : members.length === 0 ? (
             <EmptyState title="No members yet">Nobody has been added to this group.</EmptyState>
           ) : (
-            <table className="dataTable">
-              <caption className="srOnly">Students in {selected.name}</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Last name</th>
-                  <th scope="col">First name</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">
-                    <span className="srOnly">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {members.map((student) => (
-                  <tr key={student.id}>
-                    <td>{student.familyName}</td>
-                    <td>{student.givenName}</td>
-                    <td>{student.isActive ? "Enrolled" : "Left"}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={busy}
-                        onClick={() => setPending(student)}
-                      >
-                        Remove
-                        <span className="srOnly">
-                          {" "}
-                          {student.givenName} {student.familyName} from {selected.name}
-                        </span>
-                      </button>
-                    </td>
+            <div className="tableScroll">
+              <table className="dataTable">
+                <caption className="srOnly">Students in {selected.name}</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Last name</th>
+                    <th scope="col">First name</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">
+                      <span className="srOnly">Actions</span>
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {members.map((student) => (
+                    <tr key={student.id}>
+                      <td>{student.familyName}</td>
+                      <td>{student.givenName}</td>
+                      <td>{student.isActive ? "Enrolled" : "Left"}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={busy}
+                          onClick={() => setPending(student)}
+                        >
+                          Remove
+                          <span className="srOnly">
+                            {" "}
+                            {student.givenName} {student.familyName} from {selected.name}
+                          </span>
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </>
       )}
