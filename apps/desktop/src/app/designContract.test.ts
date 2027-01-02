@@ -267,6 +267,28 @@ describe("dialogues", () => {
 // One page scale across the three areas
 // =======================================================================================
 
+describe("the page itself", () => {
+  it("is clipped at the root as well as at the body", () => {
+    // `body { overflow: hidden }` stops a *user* scrolling the page — no wheel, no
+    // scrollbar, no Page Down — and does not stop a **programmatic** scroll. Measured in
+    // the shipped build with a campus open, `document.scrollingElement.scrollHeight` was
+    // 2 153 against a viewport of 860, and one `scrollIntoView` moved the whole application
+    // up by 122px, title bar included, leaving a band of background at the foot of the
+    // window that a user cannot scroll back — because the thing that moved is the one thing
+    // they are not allowed to scroll.
+    //
+    // This asserts the declaration, not the behaviour, and the difference is worth stating.
+    // `scripts/layout-check.mjs` measures geometry and cannot reproduce the condition over
+    // its skeletons: restoring `html { overflow: visible }` alone produces no failure there,
+    // so a harness check for it would be one that measures nothing. What this guards is the
+    // decision — that the root is clipped — so removing it is a deliberate act rather than
+    // an edit nobody noticed.
+    const rule = /(?:^|\})\s*html\s*\{[^}]*\}/m.exec(styles)?.[0] ?? "";
+    expect(rule, "no `html` rule at all").not.toBe("");
+    expect(rule).toMatch(/overflow:\s*(clip|hidden)/);
+  });
+});
+
 describe("the page scale", () => {
   /**
    * One rule's body, found by its **whole** selector list rather than by a substring.

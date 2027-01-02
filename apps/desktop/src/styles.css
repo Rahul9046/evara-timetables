@@ -58,6 +58,28 @@
   box-sizing: border-box;
 }
 
+/*
+ * The root is clipped too, not only the body.
+ *
+ * `body { overflow: hidden }` stops a *user* scrolling the page — no wheel, no scrollbar, no
+ * Page Down — and that was taken to be the whole of it. It is not: with `html` left
+ * `visible` the **root element's scroll area still measures the content**, and a programmatic
+ * scroll is permitted on a clipped scroller. Measured in the shipped build with a campus
+ * open, `document.scrollingElement.scrollHeight` is **2 153** against a viewport of 860, and
+ * one `scrollIntoView` moved the whole application up by 122px — title bar and all — leaving
+ * a band of background at the foot of the window that a user has no way to scroll back,
+ * because the thing that moved is the one thing they cannot scroll.
+ *
+ * `useRevealPanel` calls `scrollIntoView` on every row action that scopes a panel, and that
+ * call walks the entire ancestor chain. It lands on `.setupBody` today and the shell stays
+ * put — verified against the running application — which makes this a hole rather than a
+ * live defect, and one that costs a single declaration to close. An assistive technology's
+ * scroll-to-focus is the same call.
+ */
+html {
+  overflow: clip;
+}
+
 body {
   margin: 0;
   background: var(--bg);
