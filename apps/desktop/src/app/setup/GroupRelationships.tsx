@@ -42,7 +42,7 @@
  *
  * A pair of groups nothing is taught to cannot collide, so it is undecided and harmless and
  * is not listed. The same filter narrows the pre-flight finding and the solver's disclosure.
- * The pair pickers above the list reach **any** two groups whether or not the worklist drew
+ * The pair pickers below the list reach **any** two groups whether or not the worklist drew
  * them, which is what keeps the cap from hiding anything.
  */
 import { useCallback, useMemo, useState } from "react";

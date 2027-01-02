@@ -58,7 +58,7 @@ use crate::repo::row::{parse_id_text, text};
 ///
 /// A worklist, not a census. Two hundred rows is already more than anybody will work through
 /// in a sitting, and the count beside it says how many were not drawn — so nothing is hidden,
-/// and the pair pickers above the list can reach any pair at all whether or not it is here.
+/// and the screen's pair pickers reach any pair at all whether or not it is here.
 pub const OPEN_PAIR_LIMIT: usize = 200;
 
 /// One of a school's student groups, as this screen lists it.
