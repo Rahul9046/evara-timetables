@@ -157,6 +157,23 @@ function mount(over: Partial<Parameters<typeof RepairTimetable>[0]> = {}) {
   );
 }
 
+/**
+ * Waits for the scope list to be **on screen**, which is not the same as waiting for the
+ * read that produces it.
+ *
+ * Every case below used to do `await waitFor(() => expect(repairScopes).toHaveBeenCalled())`
+ * and then read a radio synchronously. `repairScopes` having been *called* says nothing
+ * about its promise having resolved or React having rendered the result, so the two are
+ * separated only by however long the next microtask takes — which is nothing on an idle
+ * machine and enough to fail under load. One of these failed exactly that way while the
+ * Rust workspace tests were compiling.
+ *
+ * Waiting for the thing the test is about to click is both shorter and correct.
+ */
+async function scopeList(name: RegExp = /Whole timetable/) {
+  return await screen.findByRole("radio", { name });
+}
+
 /** One finding, with every field the generated type requires. */
 function finding(detail: string) {
   return {
@@ -216,14 +233,14 @@ beforeEach(() => {
 describe("choosing a scope", () => {
   it("says the repair makes a new timetable and leaves the original alone", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+    await scopeList();
     expect(screen.getByText(/makes a/i).textContent).toMatch(/new/i);
     expect(screen.getByText(/left exactly as it is/i)).toBeTruthy();
   });
 
   it("defaults no scope, so Repair is unavailable until one is chosen", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+    await scopeList();
 
     expect(screen.getByRole("button", { name: "Repair" })).toHaveProperty("disabled", true);
     expect(repairPreflight).not.toHaveBeenCalled();
@@ -247,7 +264,7 @@ describe("choosing a scope", () => {
       ]),
     );
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+    await scopeList();
 
     const group = screen.getByRole("radiogroup");
     expect(within(group).getAllByRole("radio")).toHaveLength(2);
@@ -265,7 +282,7 @@ describe("choosing a scope", () => {
       ]),
     );
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+    await scopeList();
 
     const first = screen.getByRole("radio", { name: /Whole timetable/ });
     await userEvent.click(first);
@@ -292,8 +309,7 @@ describe("choosing a scope", () => {
       ]),
     );
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Day 1/ }));
+    await userEvent.click(await scopeList(/Day 1/));
 
     // Stated before Repair is pressed, not discovered in the diff afterwards.
     await waitFor(() =>
@@ -305,8 +321,7 @@ describe("choosing a scope", () => {
 
   it("always warns that lessons outside the scope will not move", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(screen.getByText(/will not move/i)).toBeTruthy());
   });
 });
@@ -328,8 +343,7 @@ describe("the pre-flight", () => {
       }),
     );
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
 
     await waitFor(() =>
       expect(screen.getByText(/no longer in the bell schedule/i)).toBeTruthy(),
@@ -354,8 +368,7 @@ describe("the pre-flight", () => {
       }),
     );
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
 
     await waitFor(() => expect(screen.getByText(/double-booked/i)).toBeTruthy());
     // Reported, and labelled as not the repair's doing -- but not a bar to running it.
@@ -367,8 +380,7 @@ describe("the pre-flight", () => {
 describe("the preview", () => {
   it("says the attempt made no changes, never that nothing could be improved", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
 
     await finishWith(result());
@@ -386,8 +398,7 @@ describe("the preview", () => {
 
   it("labels a pre-existing violation as not the repair's doing and still offers Apply", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
 
     await finishWith(
@@ -414,8 +425,7 @@ describe("the preview", () => {
 
   it("offers a separate repair rather than widening this one", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
 
     await finishWith(
@@ -444,8 +454,7 @@ describe("the preview", () => {
 
   it("names a limit rather than presenting it as a conclusion", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
 
     await finishWith(
@@ -462,8 +471,7 @@ describe("the preview", () => {
 
   it("shows every change as a word as well as a tint", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
 
     await finishWith(
@@ -515,8 +523,7 @@ describe("the preview", () => {
 
   it("separates what the scope could not place from what it never attempted", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
 
     await finishWith(
@@ -576,8 +583,7 @@ describe("applying", () => {
       entries: 12,
     });
     mount({ onApplied });
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await finishWith(result());
 
@@ -594,8 +600,7 @@ describe("applying", () => {
 
   it("refuses to apply without a name", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await finishWith(result());
 
@@ -608,8 +613,7 @@ describe("applying", () => {
 
   it("does not offer Apply for a result the backend will not accept", async () => {
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await finishWith(
       result({}, { notApplyable: "the repair was cancelled, so there is nothing to apply" }),
@@ -629,8 +633,7 @@ describe("applying", () => {
       message: "the arrangement was edited since the repair began",
     });
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await finishWith(result());
     await userEvent.click(screen.getByRole("button", { name: /Apply as a new timetable/i }));
@@ -647,8 +650,7 @@ describe("applying", () => {
       message: "a scheduling input moved since the problem was compiled",
     });
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await finishWith(result());
     await userEvent.click(screen.getByRole("button", { name: /Apply as a new timetable/i }));
@@ -665,8 +667,7 @@ describe("applying", () => {
         "the repair changed 2 placement(s) outside the scope it was given, so it was not saved",
     });
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await finishWith(result());
     await userEvent.click(screen.getByRole("button", { name: /Apply as a new timetable/i }));
@@ -681,8 +682,7 @@ describe("applying", () => {
   it("discards the session when the user leaves", async () => {
     const onDone = vi.fn();
     mount({ onDone });
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await finishWith(result());
 
@@ -696,8 +696,7 @@ describe("cancelling", () => {
   it("is honest that cancelling is a request", async () => {
     startRepair.mockResolvedValue({ runId: "run", movable: 12, frozen: 0 });
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await userEvent.click(screen.getByRole("button", { name: "Repair" }));
 
@@ -712,8 +711,7 @@ describe("cancelling", () => {
   it("announces progress in a live region", async () => {
     startRepair.mockResolvedValue({ runId: "run", movable: 12, frozen: 0 });
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+    await userEvent.click(await scopeList());
     await waitFor(() => expect(repairPreflight).toHaveBeenCalled());
     await userEvent.click(screen.getByRole("button", { name: "Repair" }));
 
@@ -758,8 +756,7 @@ describe("a run that finishes before anybody is listening", () => {
       });
 
       mount();
-      await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-      await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+      await userEvent.click(await scopeList());
       await userEvent.click(screen.getByRole("button", { name: "Repair" }));
 
       await waitFor(() => expect(repairStatus).toHaveBeenCalled());
@@ -796,8 +793,7 @@ describe("a run that finishes before anybody is listening", () => {
       });
 
       mount();
-      await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-      await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+      await userEvent.click(await scopeList());
       await userEvent.click(screen.getByRole("button", { name: "Repair" }));
       await waitFor(() => expect(fire).not.toBeNull());
       await act(async () => {
@@ -825,8 +821,7 @@ describe("a run that finishes before anybody is listening", () => {
       repairStatus.mockRejectedValue(new Error("the workspace is busy"));
 
       mount();
-      await waitFor(() => expect(repairScopes).toHaveBeenCalled());
-      await userEvent.click(screen.getByRole("radio", { name: /Whole timetable/ }));
+      await userEvent.click(await scopeList());
       await userEvent.click(screen.getByRole("button", { name: "Repair" }));
 
       await waitFor(() => expect(screen.getByText(/lost sight of this repair/i)).toBeTruthy());
@@ -862,7 +857,7 @@ describe("finding one scope among many", () => {
   it("offers no filter for a short list", async () => {
     repairScopes.mockResolvedValue(scopes([option()]));
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+    await scopeList();
     // A control in the way of a two-row list is worse than no control.
     expect(screen.queryByRole("searchbox")).toBeNull();
   });
@@ -870,7 +865,7 @@ describe("finding one scope among many", () => {
   it("narrows a long list by name, and says how much it is hiding", async () => {
     repairScopes.mockResolvedValue(manyScopes());
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+    await scopeList();
     expect(screen.getAllByRole("radio").length).toBe(57);
 
     await userEvent.type(screen.getByRole("searchbox"), "10-ART");
@@ -887,7 +882,7 @@ describe("finding one scope among many", () => {
     // not have to know which.
     repairScopes.mockResolvedValue(manyScopes());
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+    await scopeList();
 
     await userEvent.type(screen.getByRole("searchbox"), "room");
     await waitFor(() => expect(screen.getAllByRole("radio").length).toBe(2));
@@ -899,7 +894,7 @@ describe("finding one scope among many", () => {
     // cleared box is the one way this control could make the screen worse.
     repairScopes.mockResolvedValue(manyScopes());
     mount();
-    await waitFor(() => expect(repairScopes).toHaveBeenCalled());
+    await scopeList();
 
     await userEvent.type(screen.getByRole("searchbox"), "zzzz no such thing");
     await waitFor(() =>
