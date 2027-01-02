@@ -98,7 +98,7 @@ import {
 } from "../../ipc/edit";
 import { isInputsChanged } from "../../ipc/timetables";
 import { Banner, Loading } from "../ui/Shell";
-import { FindingsPanel, UsabilityLine } from "./Disclosure";
+import { FindingsPanel, UnverifiedPanel, UsabilityLine } from "./Disclosure";
 import { DayStrip, ScopePicker, WHOLE_CYCLE_LIMIT, useScopeLoad } from "./ScopeView";
 import { TimetableGrid, type Editing } from "./TimetableGrid";
 
@@ -776,6 +776,23 @@ export function EditTimetable(props: {
         you do here alters it.
       </p>
       <FindingsPanel findings={state.findings} counts={state.counts} />
+
+      {/*
+       * What the editor could not check, said where a move is being made.
+       *
+       * The viewer shows this and the editor did not, which is the wrong way round: the
+       * editor is where a person puts two lessons into one slot and is told it is legal.
+       * An undecided student-group pair is exactly the case where that answer is *"nothing
+       * proves they collide"* rather than *"they do not"*, and a reader deciding whether to
+       * make the move is the reader who most needs to know.
+       *
+       * These are facts about the **inputs** — which pairs are undecided, which lessons have
+       * no expected attendance — so they do not move as the arrangement does, and the
+       * session's own cross-session guard is what refuses an edit once an input has. `canName`
+       * is false because a stored evaluation keeps counts and no names; the panel says which
+       * it is showing rather than implying it knows more.
+       */}
+      <UnverifiedPanel counts={state.timetable.unverified} canName={false} />
     </div>
   );
 }

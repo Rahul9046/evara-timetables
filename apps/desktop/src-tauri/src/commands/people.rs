@@ -341,7 +341,19 @@ pub fn setup_group_relationship_overview(
     state: State<'_, AppState>,
     school_id: Uuid,
 ) -> SetupResult<GroupRelationshipOverview> {
-    let ws = workspace(&state)?;
+    group_relationships_of(&state, school_id)
+}
+
+/// The body of [`setup_group_relationship_overview`], over a plain `&AppState`.
+///
+/// The seam `structure.rs` established and the acceptance workflow depends on: a
+/// `#[tauri::command]` cannot be called from a test, and a test that drove a copy would be
+/// asserting about the copy.
+pub(crate) fn group_relationships_of(
+    state: &AppState,
+    school_id: Uuid,
+) -> SetupResult<GroupRelationshipOverview> {
+    let ws = workspace(state)?;
     Ok(ws.scheduling()?.group_relationships(school_id)?)
 }
 
@@ -361,7 +373,26 @@ pub fn setup_group_relationship_declare(
     relation: String,
     note: Option<String>,
 ) -> SetupResult<StudentGroupOverlap> {
-    let declared = match relation.as_str() {
+    declare_group_relationship_in(
+        &state,
+        school_id,
+        first_group_id,
+        second_group_id,
+        &relation,
+        note.as_deref(),
+    )
+}
+
+/// The body of [`setup_group_relationship_declare`], over a plain `&AppState`.
+pub(crate) fn declare_group_relationship_in(
+    state: &AppState,
+    school_id: Uuid,
+    first_group_id: Uuid,
+    second_group_id: Uuid,
+    relation: &str,
+    note: Option<&str>,
+) -> SetupResult<StudentGroupOverlap> {
+    let declared = match relation {
         "OVERLAPS" => DeclaredRelation::Overlaps,
         "DISJOINT" => DeclaredRelation::Disjoint,
         other => {
@@ -373,13 +404,13 @@ pub fn setup_group_relationship_declare(
             });
         }
     };
-    let mut ws = workspace(&state)?;
+    let mut ws = workspace(state)?;
     Ok(ws.people()?.declare_group_relationship(
         school_id,
         first_group_id,
         second_group_id,
         declared,
-        note.as_deref(),
+        note,
     )?)
 }
 
@@ -396,7 +427,17 @@ pub fn setup_group_relationship_withdraw(
     id: Uuid,
     expected_rev: i64,
 ) -> SetupResult<()> {
-    let mut ws = workspace(&state)?;
+    withdraw_group_relationship_in(&state, school_id, id, expected_rev)
+}
+
+/// The body of [`setup_group_relationship_withdraw`], over a plain `&AppState`.
+pub(crate) fn withdraw_group_relationship_in(
+    state: &AppState,
+    school_id: Uuid,
+    id: Uuid,
+    expected_rev: i64,
+) -> SetupResult<()> {
+    let mut ws = workspace(state)?;
     let expected = Expected::Rev(expected_rev);
     Ok(ws
         .people()?

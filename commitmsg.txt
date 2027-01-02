@@ -1,92 +1,45 @@
-An ADR that was never written, and a sheet that could not carry the answer
+The editor told you a move was legal and not what it had not checked
 
-Three findings from the adversarial pass, and one of them had been
-sitting in twenty-two files.
+Two gaps the review found on the boundary between layers, where neither
+side's own tests look.
 
-**ADR 0084 was taken.** Every citation V20 wrote — the migration, the
-repository, the evaluator, the loader, nine more — pointed at
-`0084-a-pair-of-groups-may-be-declared-directly.md`, which does not
-exist. 0084 is the configuration-screen ADR from the preceding round, so
-every one of those links was broken and the decision itself — a pair
-rather than a partition, rejecting a reasonable alternative — had never
-been recorded, which CLAUDE.md §5 requires. Written as **0085** and the
-citations corrected with it, including its own numbering note so the
-next reader is not left wondering.
+**The editor showed no unverified counts.** The viewer shows them, the
+generated result shows them, the printed document puts the mandatory
+ones on the first page — and the one screen that does not is the one
+where a person puts two lessons into the same slot and is told it is
+legal. An undecided student-group pair is precisely the case where that
+answer means *"nothing proves they collide"* rather than *"they do
+not"*, and the reader deciding whether to make the move is the reader
+who most needs to know. `UnverifiedPanel` is now below the findings,
+with `canName` false because a stored evaluation keeps counts and no
+names, and with the reason it does not move as the arrangement does:
+these are facts about the **inputs**, and the session's cross-session
+guard is what refuses an edit once one has changed.
 
-The migration comment moved too, which is an amendment to a migration
-file and therefore needs saying out loud. `V20` is **unreleased**: it is
-not on develop, no installer carries it, and the user's own test campus
-reports schema 19 — `evara validate --project` confirmed that on the
-read-only path before anything was touched. So this is the last moment
-the file can be corrected at all, and it is being done before the
-installer rather than after. Nothing else in it changed.
+**And nothing crossed the boundary the panel lives on.** `evara-db`'s
+`tests_declarations` proves the projection, `GroupRelationships.test.tsx`
+proves the screen, and a wrong identifier or a dropped revision lives
+exactly between them. So the acceptance module gains a second workflow
+over the real command bodies: open the panel on a school that answers
+all thirty-six pairs, clear one, see that exactly that pair reopens and
+is not one a parent could settle, **generate**, and assert the timetable
+discloses `indeterminateStudentPairs == 1`.
 
-**The configuration export could not round-trip what the product could
-store.** `children_are_disjoint` has been a column of the student-group
-sheet since Stage D, so a parent's answer always came back. The pairwise
-half had no sheet, so a school that answered its option blocks, exported
-everything and imported it into a second campus file lost **exactly** the
-statements no hierarchy can make. `GroupOverlaps` is the thirty-first
-kind, in the People group, after group members — and it is also the
-bulk route the panel is the wrong shape for, which is the same reason
-the panel exists: an elective drawn from three form classes is more
-pairs than anybody wants to click through.
+That last step is the whole claim of §2 of the brief made checkable —
+the figure the screen shows and the figure a timetable carries are the
+same question asked of the same evaluator, and this is what would catch
+them drifting apart. Then answer it again and watch both settle.
 
-A file can write two of the three states and not the third. *Not stated*
-is the absence of a row, so a blank cannot withdraw an answer — the
-same rule that makes an unmapped column leave a stored value alone — and
-the refusal names the *Clear* button instead of accepting a clearance.
-Six tests: the round trip, the unordered duplicate, the unknown relation,
-a group against itself, the replace a user agrees to, and a pair of
-another school's groups refused on both columns at once.
+A third test keeps the two refusals apart from the workflow, because
+they are what happens when the screen asks for something the repository
+will not do rather than a step in anything: a relation this build does
+not store is refused (there is no third value — *not stated* is the
+absence of a row), a stale revision is a conflict rather than a silent
+overwrite, and neither wrote anything.
 
-**Three areas had three paddings and two and a half measures.** School
-Setup `18px 28px 64px` capped at 1040px, Constraints `22px 26px 48px`
-capped at nothing at all, Timetables `16px 24px 48px` capped at 1180px.
-Nobody decided that; it is what three screens written at three times
-look like, and on a 2048px monitor the Constraints list of thirty-one
-rules ran the full window beside a Setup screen that did not. One page
-scale in tokens, and two measures — a form wants a narrow one and a data
-surface wants the room; what was wrong was that the difference was three
-numbers nobody had compared. Both halves are asserted, and both
-assertions fail when a literal comes back.
-
-Also in the pass, and smaller:
-
-- the panel says its figures are **school-wide**, because a generated
-  timetable discloses one term's and a reader comparing 12 against 9
-  deserves to be told why rather than to wonder which is wrong;
-- the pinned actions column lost the row rule under it —
-  `border-collapse` hands borders to a layer below every cell
-  background, so an opaque sticky cell hides the line. Redrawn as a
-  shadow, the same fix the sticky header needed;
-- `session.rs` claimed *"nothing leaves `Saved`"* and `discard` leaves
-  it from every state. The **code** is right and tested —
-  `a_discard_after_a_save_still_marks_the_session_discarded_without_unsaving_it`
-  — so the header now states the guarantee that is actually load-bearing
-  (no second save is reachable, because `claim_save` is the only door)
-  rather than a stronger one nothing holds.
-
-**Print, measured rather than asserted.** `pdf:matrix` renders all six
-documents a school can print — master standard and compact, teacher,
-group, class section, room — through the shipped component and the
-shipped CSS in a real engine, and asserts thirteen things about each:
-five day columns and not seven, a `<thead>` on every grid so the header
-repeats across pages, one header row, the mandatory disclosures on the
-first page, the printed-at line, the provenance footnote, and **no web
-address anywhere in the document**. Seventy-eight assertions, all green;
-the address one fails on all six when a URL is injected.
-
-The `tauri.localhost` question is answered by a control rather than a
-claim: the same page printed twice, once with empty header and footer
-templates and once with the engine's own defaults, comes back 263 712 B
-/ 22 streams / 8 fonts against 289 020 B / 24 / 10. The difference is
-the engine drawing text Evara never wrote. Evara cannot set that on
-either platform, so `PrintView` now says where the line comes from and
-names the control that turns it off — which is the only remedy there is,
-and is not a verification of the native dialogue.
-
-Two scopes had never been rendered in this repository at all: a class
-section's 54 sheets over 84 pages, and a room's 11 over 14.
+The three `V20` handlers gained `&AppState` bodies to make that
+possible, which is the seam `structure.rs` established and for the same
+reason: a `#[tauri::command]` cannot be called from a test, and a test
+that drove a copy would be asserting about the copy.
 
 Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>

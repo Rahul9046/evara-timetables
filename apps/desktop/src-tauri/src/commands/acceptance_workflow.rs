@@ -170,6 +170,180 @@ fn the_twenty_six_step_acceptance_workflow() {
     // which is ADR 0082's rule made into a property of this test rather than a comment.
 }
 
+/// The pairwise-relationship panel, through the handlers that serve it.
+///
+/// # Why this is beside the twenty-six steps rather than inside them
+///
+/// It is a different workflow with a different subject: a school answering a question about
+/// two of its groups, not a timetabler generating and saving. Numbering it into the
+/// acceptance walkthrough would renumber twenty-six assertions for no gain and would make
+/// the walkthrough's own narrative — open, configure, generate, poll, save, edit, export,
+/// reopen — harder to read.
+///
+/// What it has in common is the thing that matters: it drives the **real** command bodies
+/// over a real project, because the panel's whole risk is that it says something the engine
+/// does not. `evara-db`'s `tests_declarations` proves the projection and
+/// `GroupRelationships.test.tsx` proves the screen; neither crosses the boundary between
+/// them, which is where a wrong identifier or a dropped revision lives.
+#[test]
+fn the_group_relationship_panel_through_its_own_handlers() {
+    let held = Session::new();
+    let state = &held.state;
+    let school = held.selection.school_id;
+
+    // --- 1. what the panel opens on -------------------------------------------------
+    //
+    // The acceptance school answers all thirty-six of its pairs, which is what makes it the
+    // one fixture with nothing undecided — and therefore the one that would hide a panel
+    // that silently reported nothing at all. Both halves are asserted.
+    let opened = super::people::group_relationships_of(state, school).expect("1: the overview");
+    assert_eq!(opened.counts.groups, 9, "1: nine groups");
+    assert_eq!(
+        opened.counts.taught_groups, 9,
+        "1: every one of them taught"
+    );
+    assert_eq!(opened.counts.reachable_pairs, 36, "1: nine choose two");
+    assert_eq!(opened.counts.declarations, 36, "1: every pair answered");
+    assert_eq!(opened.counts.undecided, 0);
+    assert_eq!(opened.counts.overruled, 0);
+    assert!(opened.open.is_empty(), "1: nothing on the worklist");
+
+    // --- 2. clearing one answer reopens exactly that pair ---------------------------
+    //
+    // *Clear* is not *they may overlap*: the pair goes back to undecided, which keeps the
+    // lessons apart and is disclosed. The count moving by one is what says so.
+    let art_and_form = opened
+        .declarations
+        .iter()
+        .find(|row| {
+            let names = [
+                row.first_group_name.as_str(),
+                row.second_group_name.as_str(),
+            ];
+            names.contains(&"10 Art") && names.contains(&"10A")
+        })
+        .expect("2: the option set and the form class are answered")
+        .clone();
+    super::people::withdraw_group_relationship_in(state, school, art_and_form.id, art_and_form.rev)
+        .expect("2: withdrawn");
+
+    let reopened = super::people::group_relationships_of(state, school).expect("2: the overview");
+    assert_eq!(reopened.counts.declarations, 35);
+    assert_eq!(reopened.counts.undecided, 1, "2: exactly that pair");
+    let pair = reopened.open.first().expect("2: and it is on the worklist");
+    let names = [
+        pair.first_group_name.as_str(),
+        pair.second_group_name.as_str(),
+    ];
+    assert!(
+        names.contains(&"10 Art") && names.contains(&"10A"),
+        "{names:?}"
+    );
+    assert!(
+        !pair.settled_by_parent,
+        "2: the acceptance school is flat, so no parent could answer this"
+    );
+
+    // --- 3. a generated timetable discloses it, which is the point of the panel ------
+    //
+    // The figure the screen shows and the figure a timetable carries are the same question
+    // asked of the same evaluator. This is the step that would catch them drifting apart.
+    let started = start(
+        Arc::clone(&held.host) as Arc<dyn SolveHost>,
+        state,
+        held.selection,
+        Some(GenerateSettings {
+            seed: Some(2027),
+            ..GenerateSettings::default()
+        }),
+    )
+    .expect("3: the run starts");
+    assert_eq!(
+        held.await_run(started.run_id),
+        SessionPhase::Finished,
+        "3: it finishes"
+    );
+    let result = generate_result(state, started.run_id).expect("3: the result");
+    assert_eq!(
+        result.outcome.unverified.indeterminate_student_pairs, 1,
+        "3: the pair the panel reopened is the pair the timetable discloses"
+    );
+
+    // --- 4. answering it again settles both ------------------------------------------
+    let written = super::people::declare_group_relationship_in(
+        state,
+        school,
+        pair.first_group_id,
+        pair.second_group_id,
+        "OVERLAPS",
+        Some("Art draws from all three Year 10 form classes"),
+    )
+    .expect("4: declared");
+    assert_eq!(
+        written.rev, 1,
+        "4: a new row, because the old one was withdrawn"
+    );
+
+    let settled = super::people::group_relationships_of(state, school).expect("4: the overview");
+    assert_eq!(settled.counts.declarations, 36);
+    assert_eq!(settled.counts.undecided, 0);
+    let row = settled
+        .declarations
+        .iter()
+        .find(|row| row.id == written.id)
+        .expect("4: projected");
+    assert_eq!(row.relation, "OVERLAPS");
+    assert!(!row.is_overruled, "4: and the rules agree with it");
+    assert_eq!(
+        row.note.as_deref(),
+        Some("Art draws from all three Year 10 form classes")
+    );
+}
+
+/// The two refusals the panel's buttons can meet, through the same handlers.
+///
+/// Separate from the workflow above because neither is a step in it: they are what happens
+/// when the screen asks for something the repository will not do, and a workflow that
+/// included them would be asserting two different things under one name.
+#[test]
+fn a_declaration_is_refused_rather_than_guessed_at_or_overwritten() {
+    let held = Session::new();
+    let state = &held.state;
+    let school = held.selection.school_id;
+
+    let held_rows = super::people::group_relationships_of(state, school).expect("the overview");
+    let existing = held_rows
+        .declarations
+        .first()
+        .expect("the fixture answers every pair");
+
+    // A relation this build does not store. *Not stated* is the absence of a row, so there
+    // is no third value to write and the refusal says so rather than inventing one.
+    let refused = super::people::declare_group_relationship_in(
+        state,
+        school,
+        existing.first_group_id,
+        existing.second_group_id,
+        "NOT STATED",
+        None,
+    );
+    assert!(refused.is_err(), "there is no third stored value");
+
+    // A revision that has moved. The comparison is the statement's `WHERE` clause, so a
+    // stale withdrawal matches nothing and is a conflict rather than a silent success.
+    let conflicted = super::people::withdraw_group_relationship_in(state, school, existing.id, 99);
+    assert!(conflicted.is_err(), "the revision is the predicate");
+
+    assert_eq!(
+        super::people::group_relationships_of(state, school)
+            .expect("the overview again")
+            .counts
+            .declarations,
+        36,
+        "and neither refusal wrote anything"
+    );
+}
+
 /// Steps 1 to 14: open, configure, validate, generate, poll, save, list.
 fn configure_and_generate(held: &Session) -> Uuid {
     let state = &held.state;

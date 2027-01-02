@@ -1270,3 +1270,40 @@ describe("undoing and redoing one edit, end to end", () => {
     expect(applyMove).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("what the editor could not check", () => {
+  it("discloses the unverified counts, where the move is being made", async () => {
+    // The viewer showed these and the editor did not, which is the wrong way round: the
+    // editor is where a person puts two lessons into one slot and is told it is legal, and
+    // an undecided student-group pair is exactly the case where that answer means "nothing
+    // proves they collide" rather than "they do not".
+    await open(
+      aState({
+        timetable: {
+          ...SUMMARY,
+          unverified: {
+            indeterminateStudentPairs: 3,
+            uncheckedCapacities: 0,
+            sharedEntities: 0,
+            unenforcedRestrictions: 0,
+          },
+        },
+      }),
+    );
+    const panel = screen.getByRole("region", { name: /could not check/i });
+    expect(
+      within(panel).getByText(/3 pairs of student groups may share students/),
+    ).toBeTruthy();
+    // And the remedy names the screen that can answer them.
+    expect(panel.textContent).toMatch(/Which groups share students/);
+  });
+
+  it("says so when there is nothing undisclosed, rather than hiding the panel", async () => {
+    // A panel that disappeared when it had nothing to say would make its absence
+    // unreadable — `Disclosure.tsx`'s own rule, and it has to hold here too.
+    await open();
+    const panel = screen.getByRole("region", { name: /could not check/i });
+    expect(panel.textContent).toMatch(/Nothing undisclosed/);
+    expect(panel.textContent).toMatch(/no confirmed clash/);
+  });
+});
