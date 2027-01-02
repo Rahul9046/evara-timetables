@@ -108,7 +108,8 @@ pub use crate::repo::membership::{
 };
 pub use crate::repo::people::{
     GroupKind, People, Student, StudentGroup, StudentGroupInput, StudentGroupMember,
-    StudentGroupMemberInput, StudentInput, Teacher, TeacherInput, YearLevel, YearLevelInput,
+    StudentGroupMemberInput, StudentGroupOverlap, StudentGroupOverlapInput, StudentInput, Teacher,
+    TeacherInput, YearLevel, YearLevelInput,
 };
 pub use crate::repo::relationships::{
     LessonRelationship, LessonRelationshipInput, Line, LineDependents, LineInput, LineMember,
@@ -137,8 +138,9 @@ pub use crate::repo::timetables::{
 };
 pub use crate::repo::{Expected, Stamp};
 pub use crate::scheduling::{
-    Assembly, AssemblyReport, AssemblyStats, Completeness, ProblemIndex, ProblemIndexCounts,
-    Scheduling, SchedulingSelection,
+    Assembly, AssemblyReport, AssemblyStats, Completeness, DeclarationContradiction,
+    DeclarationCounts, GroupDeclaration, GroupRelationshipOverview, OPEN_PAIR_LIMIT, OpenGroupPair,
+    ProblemIndex, ProblemIndexCounts, RelatedGroup, Scheduling, SchedulingSelection,
 };
 pub use crate::settings::{MAX_RECENT_PROJECTS, RecentProject, Settings};
 pub use crate::workspace::{PROJECT_EXTENSION, ProjectSummary, Workspace};
@@ -692,6 +694,10 @@ mod tests_shared_rooms;
 mod tests_time_model;
 #[cfg(test)]
 mod tests_timetables;
+
+/// The read half of the pairwise group-relationship screen.
+#[cfg(test)]
+mod tests_declarations;
 
 /// A real `V19` project opened in this build: every row, identifier, revision and placement.
 #[cfg(test)]

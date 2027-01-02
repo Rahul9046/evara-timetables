@@ -1062,6 +1062,18 @@
   line-height: 1.6;
 }
 
+/*
+ * A finding is two sentences with two jobs: what is wrong, and what to do about it. The
+ * remedy is toned down so the fact reads first; the fact is weighted so the pair is
+ * distinguishable at a glance in a list of six.
+ *
+ * `.ttRepairFindingMessage` was emitted beside the remedy and matched by nothing, so the
+ * two halves rendered identically and the distinction the markup draws was invisible.
+ */
+.ttRepairFindingMessage {
+  font-weight: 600;
+}
+
 .ttRepairFindingRemedy {
   color: var(--text-muted);
 }

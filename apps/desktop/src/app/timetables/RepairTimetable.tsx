@@ -747,35 +747,37 @@ function RepairPreview(props: {
         title="Score"
         note="Three levels, compared in order. Lower is worse; zero is the best reachable."
       >
-        <table className="ttRepairScore">
-          <caption className="srOnly">
-            The timetable&rsquo;s score before and after this repair, at three levels
-          </caption>
-          <thead>
-            <tr>
-              <th scope="col">Level</th>
-              <th scope="col">Before</th>
-              <th scope="col">After</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <th scope="row">Hard</th>
-              <td>{diff.scoreBefore.hard}</td>
-              <td>{diff.scoreAfter.hard}</td>
-            </tr>
-            <tr>
-              <th scope="row">Medium</th>
-              <td>{diff.scoreBefore.medium}</td>
-              <td>{diff.scoreAfter.medium}</td>
-            </tr>
-            <tr>
-              <th scope="row">Soft</th>
-              <td>{diff.scoreBefore.soft}</td>
-              <td>{diff.scoreAfter.soft}</td>
-            </tr>
-          </tbody>
-        </table>
+        <div className="tableScroll">
+          <table className="ttRepairScore">
+            <caption className="srOnly">
+              The timetable&rsquo;s score before and after this repair, at three levels
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Level</th>
+                <th scope="col">Before</th>
+                <th scope="col">After</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Hard</th>
+                <td>{diff.scoreBefore.hard}</td>
+                <td>{diff.scoreAfter.hard}</td>
+              </tr>
+              <tr>
+                <th scope="row">Medium</th>
+                <td>{diff.scoreBefore.medium}</td>
+                <td>{diff.scoreAfter.medium}</td>
+              </tr>
+              <tr>
+                <th scope="row">Soft</th>
+                <td>{diff.scoreBefore.soft}</td>
+                <td>{diff.scoreAfter.soft}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <p className="ttRepairHint">
           {diff.improved
             ? "This repair improves the score."
@@ -812,41 +814,43 @@ function RepairPreview(props: {
       {changes.length > 0 && (
         <Panel title="Every change">
           <div className="ttRepairTableWrap">
-            <table className="ttRepairChanges">
-              <caption className="srOnly">
-                Each lesson this repair would change, with where it was and where it would go
-              </caption>
-              <thead>
-                <tr>
-                  <th scope="col">Lesson</th>
-                  <th scope="col">Change</th>
-                  <th scope="col">Was</th>
-                  <th scope="col">Would be</th>
-                </tr>
-              </thead>
-              <tbody>
-                {changes.map((change) => (
-                  <tr
-                    key={change.activityId}
-                    className={`ttRepairChange ttRepairChange--${change.kind}`}
-                  >
-                    <th scope="row">
-                      {change.lesson ?? change.activityId}
-                      {change.isLocked && (
-                        <span className="ttRepairLocked"> (locked)</span>
-                      )}
-                    </th>
-                    {/* The change is text first, and the aria-label carries it in full so a
-                        screen reader is never relying on the row's tint. */}
-                    <td aria-label={describeChange(change.kind)}>
-                      {describeChange(change.kind)}
-                    </td>
-                    <td>{change.before === null ? "—" : placeOf(change.before)}</td>
-                    <td>{change.after === null ? "—" : placeOf(change.after)}</td>
+            <div className="tableScroll">
+              <table className="ttRepairChanges">
+                <caption className="srOnly">
+                  Each lesson this repair would change, with where it was and where it would go
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Lesson</th>
+                    <th scope="col">Change</th>
+                    <th scope="col">Was</th>
+                    <th scope="col">Would be</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {changes.map((change) => (
+                    <tr
+                      key={change.activityId}
+                      className={`ttRepairChange ttRepairChange--${change.kind}`}
+                    >
+                      <th scope="row">
+                        {change.lesson ?? change.activityId}
+                        {change.isLocked && (
+                          <span className="ttRepairLocked"> (locked)</span>
+                        )}
+                      </th>
+                      {/* The change is text first, and the aria-label carries it in full so a
+                          screen reader is never relying on the row's tint. */}
+                      <td aria-label={describeChange(change.kind)}>
+                        {describeChange(change.kind)}
+                      </td>
+                      <td>{change.before === null ? "—" : placeOf(change.before)}</td>
+                      <td>{change.after === null ? "—" : placeOf(change.after)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </Panel>
       )}

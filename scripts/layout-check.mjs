@@ -62,6 +62,11 @@ const DEFECT_CSS = `
 .ttArea { height: auto !important; }
 .ttScreen { flex: 0 1 auto !important; overflow-y: visible !important; }
 dialog.confirm { display: block !important; max-height: none !important; }
+/* Round 2's long-table defects, restored: a scroller with no height bound (so a sticky
+   header sticks to a box that never scrolls), and an actions column that is not pinned. */
+.tableScroll { max-height: none !important; }
+.dataTable thead th { position: static !important; }
+.dataTable .rowActions { position: static !important; }
 `;
 
 function readStyles() {
@@ -107,6 +112,23 @@ async function measure(browser, styles, extraCss) {
               (found.scrollOwners.length === 0
                 ? " (nothing in its ancestry scrolls)"
                 : ` (scroll owners: ${found.scrollOwners.join(", ")})`),
+          );
+        }
+      }
+
+      /*
+       * What stays put when the scroller is driven to its far end. `data-reach` asks "can
+       * this be brought on screen?"; this asks "is it still on screen once the reader has
+       * scrolled past it?", which is a different question and the one a sticky header and a
+       * pinned actions column exist to answer.
+       */
+      for (const [name, found] of Object.entries(report.sticky)) {
+        if (!found.reachable) {
+          failures.push(
+            `${where}: "${name}" did not stay put — after scrolling ` +
+              `${found.scrolledDown}px down and ${found.scrolledAcross}px across, ` +
+              `${found.visibleHeight} of ${found.height}px tall and ${found.visibleWidth} of ` +
+              `${found.width}px wide are painted`,
           );
         }
       }

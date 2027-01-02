@@ -165,18 +165,25 @@ describe("focus indicators", () => {
     // below finds the ancestor's `:has(:focus-visible)` to prove it.
     for (const sheet of sheets) {
       const rules = [...sheet.text.matchAll(/([^{}]+)\{([^}]*outline:\s*none[^}]*)\}/g)];
-      for (const [, selector, body] of rules) {
+      for (const rule of rules) {
+        // Read into named locals rather than destructured in the `for` head. This
+        // `tsconfig` sets `noUncheckedIndexedAccess`, so a capture group is
+        // `string | undefined` and handing one straight to `RegExp.test` does not
+        // type-check — which `npm run typecheck` reported and no earlier run had.
+        const selector = (rule[1] ?? "").trim();
+        const body = rule[2] ?? "";
+        const last = selector.split(/[\s,>]+/).pop() ?? "";
         const replaced =
           /box-shadow/.test(body) ||
           /border-color/.test(body) ||
           // The element's own focus is drawn by a wrapper, which the sheet must also style.
-          new RegExp(
-            `:has\\([^)]*${(selector ?? "").trim().split(/[\s,>]+/).pop()?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
-          ).test(sheet.text) ||
+          new RegExp(`:has\\([^)]*${last.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(
+            sheet.text,
+          ) ||
           /:has\([^)]*:focus-visible\)/.test(sheet.text);
         expect(
           replaced,
-          `${sheet.name}: "${(selector ?? "").trim()}" removes the outline and puts nothing back`,
+          `${sheet.name}: "${selector}" removes the outline and puts nothing back`,
         ).toBe(true);
       }
     }

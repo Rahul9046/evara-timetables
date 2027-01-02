@@ -59,10 +59,10 @@ const UNVERIFIED: ReadonlyArray<{
       `${n} pair${n === 1 ? "" : "s"} of student groups may share students — Evara has not` +
       " been told, so a pair that does may be timetabled together.",
     // Naming the pairs needs the groups, and a stored timetable's evaluation keeps counts
-    // and no names (`timetable_evaluation`). The pre-flight check on the Generate screen
-    // has the compiled problem in hand and does name them, so this points there rather
-    // than inventing a list it cannot have.
-    fix: "Answer “do its subdivisions share students?” on the parent groups, under Student groups. Generating again names the pairs that are still undecided.",
+    // and no names (`timetable_evaluation`). So this points at the screen that *can* name
+    // them rather than inventing a list it cannot have — and since `V20` that screen is
+    // where a pair is answered too, which is the remedy for the pairs no parent reaches.
+    fix: "Answer them under Student groups → “Which groups share students”, which lists every undecided pair and takes one answer each. Where the groups are subdivisions of one parent, answering “do its subdivisions share students?” on that parent settles them all at once.",
   },
   {
     key: "uncheckedCapacities",

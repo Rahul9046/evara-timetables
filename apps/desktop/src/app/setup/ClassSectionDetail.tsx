@@ -315,61 +315,63 @@ function SectionTeachers(props: {
           </p>
         </EmptyState>
       ) : (
-        <table className="dataTable">
-          <caption className="srOnly">Teachers assigned to this class section</caption>
-          <thead>
-            <tr>
-              <th scope="col">Last name</th>
-              <th scope="col">First name</th>
-              <th scope="col">Staff code</th>
-              <th scope="col">At this school</th>
-              <th scope="col">{course.subject.name}</th>
-              <th scope="col">
-                <span className="srOnly">Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {assigned.items.map((entry) => (
-              <tr key={entry.assignment.id}>
-                <td>{entry.teacher.familyName}</td>
-                <td>{entry.teacher.givenName}</td>
-                <td>{entry.teacher.code ?? "—"}</td>
-                <td>
-                  {entry.membership.isActive && entry.teacher.isActive ? (
-                    "Currently teaching"
-                  ) : (
-                    <span title="Their existing assignments are kept — only new ones are refused. See ADR 0018.">
-                      No longer teaching
-                    </span>
-                  )}
-                </td>
-                <td>
-                  {entry.qualified ? (
-                    "Qualified"
-                  ) : (
-                    <span
-                      className="warnish"
-                      title="No qualification for this subject is recorded. The assignment stands; record one on the Teachers screen if it should be there."
-                    >
-                      Not recorded
-                    </span>
-                  )}
-                </td>
-                <td className="rowActions">
-                  <button
-                    type="button"
-                    className="linkish danger"
-                    disabled={busy}
-                    onClick={() => setPending(entry)}
-                  >
-                    Remove
-                  </button>
-                </td>
+        <div className="tableScroll">
+          <table className="dataTable">
+            <caption className="srOnly">Teachers assigned to this class section</caption>
+            <thead>
+              <tr>
+                <th scope="col">Last name</th>
+                <th scope="col">First name</th>
+                <th scope="col">Staff code</th>
+                <th scope="col">At this school</th>
+                <th scope="col">{course.subject.name}</th>
+                <th scope="col">
+                  <span className="srOnly">Actions</span>
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {assigned.items.map((entry) => (
+                <tr key={entry.assignment.id}>
+                  <td>{entry.teacher.familyName}</td>
+                  <td>{entry.teacher.givenName}</td>
+                  <td>{entry.teacher.code ?? "—"}</td>
+                  <td>
+                    {entry.membership.isActive && entry.teacher.isActive ? (
+                      "Currently teaching"
+                    ) : (
+                      <span title="Their existing assignments are kept — only new ones are refused. See ADR 0018.">
+                        No longer teaching
+                      </span>
+                    )}
+                  </td>
+                  <td>
+                    {entry.qualified ? (
+                      "Qualified"
+                    ) : (
+                      <span
+                        className="warnish"
+                        title="No qualification for this subject is recorded. The assignment stands; record one on the Teachers screen if it should be there."
+                      >
+                        Not recorded
+                      </span>
+                    )}
+                  </td>
+                  <td className="rowActions">
+                    <button
+                      type="button"
+                      className="linkish danger"
+                      disabled={busy}
+                      onClick={() => setPending(entry)}
+                    >
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {(candidates.items ?? []).length === 0 ? (
@@ -579,56 +581,58 @@ function SectionGroups(props: {
         </EmptyState>
       ) : (
         <>
-          <table className="dataTable">
-            <caption className="srOnly">Student groups attending this class section</caption>
-            <thead>
-              <tr>
-                <th scope="col">Group</th>
-                <th scope="col">Code</th>
-                <th scope="col">Kind</th>
-                <th scope="col" className="num">
-                  Declared size
-                </th>
-                <th scope="col" className="num">
-                  Members listed
-                </th>
-                <th scope="col" className="num">
-                  Counts as
-                </th>
-                <th scope="col">
-                  <span className="srOnly">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {attending.items.map((entry) => (
-                <tr key={entry.association.id}>
-                  <td>{entry.group.name}</td>
-                  <td>{entry.group.code ?? "—"}</td>
-                  <td>{entry.group.kind}</td>
-                  <td className="num">
-                    {entry.group.size === null ? (
-                      <span className="absent">Not declared</span>
-                    ) : (
-                      String(entry.group.size)
-                    )}
-                  </td>
-                  <td className="num">{entry.namedMembers}</td>
-                  <td className="num">{entry.population}</td>
-                  <td className="rowActions">
-                    <button
-                      type="button"
-                      className="linkish danger"
-                      disabled={busy}
-                      onClick={() => setPending(entry)}
-                    >
-                      Remove
-                    </button>
-                  </td>
+          <div className="tableScroll">
+            <table className="dataTable">
+              <caption className="srOnly">Student groups attending this class section</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Group</th>
+                  <th scope="col">Code</th>
+                  <th scope="col">Kind</th>
+                  <th scope="col" className="num">
+                    Declared size
+                  </th>
+                  <th scope="col" className="num">
+                    Members listed
+                  </th>
+                  <th scope="col" className="num">
+                    Counts as
+                  </th>
+                  <th scope="col">
+                    <span className="srOnly">Actions</span>
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {attending.items.map((entry) => (
+                  <tr key={entry.association.id}>
+                    <td>{entry.group.name}</td>
+                    <td>{entry.group.code ?? "—"}</td>
+                    <td>{entry.group.kind}</td>
+                    <td className="num">
+                      {entry.group.size === null ? (
+                        <span className="absent">Not declared</span>
+                      ) : (
+                        String(entry.group.size)
+                      )}
+                    </td>
+                    <td className="num">{entry.namedMembers}</td>
+                    <td className="num">{entry.population}</td>
+                    <td className="rowActions">
+                      <button
+                        type="button"
+                        className="linkish danger"
+                        disabled={busy}
+                        onClick={() => setPending(entry)}
+                      >
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           <p className="panelNote" role="note">
             This section&rsquo;s audience is <strong>{total}</strong>. A group with no
             declared size contributes its listed membership instead — &ldquo;not
@@ -801,51 +805,53 @@ function SectionRoster(props: {
         </EmptyState>
       ) : (
         <>
-          <table className="dataTable">
-            <caption className="srOnly">Students named on this class section's roster</caption>
-            <thead>
-              <tr>
-                <th scope="col">Last name</th>
-                <th scope="col">First name</th>
-                <th scope="col">Admission number</th>
-                <th scope="col">In an attending group</th>
-                <th scope="col">
-                  <span className="srOnly">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {roster.items.map((entry) => (
-                <tr key={entry.enrolment.id}>
-                  <td>{entry.student.familyName}</td>
-                  <td>{entry.student.givenName}</td>
-                  <td>{entry.student.code ?? "—"}</td>
-                  <td>
-                    {entry.coveredByGroup ? (
-                      "Yes"
-                    ) : (
-                      <span
-                        className="warnish"
-                        title="No group attending this section has them as a member, so the audience figure does not include them."
-                      >
-                        No
-                      </span>
-                    )}
-                  </td>
-                  <td className="rowActions">
-                    <button
-                      type="button"
-                      className="linkish danger"
-                      disabled={busy}
-                      onClick={() => setPending(entry)}
-                    >
-                      Remove
-                    </button>
-                  </td>
+          <div className="tableScroll">
+            <table className="dataTable">
+              <caption className="srOnly">Students named on this class section's roster</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Last name</th>
+                  <th scope="col">First name</th>
+                  <th scope="col">Admission number</th>
+                  <th scope="col">In an attending group</th>
+                  <th scope="col">
+                    <span className="srOnly">Actions</span>
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {roster.items.map((entry) => (
+                  <tr key={entry.enrolment.id}>
+                    <td>{entry.student.familyName}</td>
+                    <td>{entry.student.givenName}</td>
+                    <td>{entry.student.code ?? "—"}</td>
+                    <td>
+                      {entry.coveredByGroup ? (
+                        "Yes"
+                      ) : (
+                        <span
+                          className="warnish"
+                          title="No group attending this section has them as a member, so the audience figure does not include them."
+                        >
+                          No
+                        </span>
+                      )}
+                    </td>
+                    <td className="rowActions">
+                      <button
+                        type="button"
+                        className="linkish danger"
+                        disabled={busy}
+                        onClick={() => setPending(entry)}
+                      >
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           {uncovered > 0 && (
             <p className="panelNote" role="note">
               {uncovered === 1
@@ -1174,48 +1180,50 @@ function SectionOccurrences(props: {
           )}
         </EmptyState>
       ) : (
-        <table className="dataTable">
-          <caption className="srOnly">Lesson occurrences of this class section</caption>
-          <thead>
-            <tr>
-              <th scope="col">Lesson</th>
-              <th scope="col">Label</th>
-              <th scope="col" className="num">
-                Periods
-              </th>
-              <th scope="col">
-                <span className="srOnly">Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {activities.items.map((row, index) => (
-              <tr key={row.id}>
-                <td>{index + 1}</td>
-                <td>{row.name ?? <span className="absent">Unnamed</span>}</td>
-                <td className="num">{row.durationPeriods}</td>
-                <td className="rowActions">
-                  <button
-                    type="button"
-                    className="linkish"
-                    disabled={busy}
-                    onClick={() => open(row)}
-                  >
-                    Edit
-                  </button>{" "}
-                  <button
-                    type="button"
-                    className="linkish danger"
-                    disabled={busy}
-                    onClick={() => setPending(row)}
-                  >
-                    Delete
-                  </button>
-                </td>
+        <div className="tableScroll">
+          <table className="dataTable">
+            <caption className="srOnly">Lesson occurrences of this class section</caption>
+            <thead>
+              <tr>
+                <th scope="col">Lesson</th>
+                <th scope="col">Label</th>
+                <th scope="col" className="num">
+                  Periods
+                </th>
+                <th scope="col">
+                  <span className="srOnly">Actions</span>
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {activities.items.map((row, index) => (
+                <tr key={row.id}>
+                  <td>{index + 1}</td>
+                  <td>{row.name ?? <span className="absent">Unnamed</span>}</td>
+                  <td className="num">{row.durationPeriods}</td>
+                  <td className="rowActions">
+                    <button
+                      type="button"
+                      className="linkish"
+                      disabled={busy}
+                      onClick={() => open(row)}
+                    >
+                      Edit
+                    </button>{" "}
+                    <button
+                      type="button"
+                      className="linkish danger"
+                      disabled={busy}
+                      onClick={() => setPending(row)}
+                    >
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {summary !== null && summary.demand.occurrences > 0 && (

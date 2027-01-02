@@ -640,80 +640,84 @@ function MappingPanel(props: {
       title="3 — Which column is which?"
       note="Evara's suggestions come from the headings. Change any of them; leave a column unmapped and Evara will not touch that field at all."
     >
-      <table className="importMapping">
-        <thead>
-          <tr>
-            <th scope="col">Evara field</th>
-            <th scope="col">Column in your file</th>
-            <th scope="col">What it is for</th>
-          </tr>
-        </thead>
-        <tbody>
-          {source.fields.map((field) => {
-            const at = mapping[field.key];
-            return (
-              <tr key={field.key}>
-                <th scope="row">
-                  {field.label}
-                  {field.required && (
-                    <abbr title="Required" aria-label="required">
-                      {" *"}
-                    </abbr>
-                  )}
-                </th>
-                <td>
-                  <select
-                    aria-label={`Column for ${field.label}`}
-                    value={at === undefined ? "" : String(at)}
-                    disabled={busy}
-                    onChange={(event) => {
-                      const next = { ...mapping };
-                      if (event.target.value === "") delete next[field.key];
-                      else next[field.key] = Number(event.target.value);
-                      onChange(next);
-                    }}
-                  >
-                    <option value="">Not in this file</option>
-                    {source.headers.map((heading, index) => (
-                      <option key={index} value={index}>
-                        {heading === "" ? `Column ${index + 1}` : heading}
-                        {used.has(index) && at !== index ? " (already used)" : ""}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td className="muted">{field.hint}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      <div className="tableScroll">
+        <table className="importMapping">
+          <thead>
+            <tr>
+              <th scope="col">Evara field</th>
+              <th scope="col">Column in your file</th>
+              <th scope="col">What it is for</th>
+            </tr>
+          </thead>
+          <tbody>
+            {source.fields.map((field) => {
+              const at = mapping[field.key];
+              return (
+                <tr key={field.key}>
+                  <th scope="row">
+                    {field.label}
+                    {field.required && (
+                      <abbr title="Required" aria-label="required">
+                        {" *"}
+                      </abbr>
+                    )}
+                  </th>
+                  <td>
+                    <select
+                      aria-label={`Column for ${field.label}`}
+                      value={at === undefined ? "" : String(at)}
+                      disabled={busy}
+                      onChange={(event) => {
+                        const next = { ...mapping };
+                        if (event.target.value === "") delete next[field.key];
+                        else next[field.key] = Number(event.target.value);
+                        onChange(next);
+                      }}
+                    >
+                      <option value="">Not in this file</option>
+                      {source.headers.map((heading, index) => (
+                        <option key={index} value={index}>
+                          {heading === "" ? `Column ${index + 1}` : heading}
+                          {used.has(index) && at !== index ? " (already used)" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td className="muted">{field.hint}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
 
       {source.sample.length > 0 && (
         <>
           <h4>The first few rows, as Evara read them</h4>
-          <table className="importSample">
-            <thead>
-              <tr>
-                <th scope="col">Row</th>
-                {source.headers.map((heading, index) => (
-                  <th key={index} scope="col">
-                    {heading === "" ? `Column ${index + 1}` : heading}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {source.sample.map((row) => (
-                <tr key={row.line}>
-                  <th scope="row">{row.line}</th>
-                  {source.headers.map((_, index) => (
-                    <td key={index}>{row.cells[index] ?? ""}</td>
+          <div className="tableScroll">
+            <table className="importSample">
+              <thead>
+                <tr>
+                  <th scope="col">Row</th>
+                  {source.headers.map((heading, index) => (
+                    <th key={index} scope="col">
+                      {heading === "" ? `Column ${index + 1}` : heading}
+                    </th>
                   ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {source.sample.map((row) => (
+                  <tr key={row.line}>
+                    <th scope="row">{row.line}</th>
+                    {source.headers.map((_, index) => (
+                      <td key={index}>{row.cells[index] ?? ""}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
     </Panel>
@@ -819,61 +823,63 @@ function PlanReview(props: {
             Evara will not choose for you. A matching code identifies a record; a matching
             name does not, and two people can share one.
           </p>
-          <table className="importRows">
-            <thead>
-              <tr>
-                <th scope="col">Row</th>
-                <th scope="col">What it is</th>
-                <th scope="col">What differs</th>
-                <th scope="col">Your answer</th>
-              </tr>
-            </thead>
-            <tbody>
-              {needsAnswer.map((row) => (
-                <tr key={row.line}>
-                  <th scope="row">{row.line}</th>
-                  <td>
-                    <strong>{row.sourceLabel}</strong>
-                    {row.targetLabel !== null && (
-                      <p className="muted">matches {row.targetLabel}</p>
-                    )}
-                    {row.findings.map((finding, index) => (
-                      <p className="muted" key={index}>
-                        {finding.message}
-                      </p>
-                    ))}
-                  </td>
-                  <td>
-                    <Differences differences={row.differences} fields={fields} />
-                  </td>
-                  <td>
-                    <div className="importChoices">
-                      <button type="button" disabled={busy} onClick={() => onDecide(row.line, "update")}>
-                        Use this file
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => onDecide(row.line, "keepExisting")}
-                      >
-                        Keep what Evara has
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => onDecide(row.line, "createNew")}
-                      >
-                        Create a separate record
-                      </button>
-                      <button type="button" disabled={busy} onClick={() => onDecide(row.line, "skip")}>
-                        Skip this row
-                      </button>
-                    </div>
-                  </td>
+          <div className="tableScroll">
+            <table className="importRows">
+              <thead>
+                <tr>
+                  <th scope="col">Row</th>
+                  <th scope="col">What it is</th>
+                  <th scope="col">What differs</th>
+                  <th scope="col">Your answer</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {needsAnswer.map((row) => (
+                  <tr key={row.line}>
+                    <th scope="row">{row.line}</th>
+                    <td>
+                      <strong>{row.sourceLabel}</strong>
+                      {row.targetLabel !== null && (
+                        <p className="muted">matches {row.targetLabel}</p>
+                      )}
+                      {row.findings.map((finding, index) => (
+                        <p className="muted" key={index}>
+                          {finding.message}
+                        </p>
+                      ))}
+                    </td>
+                    <td>
+                      <Differences differences={row.differences} fields={fields} />
+                    </td>
+                    <td>
+                      <div className="importChoices">
+                        <button type="button" disabled={busy} onClick={() => onDecide(row.line, "update")}>
+                          Use this file
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onDecide(row.line, "keepExisting")}
+                        >
+                          Keep what Evara has
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onDecide(row.line, "createNew")}
+                        >
+                          Create a separate record
+                        </button>
+                        <button type="button" disabled={busy} onClick={() => onDecide(row.line, "skip")}>
+                          Skip this row
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
 
@@ -953,31 +959,33 @@ function humanise(key: string): string {
 /** Rows and what was said about them. */
 function RowFindings(props: { rows: readonly PlannedRow[] }) {
   return (
-    <table className="importRows">
-      <thead>
-        <tr>
-          <th scope="col">Row</th>
-          <th scope="col">In your file</th>
-          <th scope="col">What Evara says</th>
-        </tr>
-      </thead>
-      <tbody>
-        {props.rows.map((row) => (
-          <tr key={row.line}>
-            <th scope="row">{row.line}</th>
-            <td>{row.sourceLabel}</td>
-            <td>
-              {row.findings.map((finding, index) => (
-                <p key={index} className={finding.severity === "error" ? "" : "muted"}>
-                  {finding.field ? `${finding.field}: ` : ""}
-                  {finding.message}
-                </p>
-              ))}
-            </td>
+    <div className="tableScroll">
+      <table className="importRows">
+        <thead>
+          <tr>
+            <th scope="col">Row</th>
+            <th scope="col">In your file</th>
+            <th scope="col">What Evara says</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {props.rows.map((row) => (
+            <tr key={row.line}>
+              <th scope="row">{row.line}</th>
+              <td>{row.sourceLabel}</td>
+              <td>
+                {row.findings.map((finding, index) => (
+                  <p key={index} className={finding.severity === "error" ? "" : "muted"}>
+                    {finding.field ? `${finding.field}: ` : ""}
+                    {finding.message}
+                  </p>
+                ))}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

@@ -70,6 +70,11 @@ const STRUCTURAL = [
   // Tables, whose row actions must not be clipped away.
   "tableScroll",
   "rowActions",
+  "dataTable",
+  // An expandable section in School Setup, whose contents are controls rather than prose —
+  // so an unreachable one is a feature that cannot be used, not merely a paragraph unread.
+  "bulkData",
+  "bulkDataBody",
   // A dialogue's scrolling body and its pinned footer.
   "confirmBody",
 ] as const;

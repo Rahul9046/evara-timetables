@@ -68,6 +68,39 @@ function setupRows(n) {
   return out;
 }
 
+/**
+ * `n` rows of a table far wider than any window: twelve columns of long values.
+ *
+ * Wide *and* long, because the two pinned things fail independently — a header that is not
+ * sticky is lost by scrolling down, and an actions column that is not pinned is lost by
+ * scrolling right — and a scenario that only did one would pass with the other broken.
+ */
+function wideRows(n) {
+  let out = "";
+  for (let i = 1; i <= n; i += 1) {
+    const last = i === n;
+    let cells = "";
+    for (let c = 1; c <= 11; c += 1) {
+      cells += `<td>Mathematics Higher Set ${c} &mdash; value ${i}</td>`;
+    }
+    out +=
+      `<tr>${cells}<td class="rowActions"${last ? ' data-sticky="pinned-row-actions" data-sticky-scroll="y" data-sticky-home="x"' : ""}>` +
+      `<button type="button" class="linkish">Edit</button>` +
+      `<button type="button" class="linkish danger"${
+        last ? ' data-reach="wide-last-row-delete"' : ""
+      }>Delete</button>` +
+      `</td></tr>`;
+  }
+  return out;
+}
+
+/** The head of that table, with the first column marked as the one that must stay. */
+function wideHead() {
+  let head = `<th scope="col" data-sticky="sticky-table-header" data-sticky-scroll="y">Name</th>`;
+  for (let c = 2; c <= 11; c += 1) head += `<th scope="col">Column ${c}</th>`;
+  return `${head}<th scope="col" class="rowActions">Actions</th>`;
+}
+
 /** A timetable grid of `days` columns and `periods` rows, inside its own scroller. */
 function gridTable(days, periods) {
   const head = Array.from({ length: days }, (_, d) => `<th scope="col">Day ${d + 1}</th>`).join("");
@@ -144,6 +177,24 @@ export const SCENARIOS = [
             <th scope="col">Name</th><th scope="col">Email</th><th scope="col">Department</th>
             <th scope="col" class="rowActions">Actions</th></tr></thead>
             <tbody>${setupRows(60)}</tbody></table></div>
+        </div></div>
+      </div>`,
+    ),
+    bands: BAND_CAPS,
+  },
+  {
+    // Round 2's defect. The actions column was the last of twelve and the first thing off
+    // the right-hand edge, and the header was not sticky at all because `.tableScroll` had
+    // no height bound — so the box a `position: sticky` header sticks to was as tall as the
+    // table and never scrolled.
+    name: "school setup: a wide, long table keeps its header and its actions",
+    body: shell(
+      `<div class="setup">
+        <nav class="setupNav"><p class="setupNavHead">SETUP</p></nav>
+        <div class="setupBody"><div class="section"><h2>Lessons</h2>
+          <div class="tableScroll"><table class="dataTable">
+            <thead><tr>${wideHead()}</tr></thead>
+            <tbody>${wideRows(60)}</tbody></table></div>
         </div></div>
       </div>`,
     ),
@@ -235,6 +286,87 @@ export const SCENARIOS = [
             <button type="button" class="secondary" data-reach="cancel">Cancel</button>
           </div>
         </div>
+      </div>`,
+    ),
+    bands: BAND_CAPS,
+  },
+  {
+    /*
+     * Requirement 1g: an expandable section must stay reachable once it is open.
+     *
+     * The scenario above renders the diagnostics **shut**, which is how they load and which
+     * is the easy case: a closed `<details>` is one row tall and cannot push anything
+     * anywhere. Open, it is six panels of findings below a grid that is already taller than
+     * the window, and the last of them is the thing a reader opened it for.
+     */
+    name: "timetables: an expanded diagnostics disclosure stays reachable to its last panel",
+    body: shell(
+      `<div class="ttArea">
+        <div class="ttAreaHead" data-band="ttAreaHead">
+          <nav class="ttTabs"><button class="ttTab ttTab--on">Saved timetables</button></nav>
+        </div>
+        <div class="ttScreen">
+          <div class="ttOpenHead"><h2>Northgate Secondary, Term 1</h2></div>
+          <section class="ttPanel ttPanel--wide"><h3>Timetable</h3>
+            ${gridTable(5, 8)}
+          </section>
+          <details class="ttDiagnostics" open>
+            <summary class="ttDiagnosticsSummary" data-reach="diagnostics-summary">
+              Scoring, findings and how this was generated
+            </summary>
+            <div class="ttDiagnosticsBody">
+              <section class="ttPanel"><h3>Scoring</h3><p>hard 0, medium 0, soft -44</p></section>
+              <section class="ttPanel"><h3>By family</h3>
+                <p>Clashes 0 · Availability 0 · Comfort -44 · Structure 0</p></section>
+              <section class="ttPanel"><h3>Findings</h3>
+                ${Array.from(
+                  { length: 24 },
+                  (_, i) => `<p>Finding ${i + 1}: 9B Mathematics is the third lesson that day.</p>`,
+                ).join("")}
+              </section>
+              <section class="ttPanel"><h3>What this timetable could not check</h3>
+                <p data-reach="last-diagnostic">Nothing undisclosed.</p></section>
+            </div>
+          </details>
+        </div>
+      </div>`,
+    ),
+    bands: BAND_CAPS,
+  },
+  {
+    /*
+     * The same rule in School Setup, where the disclosure holds *controls* rather than
+     * prose — so an unreachable one is not merely unread, it is a feature that cannot be
+     * used. `GridPreviewSection` opens its own whenever an exclusion is set, which is
+     * exactly when it is longest.
+     */
+    name: "school setup: an expanded disclosure keeps the controls inside it reachable",
+    body: shell(
+      `<div class="setup">
+        <nav class="setupNav"><p class="setupNavHead">SETUP</p></nav>
+        <div class="setupBody"><div class="section"><h2>Timetable grid preview</h2>
+          <div class="tableScroll"><table class="dataTable">
+            <thead><tr><th scope="col">Day</th><th scope="col">Period</th>
+              <th scope="col" class="rowActions">Actions</th></tr></thead>
+            <tbody>${setupRows(24)}</tbody></table></div>
+          <details class="bulkData" open>
+            <summary data-reach="disclosure-summary">Identifiers and impact analysis</summary>
+            <div class="bulkDataBody">
+              ${Array.from(
+                { length: 20 },
+                (_, i) =>
+                  `<label class="choiceRow"><input type="checkbox"><span>Exclude Day ${
+                    i + 1
+                  }</span></label>`,
+              ).join("")}
+              <div class="actions">
+                <button type="button" class="secondary" data-reach="clear-exclusions">
+                  Clear every exclusion
+                </button>
+              </div>
+            </div>
+          </details>
+        </div></div>
       </div>`,
     ),
     bands: BAND_CAPS,

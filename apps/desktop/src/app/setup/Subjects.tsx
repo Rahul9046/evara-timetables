@@ -346,35 +346,37 @@ function QualifiedTeachers(props: {
           </p>
         </EmptyState>
       ) : (
-        <table className="dataTable">
-          <caption className="srOnly">Teachers qualified to teach this subject</caption>
-          <thead>
-            <tr>
-              <th scope="col">Last name</th>
-              <th scope="col">First name</th>
-              <th scope="col">Staff code</th>
-              <th scope="col">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {qualified.items.map((entry) => (
-              <tr key={entry.qualification.id}>
-                <td>{entry.teacher.familyName}</td>
-                <td>{entry.teacher.givenName}</td>
-                <td>{entry.teacher.code ?? "—"}</td>
-                <td>
-                  {entry.teacher.isActive ? (
-                    "Active"
-                  ) : (
-                    <span title="Archived in this campus file. Their qualification is kept — see ADR 0025.">
-                      Archived
-                    </span>
-                  )}
-                </td>
+        <div className="tableScroll">
+          <table className="dataTable">
+            <caption className="srOnly">Teachers qualified to teach this subject</caption>
+            <thead>
+              <tr>
+                <th scope="col">Last name</th>
+                <th scope="col">First name</th>
+                <th scope="col">Staff code</th>
+                <th scope="col">Status</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {qualified.items.map((entry) => (
+                <tr key={entry.qualification.id}>
+                  <td>{entry.teacher.familyName}</td>
+                  <td>{entry.teacher.givenName}</td>
+                  <td>{entry.teacher.code ?? "—"}</td>
+                  <td>
+                    {entry.teacher.isActive ? (
+                      "Active"
+                    ) : (
+                      <span title="Archived in this campus file. Their qualification is kept — see ADR 0025.">
+                        Archived
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
       <p className="panelNote" role="note">

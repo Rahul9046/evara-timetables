@@ -528,48 +528,50 @@ function SheetReview(props: { sheet: SheetPlan; label: string }) {
         {notable.length === 0 ? (
           <p className="muted">Every row of this sheet is already as the project says.</p>
         ) : (
-          <table className="importRows">
-            <thead>
-              <tr>
-                <th scope="col">Row</th>
-                <th scope="col">What it says</th>
-                <th scope="col">What would happen</th>
-                <th scope="col">Notes</th>
-              </tr>
-            </thead>
-            <tbody>
-              {notable.map((row: PlannedRow) => (
-                <tr key={row.line}>
-                  <td>{row.line}</td>
-                  <td>{row.sourceLabel}</td>
-                  <td>{ACTION[row.action] ?? row.action}</td>
-                  <td>
-                    {row.findings.map((finding, index) => (
-                      <p key={index} className={finding.severity === "error" ? "" : "muted"}>
-                        {finding.message}
-                      </p>
-                    ))}
-                    {(row.differences ?? []).length > 0 && (
-                      <ul className="workbookDiff">
-                        {(row.differences ?? []).map((difference) => (
-                          <li key={difference.field}>
-                            <strong>{difference.field}</strong>:{" "}
-                            <span className="importDiffWas">
-                              {difference.existing ?? "not set"}
-                            </span>{" "}
-                            <span aria-hidden="true">→</span>{" "}
-                            <span className="importDiffNow">
-                              {difference.incoming ?? "cleared"}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </td>
+          <div className="tableScroll">
+            <table className="importRows">
+              <thead>
+                <tr>
+                  <th scope="col">Row</th>
+                  <th scope="col">What it says</th>
+                  <th scope="col">What would happen</th>
+                  <th scope="col">Notes</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {notable.map((row: PlannedRow) => (
+                  <tr key={row.line}>
+                    <td>{row.line}</td>
+                    <td>{row.sourceLabel}</td>
+                    <td>{ACTION[row.action] ?? row.action}</td>
+                    <td>
+                      {row.findings.map((finding, index) => (
+                        <p key={index} className={finding.severity === "error" ? "" : "muted"}>
+                          {finding.message}
+                        </p>
+                      ))}
+                      {(row.differences ?? []).length > 0 && (
+                        <ul className="workbookDiff">
+                          {(row.differences ?? []).map((difference) => (
+                            <li key={difference.field}>
+                              <strong>{difference.field}</strong>:{" "}
+                              <span className="importDiffWas">
+                                {difference.existing ?? "not set"}
+                              </span>{" "}
+                              <span aria-hidden="true">→</span>{" "}
+                              <span className="importDiffNow">
+                                {difference.incoming ?? "cleared"}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </details>

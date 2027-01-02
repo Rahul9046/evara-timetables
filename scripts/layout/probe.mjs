@@ -73,7 +73,19 @@ export const PROBE = String.raw`
     return owners;
   }
 
-  const report = { elements: {}, bands: {}, document: {} };
+  /** The nearest ancestor that actually scrolls in \`axis\`, or null. */
+  function scrollerOf(el, axis) {
+    const prop = axis === "y" ? "overflowY" : "overflowX";
+    const size = axis === "y" ? "scrollHeight" : "scrollWidth";
+    const client = axis === "y" ? "clientHeight" : "clientWidth";
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (/auto|scroll/.test(style[prop]) && node[size] > node[client] + 1) return node;
+    }
+    return null;
+  }
+
+  const report = { elements: {}, sticky: {}, bands: {}, document: {} };
 
   for (const el of document.querySelectorAll("[data-reach]")) {
     const name = el.getAttribute("data-reach");
@@ -88,6 +100,47 @@ export const PROBE = String.raw`
       // A sub-pixel shortfall is layout rounding, not a clipped control.
       reachable: seen.height >= full.height - 1 && seen.width >= Math.min(full.width, 24) - 1,
       scrollOwners: scrollOwners(el),
+    };
+  }
+
+  /*
+   * A pinned cell, measured where pinning is supposed to matter.
+   *
+   * Scrolling an element into view proves nothing about stickiness: a header that is *not*
+   * sticky is perfectly visible at the top of its own scroller. So each marked element's
+   * scrollers are driven to their far end first — the bottom for a sticky header, the
+   * right-hand end for a pinned actions column — and only then is the painted rectangle
+   * taken. With the declaration removed the rectangle is empty and this fails.
+   */
+  for (const el of document.querySelectorAll("[data-sticky]")) {
+    const name = el.getAttribute("data-sticky");
+    // Which axes to drive. A header is pinned in one axis only, so scrolling the other one
+    // as well would carry it out of view for a reason that is not a defect — the first
+    // column of a twelve-column table is *supposed* to leave when you scroll right.
+    const axes = el.getAttribute("data-sticky-scroll") || "xy";
+    // And which to drive back to the *start*. A pinned actions column is the last column,
+    // so scrolling to the far right brings it into view whether or not it is pinned — the
+    // measurement that means anything is taken at the left-hand end, where an unpinned one
+    // is off the edge.
+    const home = el.getAttribute("data-sticky-home") || "";
+    const down = axes.includes("y") ? scrollerOf(el, "y") : null;
+    const across = axes.includes("x") ? scrollerOf(el, "x") : null;
+    const downHome = home.includes("y") ? scrollerOf(el, "y") : null;
+    const acrossHome = home.includes("x") ? scrollerOf(el, "x") : null;
+    if (down) down.scrollTop = down.scrollHeight;
+    if (across) across.scrollLeft = across.scrollWidth;
+    if (downHome) downHome.scrollTop = 0;
+    if (acrossHome) acrossHome.scrollLeft = 0;
+    const full = el.getBoundingClientRect();
+    const seen = visibleRect(el);
+    report.sticky[name] = {
+      height: Math.round(full.height),
+      width: Math.round(full.width),
+      visibleHeight: Math.round(Math.max(0, seen.height)),
+      visibleWidth: Math.round(Math.max(0, seen.width)),
+      scrolledDown: Math.round((down ?? downHome)?.scrollTop ?? 0),
+      scrolledAcross: Math.round((across ?? acrossHome)?.scrollLeft ?? 0),
+      reachable: seen.height >= full.height - 1 && seen.width >= full.width - 1,
     };
   }
 

@@ -831,11 +831,7 @@ pub fn resolvable_by_declaration(groups: &[GroupFact], relation: &OverlapRelatio
             if relation.get(a, b).is_decided() {
                 continue;
             }
-            if separating_parent(groups, &hierarchy, a, b, |parent| {
-                parent.children_are_disjoint.is_unanswered()
-            })
-            .is_some()
-            {
+            if settleable_by_parent_in(groups, &hierarchy, a, b) {
                 count += 1;
             }
             // Deliberately **not** widened to count `V20`'s pairwise declarations. Every
@@ -847,6 +843,36 @@ pub fn resolvable_by_declaration(groups: &[GroupFact], relation: &OverlapRelatio
         }
     }
     count
+}
+
+/// Whether answering some ancestor's declaration would settle this one pair.
+///
+/// The per-pair half of [`resolvable_by_declaration`], which **calls** it — one body, two
+/// drivers, for the reason a `ConstraintEvaluator`'s narrowed query shares a body with its
+/// full sweep. A screen that offers a school *"answer the parent instead"* needs the answer
+/// for the pair in front of the reader, and deriving it from a second walk of the hierarchy
+/// would be the copy `CLAUDE.md` §2 forbids — with the ancestors-versus-subtrees direction
+/// as the half ADR 0084 records getting wrong once already.
+///
+/// The pair's own decidedness is **not** consulted: this answers *"is there a parent that
+/// separates them and has not spoken?"*, and the caller decides whether the question is
+/// worth asking. [`resolvable_by_declaration`] asks it only of undecided pairs.
+#[must_use]
+pub fn settleable_by_parent(groups: &[GroupFact], a: GroupIx, b: GroupIx) -> bool {
+    settleable_by_parent_in(groups, &Hierarchy::of(groups), a, b)
+}
+
+/// [`settleable_by_parent`], with the hierarchy already taken.
+fn settleable_by_parent_in(
+    groups: &[GroupFact],
+    hierarchy: &Hierarchy,
+    a: GroupIx,
+    b: GroupIx,
+) -> bool {
+    separating_parent(groups, hierarchy, a, b, |parent| {
+        parent.children_are_disjoint.is_unanswered()
+    })
+    .is_some()
 }
 
 /// A group's declared size, where it has one.

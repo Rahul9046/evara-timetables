@@ -236,7 +236,7 @@ fn sharing(
 /// member sets and the sets are unioned by the evaluator. [`overlap`] fills both in.
 pub(super) fn groups(
     conn: &Connection,
-    selection: &SchedulingSelection,
+    school_id: Uuid,
     index: &mut ProblemIndex,
 ) -> Result<(Vec<GroupFact>, GroupMembers, Vec<Student>)> {
     // Interned in one pass before any parent edge is resolved, because a group's parent may
@@ -247,7 +247,7 @@ pub(super) fn groups(
             "SELECT id, name, kind, parent_group_id, size, children_are_disjoint
              FROM student_group WHERE school_id = ? ORDER BY name, id",
         )?;
-        let read = stmt.query_map([text(selection.school_id)], |row| {
+        let read = stmt.query_map([text(school_id)], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -290,7 +290,7 @@ pub(super) fn groups(
         });
     }
 
-    let (members, students) = membership(conn, selection, index, facts.len())?;
+    let (members, students) = membership(conn, school_id, index, facts.len())?;
     Ok((facts, members, students))
 }
 
@@ -322,7 +322,7 @@ pub(super) struct Student {
 /// recursive query this replaces computed only a count, and a count cannot answer rule 3.
 fn membership(
     conn: &Connection,
-    selection: &SchedulingSelection,
+    school_id: Uuid,
     index: &mut ProblemIndex,
     groups: usize,
 ) -> Result<(GroupMembers, Vec<Student>)> {
@@ -344,7 +344,7 @@ fn membership(
                )
              ORDER BY s.family_name, s.given_name, s.id, g.name, g.id",
         )?;
-        let read = stmt.query_map([text(selection.school_id)], |row| {
+        let read = stmt.query_map([text(school_id)], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -424,7 +424,7 @@ pub(super) fn overlap(
 /// not there.
 pub(super) fn declared_relationships(
     conn: &Connection,
-    selection: &SchedulingSelection,
+    school_id: Uuid,
     index: &ProblemIndex,
 ) -> Result<DeclaredRelations> {
     let mut declared = DeclaredRelations::new();
@@ -435,7 +435,7 @@ pub(super) fn declared_relationships(
          WHERE g.school_id = ?
          ORDER BY o.first_group_id, o.second_group_id",
     )?;
-    let rows = stmt.query_map([text(selection.school_id)], |row| {
+    let rows = stmt.query_map([text(school_id)], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,

@@ -184,6 +184,17 @@ jobs:
       - name: Printed pagination
         run: npm run pdf:check:ci
 
+      # And what is *on* those pages, across every scope and both detail levels.
+      #
+      # `pdf:check` answers one question -- how many pages does the master grid make. This
+      # one renders all six documents a school can print, asserts the content of each (five
+      # day columns and not seven, a repeating table header, the mandatory disclosures on
+      # the first page, the footer, no web address anywhere in the document), and prints one
+      # of them twice to demonstrate that a printed URL is the engine's own header rather
+      # than anything Evara wrote. Still not verification of the native dialogue.
+      - name: Printed content
+        run: npm run pdf:matrix:ci
+
       - name: Frontend production build
         run: npm run build:vite --workspace=@evara/desktop
 

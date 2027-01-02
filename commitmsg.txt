@@ -1,0 +1,114 @@
+A table nobody could say anything about, and three tables nobody could scroll
+
+V20 shipped the row and nothing offered it. The migration, the loader,
+the evaluator and the solver have all read `student_group_overlap`
+since it landed; the only way a school could write one was to edit the
+file or import a spreadsheet. That is the same discoverability failure
+`children_are_disjoint` had before M13 put a control on it, and a worse
+one, because a parent's answer can only ever *narrow* -- there is no
+arrangement of parents that states an overlap, so for an option set
+drawn from three form classes the pairwise row is the only answer the
+model admits.
+
+So: a read projection in `evara-db`, three command handlers, and a panel
+under the member list on Student groups. Nothing in it decides anything.
+Every answer -- what a pair currently resolves to, which pairs are open,
+whether a parent would settle one, which declarations the member rows
+contradict -- comes from one call to `evara_core::scheduling::overlap`,
+the same evaluator a solve compiles the same rows through. The one
+judgement made here is a *comparison of two outputs*: a declaration says
+one thing, the evaluated relation says another, and the reader is told.
+That case is not a contradiction and nothing surfaced it before -- rule 4
+fires before rule 5b, so declaring a cohort disjoint from its own child
+is quietly not in force.
+
+`settleable_by_parent` is new in core and `resolvable_by_declaration`
+calls it: one body, two drivers, because the screen needs rule 6's path
+matching per pair and a second walk is the copy CLAUDE.md forbids --
+with the ancestors-versus-subtrees direction as the half ADR 0084
+records getting wrong once already.
+
+The worklist is filtered to pairs a lesson is taught to both halves of,
+which is the filter pre-flight and the solver's disclosure already
+apply, capped at 200 with the remainder disclosed, and the pickers reach
+any pair at all. *Clear* is not *they may overlap*: the dialogue says so,
+because the two have opposite consequences.
+
+And the remedies now name it. `overlap_remedy`'s three branches all ended
+at "only the memberships will", which was true when a declaration could
+only be a parent's and is now advice the product itself has superseded --
+one of them sent a school to enter two hundred and fifty children for a
+pair a single row settles. The timetable's own disclosure pointed at the
+parent field alone for the same reason.
+
+---
+
+Eighteen tables, measured.
+
+`designContractTables.test.ts` sweeps the markup against the
+stylesheets, which no check did: `designContract` reads the stylesheet
+alone and the button-variant rule was the only place the two were
+compared. It found eighteen `<table>`s with no scroll container -- four
+on the lesson detail screen, four in the spreadsheet import, two in
+Repair -- and six class names matched by no rule at all:
+
+  .sectionBody      three setup screens with no maximum measure, while
+                    the other seventeen capped at 1040px
+  .fieldLabel       six screens rendering a field's label as body text
+  .warnish          two screens rendering a warning as an ordinary cell
+  .panelSummary     prose running the full width of a 2048px window
+  .ttRepairFindingMessage   a finding and its remedy drawn identically
+  .numeric          not the name -- the column class is `.num`, so six
+                    seat counts were neither aligned nor tabular
+
+`.tableScroll` owned only the horizontal axis, which is not a smaller
+version of owning both: CSS computes `overflow-y` to `auto` as soon as
+the other axis is not `visible`, so the box was already a scroll
+container and just an unbounded one. A `position: sticky` header inside
+it therefore stuck to a box that never scrolls. Bounded now, the header
+is sticky and opaque, and the actions column is pinned to the right edge
+so a row on a twelve-column table can still be edited.
+
+The harness measures all three. `data-sticky` drives the scrollers to
+their far end -- or back to their start, for a pinned column, where an
+unpinned one is off the edge -- and takes the painted rectangle there;
+each of the three declarations fails the run on its own when removed.
+Two more scenarios cover an expanded disclosure on both sides of the
+application, because a closed `<details>` is one row tall and cannot
+push anything anywhere.
+
+---
+
+The editor's two input paths, driven.
+
+`TimetableGrid` has carried `draggable`, `onDragOver` and `onDrop` since
+M9A and no test performed a drag. The only drag assertions in the suite
+were that the *read-only* grid has none, and the editor's two drop cases
+dispatch a bare `MouseEvent`, so `onDragStart` and `onDragOver` were
+never exercised. `dragOver` is the assertion and not a step towards one:
+an HTML5 drop target is one whose handler calls `preventDefault`, so a
+cell that refuses a lesson and a cell that accepts it are directly
+observable, and the refusal is the half that would otherwise pass while
+accepting every illegal move. Removing the `preventDefault` fails the run.
+
+Thirteen cases: pick up by drag, accept, refuse, drop, drop refused,
+drag end, no drag on a lock; pick up by Enter, drop by Enter, Escape,
+Delete, L, arrow keys with one tab stop; and apply-undo-redo end to end,
+asserting each is called exactly once -- which is the shape of the defect
+the editor matrix found.
+
+`ScopeView` had no test of its own and is the control four screens share.
+Nineteen cases over the six views, including the two the acceptance
+walkthrough conflated -- a student group's week against a class section's
+meetings -- and the two sentences a student's view must keep apart, since
+an empty grid otherwise reads as a statement about a child rather than
+about a roster.
+
+`npm run typecheck` failed at HEAD on this branch and the round's own
+record said it passed: two capture groups handed to `RegExp.test` under
+`noUncheckedIndexedAccess`. Fixed.
+
+1 990 vitest across 77 files, 2 734 Rust, clippy clean, 10 layout
+scenarios x 6 viewports.
+
+Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>

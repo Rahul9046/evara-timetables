@@ -70,10 +70,12 @@ describe("the unverified counts", () => {
       />,
     );
     expect(screen.getByText(/3 pairs of student groups may share students/)).toBeTruthy();
-    // And the remedy is beside it rather than inside the same sentence.
-    expect(
-      screen.getByText(/Answer .do its subdivisions share students\?. on the parent groups/),
-    ).toBeTruthy();
+    // And the remedy is beside it rather than inside the same sentence. It names the
+    // screen that can actually answer a pair — `V20`'s panel — and keeps the parent's
+    // answer as the cheaper route where it applies, rather than as the only one.
+    const remedy = screen.getByText(/Which groups share students/);
+    expect(remedy.textContent).toMatch(/lists every undecided pair/);
+    expect(remedy.textContent).toMatch(/do its subdivisions share students/);
     expect(screen.getByText(/2 lessons have no expected attendance/)).toBeTruthy();
     expect(screen.getByText(/Evara cannot compare the two schools' timetables/)).toBeTruthy();
     expect(screen.getByText(/4 stored availability restrictions/)).toBeTruthy();

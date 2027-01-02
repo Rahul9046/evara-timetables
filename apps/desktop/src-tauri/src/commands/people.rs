@@ -27,14 +27,16 @@
 // borrowed. See `project.rs` for the same note.
 #![allow(clippy::needless_pass_by_value)]
 
+use evara_core::scheduling::DeclaredRelation;
 use evara_db::{
-    Expected, Student, StudentGroup, StudentGroupInput, StudentGroupMember,
-    StudentGroupMemberInput, StudentInput, Teacher, TeacherInput, YearLevel, YearLevelInput,
+    Expected, GroupRelationshipOverview, Student, StudentGroup, StudentGroupInput,
+    StudentGroupMember, StudentGroupMemberInput, StudentGroupOverlap, StudentInput, Teacher,
+    TeacherInput, YearLevel, YearLevelInput,
 };
 use tauri::State;
 use uuid::Uuid;
 
-use super::error::SetupResult;
+use super::error::{SetupError, SetupResult};
 use super::project::AppState;
 use super::workspace;
 
@@ -324,4 +326,79 @@ pub fn setup_student_groups_for_student(
 ) -> SetupResult<Vec<StudentGroup>> {
     let mut ws = workspace(&state)?;
     Ok(ws.people()?.groups_for_student(student_id)?)
+}
+
+// ------------------------------------------- declared group relationships (V20, ADR 0084)
+
+/// What one school has said about which of its groups share students, and what is still open.
+///
+/// One read for the whole panel: the groups, the pairwise rows, the undecided pairs a lesson
+/// could actually place together, and the contradictions the member rows produce. Every
+/// answer in it is [`evara_core::scheduling::overlap`]'s, so the screen cannot drift from the
+/// pre-flight finding or from a generated timetable's disclosure.
+#[tauri::command]
+pub fn setup_group_relationship_overview(
+    state: State<'_, AppState>,
+    school_id: Uuid,
+) -> SetupResult<GroupRelationshipOverview> {
+    let ws = workspace(&state)?;
+    Ok(ws.scheduling()?.group_relationships(school_id)?)
+}
+
+/// Declares what is true of one pair of groups, replacing any previous answer for that pair.
+///
+/// An upsert rather than a create, because choosing an answer is one gesture whether or not a
+/// row exists — see `People::declare_group_relationship` for why a read-then-branch here
+/// would be the check-then-act this workspace refuses. `relation` is `OVERLAPS` or `DISJOINT`;
+/// *not stated* is the absence of a row and is reached by
+/// [`setup_group_relationship_withdraw`], never by a third value.
+#[tauri::command]
+pub fn setup_group_relationship_declare(
+    state: State<'_, AppState>,
+    school_id: Uuid,
+    first_group_id: Uuid,
+    second_group_id: Uuid,
+    relation: String,
+    note: Option<String>,
+) -> SetupResult<StudentGroupOverlap> {
+    let declared = match relation.as_str() {
+        "OVERLAPS" => DeclaredRelation::Overlaps,
+        "DISJOINT" => DeclaredRelation::Disjoint,
+        other => {
+            return Err(SetupError::Invalid {
+                message: format!(
+                    "“{other}” is not a relationship Evara knows. A pair of groups either \
+                     shares students or does not; withdraw the answer to leave it unstated."
+                ),
+            });
+        }
+    };
+    let mut ws = workspace(&state)?;
+    Ok(ws.people()?.declare_group_relationship(
+        school_id,
+        first_group_id,
+        second_group_id,
+        declared,
+        note.as_deref(),
+    )?)
+}
+
+/// Withdraws a declaration, returning the pair to *not stated*.
+///
+/// **Not** the same as declaring that they may overlap: withdrawing says the school has no
+/// opinion, which keeps the pair's lessons apart and is disclosed as unverified, whereas
+/// `OVERLAPS` is a positive claim. The repository's own note says the same thing; it is
+/// repeated here because this is the command a screen calls from a button labelled *Clear*.
+#[tauri::command]
+pub fn setup_group_relationship_withdraw(
+    state: State<'_, AppState>,
+    school_id: Uuid,
+    id: Uuid,
+    expected_rev: i64,
+) -> SetupResult<()> {
+    let mut ws = workspace(&state)?;
+    let expected = Expected::Rev(expected_rev);
+    Ok(ws
+        .people()?
+        .withdraw_group_relationship(school_id, id, expected)?)
 }

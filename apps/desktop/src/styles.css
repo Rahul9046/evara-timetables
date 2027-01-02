@@ -764,7 +764,17 @@ dialog.confirm * {
 
 /* ---- a section ---------------------------------------------------------- */
 
-.section {
+/*
+ * One measure for every setup screen.
+ *
+ * `.sectionBody` was emitted by Student groups, Students and Teachers and matched by **no
+ * rule at all**, so three of the twenty screens had no maximum measure while the other
+ * seventeen capped at 1040px — the same screens stretched and did not stretch on one
+ * monitor depending on which item in the nav had been pressed. Shared rather than given a
+ * second declaration, because two declarations are how it drifts apart again.
+ */
+.section,
+.sectionBody {
   max-width: 1040px;
 }
 
@@ -834,6 +844,22 @@ dialog.confirm * {
 /* A standing explanation beside a panel's disabled action, e.g. "all cycle positions are
    filled". Sits between the title and the button, so `.panelHead`'s space-between pushes
    it against the button it explains rather than leaving it adrift under the heading. */
+/*
+ * The prose block a panel opens with, before its controls: the demand arithmetic on a
+ * lesson, and the like. Emitted and matched by nothing, so its paragraphs inherited the
+ * page's measure and ran the full width of a 2048px window — the one place on the screen
+ * where a long line is hardest to read, because it is all sentences.
+ */
+.panelSummary > p {
+  margin: 0 0 8px;
+  max-width: 68ch;
+  line-height: 1.5;
+}
+
+.panelSummary > p:last-child {
+  margin-bottom: 0;
+}
+
 .panelNote {
   margin: 0 0 0 auto;
   padding-right: 10px;
@@ -1118,7 +1144,16 @@ dialog.confirm * {
   justify-content: flex-end;
 }
 
-.field label {
+/*
+ * `.fieldLabel` is the same thing said by a `<span>`: used where the control below is not a
+ * form element the `<label>` can be *for*, so the text cannot be a `<label>`'s own content
+ * without claiming an association that does not exist. It was emitted by six screens and
+ * matched by nothing, which rendered it as body text beside five hundred labels that were
+ * not.
+ */
+.field label,
+.fieldLabel {
+  display: block;
   font-size: 12.5px;
   font-weight: 650;
   margin-bottom: 5px;
@@ -1702,8 +1737,25 @@ summary:focus-visible,
 
 /* ---- tables ------------------------------------------------------------- */
 
+/*
+ * A data table's own scrollport, in **both** axes.
+ *
+ * It used to own only the horizontal one, and that is not a smaller version of this: CSS
+ * computes `overflow-y` to `auto` as soon as the other axis is not `visible`, so the box was
+ * already a scroll container — just an unbounded one, whose height is its content's. A
+ * `position: sticky` header inside it therefore stuck to a box that never scrolls, which is
+ * to say it did nothing, and a Teachers table of sixty rows lost its column labels from row
+ * twenty onwards while `.setupBody` did the scrolling outside it. That is the same trap
+ * `timetables.css` records for `.ttScroll`, and the fix is the same: bound the height, so
+ * the scrollport the header sticks to is the one doing the scrolling.
+ *
+ * `max-height` rather than `height`, so a three-row table is three rows tall and shows no
+ * scrollbar at all. The viewport-relative half is what keeps it sensible at 1366x768 and at
+ * 150% Windows scaling, where a fixed 560px would be most of the window.
+ */
 .tableScroll {
-  overflow-x: auto;
+  overflow: auto;
+  max-height: min(60vh, 560px);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
@@ -1724,13 +1776,23 @@ summary:focus-visible,
   white-space: nowrap;
 }
 
+/*
+ * Stays while the rows scroll. Opaque, because a sticky header paints over the rows passing
+ * under it and a transparent one would read as two rows of text on top of each other.
+ */
 .dataTable thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--text-faint);
   background: var(--bg);
+  /* `border-collapse: collapse` drops a sticky cell's own border, so the header's rule is
+     drawn as a shadow instead — otherwise the line under it scrolls away with row one. */
+  box-shadow: inset 0 -1px 0 var(--border-subtle);
 }
 
 .dataTable tbody tr:last-child td {
@@ -1747,6 +1809,22 @@ summary:focus-visible,
 .needsAnswer {
   color: var(--warn);
   font-weight: 650;
+}
+
+/*
+ * A cell value worth noticing, but not a refusal: *no qualification is recorded*, *this
+ * student is in none of the attending groups*. Toned like `.needsAnswer` and not weighted
+ * like it, because the remedy is elsewhere and the row is still correct as it stands.
+ *
+ * Emitted by two screens and matched by nothing until now, so both read as ordinary cells
+ * — which is the one thing a warning must not do. `help` rather than `default`, because
+ * every one of them carries a `title` that says what to do about it.
+ */
+.warnish {
+  color: var(--warn);
+  cursor: help;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
 }
 
 .dataTable tbody tr.editing {
@@ -1811,9 +1889,45 @@ summary:focus-visible,
   font-variant-numeric: tabular-nums;
 }
 
+/*
+ * Edit and Delete stay reachable on a wide table.
+ *
+ * The actions are the last column, so on a table wider than its scrollport they are the
+ * first thing off the right-hand edge — and a row whose actions cannot be reached is a row
+ * that cannot be edited or deleted. Pinned to the right edge of the scrollport instead,
+ * opaque so the cells sliding under it stay legible.
+ */
 .dataTable .rowActions {
+  position: sticky;
+  right: 0;
+  z-index: 1;
   text-align: right;
   white-space: nowrap;
+  background: var(--surface);
+}
+
+/* The header cell of that column is sticky in both axes, so it has to out-rank both. */
+.dataTable thead th.rowActions {
+  z-index: 3;
+  background: var(--bg);
+}
+
+/*
+ * A tinted row and a pinned cell.
+ *
+ * `.editing` and `.selected` tint the row; the pinned actions column is painted over the
+ * cells sliding under it and needs its own opaque background, so it has to repeat whatever
+ * tint the row is wearing or it reads as a hole punched in the row. Written as the same
+ * three states the rules above declare, in the same order, so a fourth state added there
+ * without one here is visible as a plain cell rather than as nothing at all.
+ */
+.dataTable tbody tr.editing .rowActions,
+.dataTable tbody tr.selected.editing .rowActions {
+  background: var(--info-bg);
+}
+
+.dataTable tbody tr.selected .rowActions {
+  background: var(--bg);
 }
 
 .absent {
@@ -1958,7 +2072,11 @@ button.linkish.danger {
 
 /* ---- the grid preview --------------------------------------------------- */
 
-.gridPickers {
+/* A row of pickers that wraps. The grid preview's three selectors and the pair pickers on
+   Student groups share it: two screens that ask "choose some things" should not look like
+   two products, and a second rule is how that drifts. */
+.gridPickers,
+.pairPickers {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 14px;
@@ -2486,14 +2604,18 @@ dialog.confirm h3 {
 
 /* ----------------------------------------------------- the existing-person search */
 
-.personSearch {
+/* A bordered group of mutually exclusive choices. Shared by the existing-person search and
+   by the two-way answer on Student groups, for the reason the picker row above is shared. */
+.personSearch,
+.choiceSet {
   margin: 12px 0;
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 6px;
 }
 
-.personSearch > legend {
+.personSearch > legend,
+.choiceSet > legend {
   padding: 0 6px;
   font-size: 13px;
   font-weight: 650;
@@ -2510,7 +2632,8 @@ dialog.confirm h3 {
 /* One candidate. The radio itself stays visible here, unlike the weekday chips: a list of
    people is scanned down rather than across, and a visible control is what makes "exactly
    one of these" obvious at a glance. */
-.personRow {
+.personRow,
+.choiceRow {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 2px 10px;
@@ -2520,18 +2643,28 @@ dialog.confirm h3 {
   cursor: pointer;
 }
 
-.personRow:hover {
+.personRow:hover,
+.choiceRow:hover {
   background: var(--bg);
 }
 
-.personRow:has(input:checked) {
+.personRow:has(input:checked),
+.choiceRow:has(input:checked) {
   background: var(--bg);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
-.personRow:has(input:focus-visible) {
+.personRow:has(input:focus-visible),
+.choiceRow:has(input:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+/* A disabled choice row reads as off rather than as unresponsive — the same statement
+   `.personRow--off` makes, and the reason `:disabled` carries `cursor: not-allowed`. */
+.choiceRow:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.65;
 }
 
 .personRow--off {

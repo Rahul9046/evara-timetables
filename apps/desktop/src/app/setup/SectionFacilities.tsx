@@ -226,57 +226,59 @@ export function SectionRooms(props: {
         </EmptyState>
       ) : (
         <>
-          <table className="dataTable">
-            <caption className="srOnly">Rooms this lesson may be placed in</caption>
-            <thead>
-              <tr>
-                <th scope="col">Room</th>
-                <th scope="col" className="numeric">
-                  Seats
-                </th>
-                <th scope="col">
-                  <span className="srOnly">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {named.items.map((entry) => (
-                <tr key={entry.permitted.id}>
-                  <td>{entry.roomName}</td>
-                  <td className="numeric">
-                    {entry.roomCapacity}
-                    {attendance !== null && attendance > entry.roomCapacity && (
-                      <>
-                        {" "}
-                        <span className="absent" title="Smaller than this lesson's expected attendance">
-                          too small
-                        </span>
-                      </>
-                    )}
-                  </td>
-                  <td className="rowActions">
-                    <button
-                      type="button"
-                      className="linkish danger"
-                      disabled={busy || onlyOne}
-                      title={
-                        onlyOne
-                          ? "This is the only room named. Use “Use any suitable room” to lift the restriction instead."
-                          : undefined
-                      }
-                      onClick={() =>
-                        run(() =>
-                          removePermittedRoom(school.id, sectionId, entry.permitted.roomId),
-                        )
-                      }
-                    >
-                      Remove
-                    </button>
-                  </td>
+          <div className="tableScroll">
+            <table className="dataTable">
+              <caption className="srOnly">Rooms this lesson may be placed in</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Room</th>
+                  <th scope="col" className="num">
+                    Seats
+                  </th>
+                  <th scope="col">
+                    <span className="srOnly">Actions</span>
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {named.items.map((entry) => (
+                  <tr key={entry.permitted.id}>
+                    <td>{entry.roomName}</td>
+                    <td className="num">
+                      {entry.roomCapacity}
+                      {attendance !== null && attendance > entry.roomCapacity && (
+                        <>
+                          {" "}
+                          <span className="absent" title="Smaller than this lesson's expected attendance">
+                            too small
+                          </span>
+                        </>
+                      )}
+                    </td>
+                    <td className="rowActions">
+                      <button
+                        type="button"
+                        className="linkish danger"
+                        disabled={busy || onlyOne}
+                        title={
+                          onlyOne
+                            ? "This is the only room named. Use “Use any suitable room” to lift the restriction instead."
+                            : undefined
+                        }
+                        onClick={() =>
+                          run(() =>
+                            removePermittedRoom(school.id, sectionId, entry.permitted.roomId),
+                          )
+                        }
+                      >
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           {attendance !== null && (
             <p className="panelNote" role="note">
               This lesson is expected to hold <strong>{attendance}</strong>. A room marked
@@ -442,56 +444,58 @@ export function SectionResources(props: {
           </p>
         </EmptyState>
       ) : (
-        <table className="dataTable">
-          <caption className="srOnly">Resources one lesson of this section holds</caption>
-          <thead>
-            <tr>
-              <th scope="col">Resource</th>
-              <th scope="col" className="numeric">
-                Needed per lesson
-              </th>
-              <th scope="col" className="numeric">
-                The school holds
-              </th>
-              <th scope="col">
-                <span className="srOnly">Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {required.items.map((entry) => (
-              <tr key={entry.demand.id}>
-                <td>{entry.resourceName}</td>
-                <td className="numeric">
-                  {entry.demand.quantity}
-                  {entry.demand.quantity > entry.resourceQuantity && (
-                    <>
-                      {" "}
-                      <span className="absent" title="More than the school holds, so this lesson can never be placed">
-                        more than exists
-                      </span>
-                    </>
-                  )}
-                </td>
-                <td className="numeric">{entry.resourceQuantity}</td>
-                <td className="rowActions">
-                  <button
-                    type="button"
-                    className="linkish danger"
-                    disabled={busy}
-                    onClick={() =>
-                      run(() =>
-                        removeRequiredResource(school.id, sectionId, entry.demand.resourceId),
-                      )
-                    }
-                  >
-                    Remove
-                  </button>
-                </td>
+        <div className="tableScroll">
+          <table className="dataTable">
+            <caption className="srOnly">Resources one lesson of this section holds</caption>
+            <thead>
+              <tr>
+                <th scope="col">Resource</th>
+                <th scope="col" className="num">
+                  Needed per lesson
+                </th>
+                <th scope="col" className="num">
+                  The school holds
+                </th>
+                <th scope="col">
+                  <span className="srOnly">Actions</span>
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {required.items.map((entry) => (
+                <tr key={entry.demand.id}>
+                  <td>{entry.resourceName}</td>
+                  <td className="num">
+                    {entry.demand.quantity}
+                    {entry.demand.quantity > entry.resourceQuantity && (
+                      <>
+                        {" "}
+                        <span className="absent" title="More than the school holds, so this lesson can never be placed">
+                          more than exists
+                        </span>
+                      </>
+                    )}
+                  </td>
+                  <td className="num">{entry.resourceQuantity}</td>
+                  <td className="rowActions">
+                    <button
+                      type="button"
+                      className="linkish danger"
+                      disabled={busy}
+                      onClick={() =>
+                        run(() =>
+                          removeRequiredResource(school.id, sectionId, entry.demand.resourceId),
+                        )
+                      }
+                    >
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
       {(resources.items ?? []).length === 0 ? (

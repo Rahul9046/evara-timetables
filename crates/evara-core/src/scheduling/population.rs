@@ -39,6 +39,7 @@ use super::index::GroupIx;
 /// puts a child in two rooms at once while both timetables report themselves clean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Overlap {
     /// At least one student is in both. A hard `student-clash`.
     Overlaps,

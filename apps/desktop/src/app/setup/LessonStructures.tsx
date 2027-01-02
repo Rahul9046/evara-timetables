@@ -393,38 +393,40 @@ function LineMembers(props: {
         </EmptyState>
       ) : (
         <>
-          <table className="dataTable">
-            <caption className="srOnly">Lessons held together by this line</caption>
-            <thead>
-              <tr>
-                <th scope="col">Subject</th>
-                <th scope="col">Course</th>
-                <th scope="col">Lesson</th>
-                <th scope="col">
-                  <span className="srOnly">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {members.items.map((entry) => (
-                <tr key={entry.member.id}>
-                  <td>{entry.subjectName}</td>
-                  <td>{entry.courseName}</td>
-                  <td>{entry.sectionName}</td>
-                  <td className="rowActions">
-                    <button
-                      type="button"
-                      className="linkish danger"
-                      disabled={busy}
-                      onClick={() => setPending(entry)}
-                    >
-                      Remove
-                    </button>
-                  </td>
+          <div className="tableScroll">
+            <table className="dataTable">
+              <caption className="srOnly">Lessons held together by this line</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Subject</th>
+                  <th scope="col">Course</th>
+                  <th scope="col">Lesson</th>
+                  <th scope="col">
+                    <span className="srOnly">Actions</span>
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {members.items.map((entry) => (
+                  <tr key={entry.member.id}>
+                    <td>{entry.subjectName}</td>
+                    <td>{entry.courseName}</td>
+                    <td>{entry.sectionName}</td>
+                    <td className="rowActions">
+                      <button
+                        type="button"
+                        className="linkish danger"
+                        disabled={busy}
+                        onClick={() => setPending(entry)}
+                      >
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           {members.items.length === 1 && (
             <p className="panelNote" role="note">
               One lesson is not a line. Add at least one more, or this line will hold nothing
