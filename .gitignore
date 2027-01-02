@@ -183,3 +183,7 @@ docs/prompt-runs/
 # Local spike output — scratch HTML and experiments, never committed
 apps/desktop/print-spike/
 spike/
+
+# Commit-message drafts. Written at the repository root because `git commit -F` wants a
+# path, and committed three times by an `add -A` before this line existed.
+/commitmsg.txt
